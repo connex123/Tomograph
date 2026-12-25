@@ -177,17 +177,18 @@ pub async fn drive(arm: bool, lost: bool) -> Result<Value> {
     {
         return Err("not an eligible parent launch".into());
     }
-    let log = fs::read_to_string("lab.jsonl").map_err(storage)?;
+    let evidence = super::receipts::Receipts::open(16384)?;
+    let log = &evidence.text;
     let (machine, disk) = if lost {
-        let disk = pending_disk(&log)?;
+        let disk = pending_disk(log)?;
         (
             Lab::discover_parent(&disk, &effect.owner.token).await?,
             disk,
         )
     } else {
-        receipts(&log)?
+        receipts(log)?
     };
-    let mut lab = Lab::resume(&machine, &disk, &effect.owner.token).await?;
+    let mut lab = Lab::resume(&machine, &disk, &effect.owner.token, evidence).await?;
     let candidate = Candidate {
         id: machine.clone(),
         owner: Some(effect.owner.clone()),

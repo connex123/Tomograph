@@ -17,11 +17,70 @@ pub const BUILD: &str = "d9ad17fef3331ffd";
 pub const IMAGE: &str = "docker.io/library/busybox@sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a";
 type R<T> = Result<T, String>;
 
+// Paired restores complete in either order. Record the boot disk with the
+// provider's machine receipt, never infer it from parallel vector positions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OwnedMachine {
+    id: String,
+    boot: String,
+}
+
+impl OwnedMachine {
+    fn new(id: &str, boot: &str) -> Self {
+        Self {
+            id: id.into(),
+            boot: boot.into(),
+        }
+    }
+
+    fn matches(&self, id: &str, boot: Option<&str>) -> bool {
+        self.id == id && boot == Some(self.boot.as_str())
+    }
+
+    fn confirms(&self, m: &virtax::Machine) -> bool {
+        m.shape.devices.len() == 1
+            && self.matches(
+                m.id.as_str(),
+                m.shape
+                    .blocks()
+                    .find(|b| b.is_boot())
+                    .map(|b| b.disk.as_str()),
+            )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Removal {
+    Machine(OwnedMachine),
+    Disk(String),
+    Point(String),
+}
+
+// A failed or interrupted barrier must leave all later dependencies intact.
+// The private journal remains the recovery authority for the partial run.
+async fn ordered_cleanup(
+    machines: Vec<OwnedMachine>,
+    disks: Vec<String>,
+    point: Option<String>,
+    mut remove: impl AsyncFnMut(Removal) -> R<()>,
+) -> R<()> {
+    for machine in machines.into_iter().rev() {
+        remove(Removal::Machine(machine)).await?;
+    }
+    for disk in disks.into_iter().rev() {
+        remove(Removal::Disk(disk)).await?;
+    }
+    if let Some(id) = point {
+        remove(Removal::Point(id)).await?;
+    }
+    Ok(())
+}
+
 pub struct Lab {
     pub client: Client,
     journal: File,
     started: Instant,
-    machines: Vec<String>,
+    machines: Vec<OwnedMachine>,
     disks: Vec<String>,
     point: Option<String>,
     frozen: Option<String>,
@@ -111,18 +170,20 @@ impl Lab {
         Ok((client, dir))
     }
 
-    pub async fn resume(machine: &str, disk: &str, token: &str) -> R<Self> {
+    pub async fn resume(
+        machine: &str,
+        disk: &str,
+        token: &str,
+        receipts: super::receipts::Receipts,
+    ) -> R<Self> {
         let (client, _) = Self::session().await?;
         super::inspect::inspect(&client, machine, disk, token).await?;
-        let journal = OpenOptions::new()
-            .append(true)
-            .open("lab.jsonl")
-            .map_err(|_| "missing receipt log")?;
+        let journal = receipts.into_journal()?;
         Ok(Self {
             client,
             journal,
             started: Instant::now(),
-            machines: vec![machine.into()],
+            machines: vec![OwnedMachine::new(machine, disk)],
             disks: vec![disk.into()],
             point: None,
             frozen: None,
@@ -180,7 +241,7 @@ impl Lab {
     pub async fn capture(&mut self, parent_id: &str) -> R<()> {
         if self.closed
             || self.point.is_some()
-            || self.machines.first().map(String::as_str) != Some(parent_id)
+            || self.machines.first().map(|m| m.id.as_str()) != Some(parent_id)
         {
             return Err("capture requires the original parent exactly once".into());
         }
@@ -286,10 +347,10 @@ impl Lab {
             return Err("missed lost receipt interruption".into());
         }
         let id = machine.id.to_string();
-        if id.is_empty() || self.machines.contains(&id) {
+        if id.is_empty() || self.machines.iter().any(|m| m.id == id) {
             return Err("invalid machine receipt".into());
         }
-        self.machines.push(id.clone());
+        self.machines.push(OwnedMachine::new(&id, &boot));
         self.record(
             "receipt",
             action,
@@ -351,10 +412,10 @@ impl Lab {
         let mut accept =
             |role: &str, disk: &virtax::Disk, result: R<virtax::Machine>| -> R<String> {
                 let id = result?.id.to_string();
-                if id.is_empty() || self.machines.contains(&id) {
+                if id.is_empty() || self.machines.iter().any(|m| m.id == id) {
                     return Err("ambiguous restore receipt".into());
                 }
-                self.machines.push(id.clone());
+                self.machines.push(OwnedMachine::new(&id, disk.id.as_str()));
                 self.record(
                     "receipt",
                     "restore",
@@ -464,14 +525,24 @@ impl Lab {
         } else {
             let child = self.child("A", true, "").await?;
             if cut == "removed" {
-                self.remove_machine(&child).await?;
+                let owned = self
+                    .machines
+                    .last()
+                    .filter(|m| m.id == child)
+                    .ok_or("missing child receipt")?
+                    .clone();
+                self.remove_machine(&owned).await?;
                 self.machines.pop();
             }
         }
         Ok(())
     }
 
-    pub async fn resume_fork(state: &super::fork::Checkpoint, token: &str) -> R<Self> {
+    pub async fn resume_fork(
+        state: &super::fork::Checkpoint,
+        token: &str,
+        receipts: super::receipts::Receipts,
+    ) -> R<Self> {
         let (client, _) = Self::session().await?;
         super::fork_inspect::inspect(
             &client,
@@ -484,12 +555,11 @@ impl Lab {
             state.child.as_deref(),
         )
         .await?;
-        let journal = OpenOptions::new()
-            .append(true)
-            .open("lab.jsonl")
-            .map_err(|_| "receipt log unavailable")?;
-        let mut machines = vec![state.parent.clone()];
-        machines.extend(state.child.clone());
+        let journal = receipts.into_journal()?;
+        let mut machines = vec![OwnedMachine::new(&state.parent, &state.boot)];
+        if let Some(child) = &state.child {
+            machines.push(OwnedMachine::new(child, &state.copy));
+        }
         Ok(Self {
             client,
             journal,
@@ -511,7 +581,7 @@ impl Lab {
             || self.machines.len() != 2
             || self.disks.len() != 2
             || self.point.is_none()
-            || self.machines[1] != id
+            || !self.machines[1].matches(id, Some(&self.disks[1]))
         {
             return Err("expected exactly one owned child and its parent".into());
         }
@@ -527,7 +597,7 @@ impl Lab {
             return Err("serial child boot link changed".into());
         }
         self.closed = true;
-        self.remove_machine(id).await?;
+        self.remove_machine(&self.machines[1].clone()).await?;
         self.machines.pop();
         self.remove_storage(&disk, false).await?;
         self.disks.pop();
@@ -535,22 +605,17 @@ impl Lab {
         Ok(())
     }
 
-    async fn remove_machine(&mut self, id: &str) -> R<()> {
+    async fn remove_machine(&mut self, owned: &OwnedMachine) -> R<()> {
+        let id = owned.id.as_str();
         let handle = self.client.machine(id);
         let now = sdk("inspect machine", handle.get()).await?;
-        if now.id.as_str() != id
-            || now.shape.blocks().count() != 1
-            || !now
-                .shape
-                .blocks()
-                .any(|b| b.is_boot() && self.disks.iter().any(|disk| b.disk.as_str() == disk))
-        {
-            return Err("machine identity changed".into());
+        if !owned.confirms(&now) {
+            return Err("machine identity or boot receipt changed".into());
         }
         if now.phase != Phase::Stopped || now.wanted != Phase::Stopped {
             self.record("intent", "stop", json!({"machine":id}))?;
             let arrival = sdk("stop", handle.stop().force().wait()).await?;
-            if !matches!(arrival,Arrival::Arrived(ref m) if m.id.as_str()==id && m.phase==Phase::Stopped)
+            if !matches!(arrival,Arrival::Arrived(ref m) if owned.confirms(m) && m.phase==Phase::Stopped && m.wanted==Phase::Stopped)
             {
                 return Err("stop unconfirmed".into());
             }
@@ -591,41 +656,76 @@ impl Lab {
             return Err("cleanup already attempted".into());
         }
         self.closed = true;
-        let mut failures = vec![];
-        while let Some(id) = self.machines.pop() {
-            if let Err(e) = self.remove_machine(&id).await {
-                failures.push(e);
-            }
-        }
-        while let Some(id) = self.disks.pop() {
-            if let Err(e) = self.remove_storage(&id, false).await {
-                failures.push(e);
-            }
-        }
-        if let Some(id) = self.point.take()
-            && let Err(e) = self.remove_storage(&id, true).await
-        {
-            failures.push(e);
-        }
-        match stable(&self.client).await {
-            Ok(rules) => self.record(
-                "observed",
-                "final_inventory",
-                json!({"build":BUILD,"rules":rules,"empty_reads":2}),
-            )?,
-            Err(e) => failures.push(e),
-        }
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(failures.join(" | "))
-        }
+        ordered_cleanup(
+            self.machines.clone(),
+            self.disks.clone(),
+            self.point.clone(),
+            async |item| match item {
+                Removal::Machine(machine) => self.remove_machine(&machine).await,
+                Removal::Disk(id) => self.remove_storage(&id, false).await,
+                Removal::Point(id) => self.remove_storage(&id, true).await,
+            },
+        )
+        .await?;
+        let rules = stable(&self.client).await?;
+        self.record(
+            "observed",
+            "final_inventory",
+            json!({"build":BUILD,"rules":rules,"empty_reads":2}),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{endpoint, valid_branch};
+    use super::{OwnedMachine, Removal, endpoint, ordered_cleanup, valid_branch};
+
+    #[test]
+    fn a_siblings_owned_disk_is_not_the_expected_boot() {
+        let a = OwnedMachine::new("machine-a", "disk-a");
+        assert!(a.matches("machine-a", Some("disk-a")));
+        assert!(!a.matches("machine-a", Some("disk-b")));
+        assert!(!a.matches("machine-b", Some("disk-a")));
+        assert!(!a.matches("machine-a", None));
+    }
+
+    #[tokio::test]
+    async fn cleanup_stops_at_first_uncertain_removal_in_any_phase() {
+        let machines = vec![
+            OwnedMachine::new("parent", "boot"),
+            OwnedMachine::new("b", "db"),
+            OwnedMachine::new("a", "da"),
+        ];
+        let disks = vec!["boot".to_string(), "da".into(), "db".into()];
+        let expected = [
+            Removal::Machine(OwnedMachine::new("a", "da")),
+            Removal::Machine(OwnedMachine::new("b", "db")),
+            Removal::Machine(OwnedMachine::new("parent", "boot")),
+            Removal::Disk("db".into()),
+            Removal::Disk("da".into()),
+            Removal::Disk("boot".into()),
+            Removal::Point("p".into()),
+        ];
+        for failure in 0..=expected.len() {
+            let mut seen = Vec::new();
+            let result = ordered_cleanup(
+                machines.clone(),
+                disks.clone(),
+                Some("p".into()),
+                async |action| {
+                    seen.push(action);
+                    if seen.len() == failure + 1 {
+                        Err("unconfirmed".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+            .await;
+            assert_eq!(result.is_ok(), failure == expected.len());
+            assert_eq!(seen, expected[..(failure + 1).min(expected.len())]);
+        }
+    }
 
     #[test]
     fn cold_and_live_roles_cannot_be_interchanged() {

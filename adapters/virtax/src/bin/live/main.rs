@@ -7,6 +7,7 @@ mod inspect;
 mod lost;
 mod meter;
 mod platform;
+mod receipts;
 mod recovery;
 mod submission;
 mod witness;

@@ -123,16 +123,6 @@ fn parse(raw: &str, cut: &str) -> Result<Checkpoint> {
 fn state_error(_: impl std::fmt::Debug) -> String {
     "fork journal unavailable or conflicting".into()
 }
-fn log() -> Result<String> {
-    let mut raw = String::new();
-    fs::File::open("lab.jsonl")
-        .map_err(state_error)?
-        .take(32769)
-        .read_to_string(&mut raw)
-        .map_err(state_error)?;
-    Ok(raw)
-}
-
 pub async fn drive(arm: bool, cut: &str) -> Result<Value> {
     if !matches!(cut, "copy" | "running" | "removed")
         || fs::metadata(".").map_err(state_error)?.permissions().mode() & 0o077 != 0
@@ -181,7 +171,7 @@ pub async fn drive(arm: bool, cut: &str) -> Result<Value> {
         db.dispatch(&run, setup.id, || lab.interrupt_at(cut))
             .map_err(state_error)?
             .await?;
-        let raw = log()?;
+        let raw = super::receipts::Receipts::open(32768)?.text;
         parse(&raw, cut)?;
         let sealed = json!({"token":lab.token,"log":raw}).to_string();
         db.complete(&run, setup.id, sealed.as_bytes())
@@ -197,13 +187,14 @@ pub async fn drive(arm: bool, cut: &str) -> Result<Value> {
         .reply
         .ok_or("setup incomplete, manual reconciliation required")?;
     let sealed: Value = serde_json::from_slice(&reply).map_err(state_error)?;
-    let raw = log()?;
+    let evidence = super::receipts::Receipts::open(32768)?;
+    let raw = evidence.text.as_str();
     if sealed["log"] != raw {
         return Err("receipt log changed since checkpoint".into());
     }
-    let checkpoint = parse(&raw, cut)?;
+    let checkpoint = parse(raw, cut)?;
     let token = sealed["token"].as_str().ok_or("missing token")?;
-    let mut lab = Lab::resume_fork(&checkpoint, token).await?;
+    let mut lab = Lab::resume_fork(&checkpoint, token, evidence).await?;
     let cleanup = db
         .submit(&run, "dispose", &Sha256::digest(&reply).into())
         .map_err(state_error)?;
