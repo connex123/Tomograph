@@ -1,0 +1,251 @@
+//! Fixed-source workload comparison in two children of a clean Point. Only the
+//! numeric event stream crosses stdin during a trial. No answer enters the guest.
+use super::{
+    exec,
+    platform::{BUILD, Lab},
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, fmt::Write, time::Duration};
+use tokio::time::timeout;
+use virtax::Exec;
+
+const WORKER: &str = "exec sleep 1200";
+const ABSENT: &str = "test ! -e /tomo-candidate.sh && test ! -L /tomo-candidate.sh || exit 1";
+const INSTALL: &str = "umask 077; set -C; cat > /tomo-candidate.sh; sync";
+const BUG: &str = "exec awk '{ total += $2 } END { printf \"%.0f\\n\", total }'\n";
+const REPAIR: &str =
+    "exec awk '!($1 in seen) { seen[$1] = 1; total += $2 } END { printf \"%.0f\\n\", total }'\n";
+
+type Batch = Vec<(u32, u32)>;
+
+// Replay with the same event ID and value. Equal-valued events with distinct
+// IDs must still count. No expected answers or branch labels occur in the input.
+fn cases(n: u32) -> Vec<Batch> {
+    let base: Batch = (1..=n).map(|v| (v, v)).collect();
+    let mut retry = base.clone();
+    retry.push(base[0]);
+    let repeated = vec![(11, 7), (3, 7), (11, 7), (2, 0), (3, 7)];
+    let mut reversed: Batch = base.iter().rev().step_by(2).copied().collect();
+    reversed.extend_from_within(..);
+    vec![base, retry, repeated, reversed]
+}
+
+fn input(events: &Batch) -> Vec<u8> {
+    let mut s = String::new();
+    for (id, value) in events {
+        writeln!(s, "{id} {value}").unwrap();
+    }
+    s.into_bytes()
+}
+
+fn reference(events: &Batch) -> u64 {
+    let mut by_id = BTreeMap::new();
+    for &(id, value) in events {
+        by_id.entry(id).or_insert(u64::from(value));
+    }
+    by_id.values().sum()
+}
+
+fn parse(bytes: &[u8]) -> Result<u64, String> {
+    let n = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|s| s.strip_suffix('\n'))
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|n| format!("{n}\n").as_bytes() == bytes)
+        .ok_or("invalid candidate output")?;
+    Ok(n)
+}
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+async fn absent(lab: &Lab, id: &str) -> Result<(), String> {
+    exec(&lab.client, id, Exec::new(["sh", "-ec", ABSENT]), vec![]).await?;
+    Ok(())
+}
+
+async fn check_source(lab: &Lab, id: &str, source: &str) -> Result<(), String> {
+    let bytes = exec(
+        &lab.client,
+        id,
+        Exec::new(["cat", "/tomo-candidate.sh"]),
+        vec![],
+    )
+    .await?;
+    if bytes != source.as_bytes() {
+        return Err("candidate readback mismatch".into());
+    }
+    Ok(())
+}
+
+async fn install(lab: &Lab, id: &str, source: &str) -> Result<(), String> {
+    absent(lab, id).await?;
+    exec(
+        &lab.client,
+        id,
+        Exec::new(["sh", "-ec", INSTALL]),
+        source.as_bytes().to_vec(),
+    )
+    .await?;
+    check_source(lab, id, source).await
+}
+
+async fn trial(lab: &Lab, id: &str, cases: &[Batch]) -> Result<Vec<u64>, String> {
+    let mut observed = Vec::new();
+    for events in cases {
+        let bytes = exec(
+            &lab.client,
+            id,
+            Exec::new(["sh", "-e", "/tomo-candidate.sh"]),
+            input(events),
+        )
+        .await?;
+        observed.push(parse(&bytes)?);
+    }
+    Ok(observed)
+}
+
+fn compare(cases: &[Batch], a: &[u64], b: &[u64]) -> Result<Value, String> {
+    let expected: Vec<_> = cases.iter().map(reference).collect();
+    let naive: Vec<u64> = cases
+        .iter()
+        .map(|batch| batch.iter().map(|(_, v)| u64::from(*v)).sum())
+        .collect();
+    if cases.is_empty()
+        || naive == expected
+        || naive[0] != expected[0]
+        || a != naive
+        || b != expected
+    {
+        return Err("candidate controls disagree with host reference".into());
+    }
+    let grade = |source: &str, observed: &[u64]| {
+        json!({
+            "candidate_sha256":digest(source.as_bytes()),
+            "observed":observed,"reward":u8::from(observed==expected)
+        })
+    };
+    let encoded = serde_json::to_vec(cases).map_err(|_| "case encoding failed")?;
+    Ok(json!({
+        "cases":cases.len(),"cases_sha256":digest(&encoded),"expected":expected,
+        "grades":{"A":grade(BUG,a),"B":grade(REPAIR,b)}
+    }))
+}
+
+async fn experiment(lab: &mut Lab, batch: u32) -> Result<Value, String> {
+    let parent = lab.parent(WORKER).await?;
+    absent(lab, &parent).await?;
+    lab.capture(&parent).await?;
+    let a = lab.child("A", true, WORKER).await?;
+    let b = lab.child("B", true, WORKER).await?;
+    if parent == a || parent == b || a == b {
+        return Err("non-distinct machines".into());
+    }
+    install(lab, &a, BUG).await?;
+    // B must lack A's file. B's write to the same path must preserve A's file.
+    install(lab, &b, REPAIR).await?;
+    check_source(lab, &a, BUG).await?;
+    let cases = cases(batch);
+    let buggy = trial(lab, &a, &cases).await?;
+    let repaired = trial(lab, &b, &cases).await?;
+    check_source(lab, &a, BUG).await?;
+    check_source(lab, &b, REPAIR).await?;
+    absent(lab, &parent).await?;
+    compare(&cases, &buggy, &repaired)
+}
+
+pub async fn run(batch: u32) -> Result<Value, String> {
+    if !(2..=10000).contains(&batch) {
+        return Err("invalid candidate batch".into());
+    }
+    let mut lab = timeout(Duration::from_secs(30), Lab::connect())
+        .await
+        .map_err(|_| "connection deadline")??;
+    let outcome = timeout(Duration::from_secs(420), experiment(&mut lab, batch))
+        .await
+        .unwrap_or_else(|_| Err("candidate experiment deadline".into()));
+    if let Err(ref reason) = outcome {
+        eprintln!("candidate experiment: {reason}");
+    }
+    timeout(Duration::from_secs(240), lab.cleanup())
+        .await
+        .map_err(|_| "cleanup deadline, reconcile private journal")??;
+    let mut report = outcome?;
+    report["schema"] = json!("tomo.live.candidates.v1");
+    report["build"] = json!(BUILD);
+    report["sdk"] = json!("0.1.15");
+    report["batch_size"] = json!(batch);
+    report["branch_isolation"] = json!(true);
+    report["inventory_empty"] = json!(true);
+    report["verified"] = json!(true);
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+
+    fn fixed_fixture(source: &str, cases: &[Batch]) -> Vec<u64> {
+        cases
+            .iter()
+            .map(|batch| {
+                let mut child = Command::new("/bin/sh")
+                    .args(["-ec", source])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(&input(batch))
+                    .unwrap();
+                let result = child.wait_with_output().unwrap();
+                assert!(result.status.success());
+                parse(&result.stdout).unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn local_scripts_match_independent_oracle() {
+        for n in [2, 17, 10000] {
+            let cases = cases(n);
+            let a = fixed_fixture(BUG, &cases);
+            let b = fixed_fixture(REPAIR, &cases);
+            let report = compare(&cases, &a, &b).unwrap();
+            assert_eq!(report["grades"]["A"]["reward"], 0);
+            assert_eq!(report["grades"]["B"]["reward"], 1);
+            assert_eq!(a[0], b[0]);
+            assert_eq!(b[0], u64::from(n) * (u64::from(n) + 1) / 2);
+            assert!(compare(&cases, &b, &a).is_err());
+            assert!(compare(&cases, &a, &b[..3]).is_err());
+            assert!(compare(&cases[..1], &a[..1], &b[..1]).is_err());
+        }
+    }
+
+    #[test]
+    fn no_extra_or_noncanonical_output() {
+        for invalid in [
+            "",
+            "0",
+            "01\n",
+            "+1\n",
+            "-1\n",
+            "7\r\n",
+            "7\n8\n",
+            "7\n\0",
+            "18446744073709551616\n",
+        ] {
+            assert!(parse(invalid.as_bytes()).is_err());
+        }
+        assert_eq!(parse(b"0\n").unwrap(), 0);
+    }
+}

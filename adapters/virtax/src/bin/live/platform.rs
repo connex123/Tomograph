@@ -187,7 +187,8 @@ impl Lab {
                 .machine(parent_id)
                 .capture()
                 .name("tomo-origin")
-                .label("tomo", "origin"),
+                .label("tomo", "origin")
+                .label("tomo-run", self.token.as_str()),
         )
         .await?;
         let id = point.id.to_string();
@@ -234,60 +235,9 @@ impl Lab {
     }
 
     async fn launch(&mut self, role: &str, restore: bool, worker_shell: &str) -> R<String> {
-        let name = format!("tomo-{role}");
-        let source = self.frozen.clone();
-        let action = if source.is_some() {
-            "copy_disk"
-        } else {
-            "import_image"
-        };
-        self.record(
-            "intent",
-            action,
-            json!({"role":role,"source":source.as_deref().unwrap_or(IMAGE)}),
-        )?;
-        let disk = if let Some(ref source) = source {
-            sdk(
-                action,
-                self.client
-                    .disk(source.as_str())
-                    .copy()
-                    .name(&name)
-                    .label("tomo", role)
-                    .label("tomo-run", self.token.as_str()),
-            )
-            .await?
-        } else {
-            sdk(
-                action,
-                self.client
-                    .disks()
-                    .from_image(IMAGE)
-                    .name(&name)
-                    .label("tomo", role)
-                    .label("tomo-run", self.token.as_str()),
-            )
-            .await?
-        };
+        let disk = self.prepare_disk(role).await?;
         let boot = disk.id.to_string();
-        if boot.is_empty()
-            || self.disks.contains(&boot)
-            || source.as_ref() == Some(&boot)
-            || disk.frozen
-        {
-            return Err("invalid writable disk receipt".into());
-        }
-        self.disks.push(boot.clone());
-        self.record("receipt", action, json!({"role":role,"disk":boot}))?;
-        let ready = sdk("disk readiness", self.client.disk(&disk.id).ready()).await?;
-        if ready.id != disk.id
-            || ready.frozen
-            || ready.doubtful.is_some()
-            || !matches!(ready.state, DiskState::Ready)
-        {
-            return Err("disk failed readiness checks".into());
-        }
-        self.record("observed", "disk_ready", json!({"role":role,"disk":boot}))?;
+        let name = format!("tomo-{role}");
         let action = if restore { "restore" } else { "boot" };
         self.record(
             "intent",
@@ -351,6 +301,111 @@ impl Lab {
             json!({"role":role,"machine":id,"disk":boot,"nics":0}),
         )?;
         Ok(id)
+    }
+
+    async fn prepare_disk(&mut self, role: &str) -> R<virtax::Disk> {
+        let name = format!("tomo-{role}");
+        let source = self.frozen.clone();
+        let action = if source.is_some() {
+            "copy_disk"
+        } else {
+            "import_image"
+        };
+        self.record(
+            "intent",
+            action,
+            json!({"role":role,"source":source.as_deref().unwrap_or(IMAGE)}),
+        )?;
+        let disk = if let Some(ref source) = source {
+            sdk(
+                action,
+                self.client
+                    .disk(source.as_str())
+                    .copy()
+                    .name(&name)
+                    .label("tomo", role)
+                    .label("tomo-run", self.token.as_str()),
+            )
+            .await?
+        } else {
+            sdk(
+                action,
+                self.client
+                    .disks()
+                    .from_image(IMAGE)
+                    .name(&name)
+                    .label("tomo", role)
+                    .label("tomo-run", self.token.as_str()),
+            )
+            .await?
+        };
+        let boot = disk.id.to_string();
+        if boot.is_empty()
+            || self.disks.contains(&boot)
+            || source.as_ref() == Some(&boot)
+            || disk.frozen
+        {
+            return Err("invalid writable disk receipt".into());
+        }
+        self.disks.push(boot.clone());
+        self.record("receipt", action, json!({"role":role,"disk":boot}))?;
+        let ready = sdk("disk readiness", self.client.disk(&disk.id).ready()).await?;
+        if ready.id != disk.id
+            || ready.frozen
+            || ready.doubtful.is_some()
+            || !matches!(ready.state, DiskState::Ready)
+        {
+            return Err("disk failed readiness checks".into());
+        }
+        self.record("observed", "disk_ready", json!({"role":role,"disk":boot}))?;
+        Ok(ready)
+    }
+
+    pub async fn interrupt_at(&mut self, cut: &str) -> R<()> {
+        let parent = self.parent("exec sleep 1800").await?;
+        self.capture(&parent).await?;
+        if cut == "copy" {
+            self.prepare_disk("a").await?;
+        } else {
+            let child = self.child("A", true, "").await?;
+            if cut == "removed" {
+                self.remove_machine(&child).await?;
+                self.machines.pop();
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn resume_fork(state: &super::fork::Checkpoint, token: &str) -> R<Self> {
+        let (client, _) = Self::session().await?;
+        super::fork_inspect::inspect(
+            &client,
+            token,
+            &state.parent,
+            &state.boot,
+            &state.point,
+            &state.frozen,
+            &state.copy,
+            state.child.as_deref(),
+        )
+        .await?;
+        let journal = OpenOptions::new()
+            .append(true)
+            .open("lab.jsonl")
+            .map_err(|_| "receipt log unavailable")?;
+        let mut machines = vec![state.parent.clone()];
+        machines.extend(state.child.clone());
+        Ok(Self {
+            client,
+            journal,
+            started: Instant::now(),
+            machines,
+            disks: vec![state.boot.clone(), state.copy.clone()],
+            point: Some(state.point.clone()),
+            frozen: Some(state.frozen.clone()),
+            closed: false,
+            token: token.into(),
+        })
     }
 
     async fn remove_machine(&mut self, id: &str) -> R<()> {

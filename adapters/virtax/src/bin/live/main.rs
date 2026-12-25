@@ -1,4 +1,7 @@
 //! Operator-only smoke experiment on a disposable, exclusive Virtax lab.
+mod candidates;
+mod fork;
+mod fork_inspect;
 mod inspect;
 mod platform;
 mod recovery;
@@ -173,6 +176,22 @@ async fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let result = if let Some(n) = batch(&args) {
         run(n).await
+    } else if let [flag, value] = args.as_slice()
+        && flag == "--live-candidates"
+    {
+        let Some(n) = batch(&["--live-disposable".into(), value.clone()]) else {
+            return ExitCode::FAILURE;
+        };
+        candidates::run(n).await
+    } else if let [mode, cut] = args.as_slice()
+        && matches!(mode.as_str(), "--arm-fork" | "--recover-fork")
+    {
+        timeout(
+            Duration::from_secs(420),
+            fork::drive(mode == "--arm-fork", cut),
+        )
+        .await
+        .unwrap_or_else(|_| Err("fork deadline, inspect receipts".into()))
     } else if let [mode] = args.as_slice()
         && matches!(
             mode.as_str(),
