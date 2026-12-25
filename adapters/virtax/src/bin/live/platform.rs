@@ -13,7 +13,8 @@ use tokio::time::timeout;
 use virtax::{Api, ApiKey, Arrival, Bytes, Client, DiskState, Phase, PointState, Size};
 
 pub const BUILD: &str = "d9ad17fef3331ffd";
-pub const IMAGE: &str = "docker.io/library/busybox:1.37";
+// BusyBox 1.37, Linux amd64 OCI manifest. Verify with scripts/verify_image.py.
+pub const IMAGE: &str = "docker.io/library/busybox@sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a";
 type R<T> = Result<T, String>;
 
 pub struct Lab {
@@ -501,6 +502,37 @@ impl Lab {
             drop_boot_receipt: false,
             token: token.into(),
         })
+    }
+
+    // Only serial submission trials retire a child early. Disarm automatic
+    // cleanup while any removal is unresolved, including future cancellation.
+    pub async fn retire_child(&mut self, id: &str) -> R<()> {
+        if self.closed
+            || self.machines.len() != 2
+            || self.disks.len() != 2
+            || self.point.is_none()
+            || self.machines[1] != id
+        {
+            return Err("expected exactly one owned child and its parent".into());
+        }
+        let disk = self.disks[1].clone();
+        let child = sdk("verify serial child", self.client.machine(id).get()).await?;
+        if child.id.as_str() != id
+            || child.shape.blocks().count() != 1
+            || !child
+                .shape
+                .blocks()
+                .any(|b| b.is_boot() && b.disk.as_str() == disk)
+        {
+            return Err("serial child boot link changed".into());
+        }
+        self.closed = true;
+        self.remove_machine(id).await?;
+        self.machines.pop();
+        self.remove_storage(&disk, false).await?;
+        self.disks.pop();
+        self.closed = false;
+        Ok(())
     }
 
     async fn remove_machine(&mut self, id: &str) -> R<()> {

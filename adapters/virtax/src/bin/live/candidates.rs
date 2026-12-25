@@ -1,6 +1,7 @@
 //! Fixed-source workload comparison in two children of a clean Point. Only the
 //! numeric event stream crosses stdin during a trial. No answer enters the guest.
 use super::{
+    admission::Admission,
     exec,
     platform::{BUILD, Lab},
 };
@@ -198,24 +199,63 @@ async fn measured(
 }
 
 async fn evaluate(lab: &mut Lab, n: u32, source: &str) -> Result<Value, String> {
+    let policy = Admission::before_parent()?;
     let parent = lab.parent(WORKER).await?;
     absent(lab, &parent).await?;
     lab.capture(&parent).await?;
-    let start = std::time::Instant::now();
-    let (a, b) = lab.pair().await?;
-    let ready_us = start.elapsed().as_micros();
-    let (left, right) = tokio::join!(install(lab, &a, BUG), install(lab, &b, source));
-    left?;
-    right?;
     let inputs = cases(n);
     let expected: Vec<_> = inputs.iter().map(reference).collect();
-    let clock = std::time::Instant::now();
-    let (left, right) = tokio::join!(
-        measured(lab, &a, &inputs, clock),
-        measured(lab, &b, &inputs, clock)
-    );
-    let (baseline, ma, sa, ea) = left?;
-    let (actual, mb, sb, eb) = right?;
+    let (parallel, mut admission) = policy.before_children()?;
+    let start = std::time::Instant::now();
+    let (left, right, ready_us, serial_ready_us) = if parallel == 2 {
+        let (a, b) = lab.pair().await?;
+        let ready_us = start.elapsed().as_micros();
+        if parent == a || parent == b || a == b {
+            return Err("non-distinct machines".into());
+        }
+        let (left, right) = tokio::join!(install(lab, &a, BUG), install(lab, &b, source));
+        left?;
+        right?;
+        let clock = std::time::Instant::now();
+        let (left, right) = tokio::join!(
+            measured(lab, &a, &inputs, clock),
+            measured(lab, &b, &inputs, clock)
+        );
+        let measured_pair = (left?, right?, Some(ready_us), Value::Null);
+        check_source(lab, &a, BUG).await?;
+        check_source(lab, &b, source).await?;
+        measured_pair
+    } else {
+        // A and B never coexist. Retire A before reserving capacity for B.
+        let a = lab.child("A", true, WORKER).await?;
+        let a_ready = start.elapsed().as_micros();
+        if parent == a {
+            return Err("non-distinct baseline machine".into());
+        }
+        install(lab, &a, BUG).await?;
+        let clock = std::time::Instant::now();
+        let left = measured(lab, &a, &inputs, clock).await?;
+        check_source(lab, &a, BUG).await?;
+        lab.retire_child(&a).await?;
+        admission["before_replacement"] = Admission::before_replacement()?;
+        let b_start = std::time::Instant::now();
+        let b = lab.child("B", true, WORKER).await?;
+        let b_ready = b_start.elapsed().as_micros();
+        if parent == b || a == b {
+            return Err("non-distinct submission machine".into());
+        }
+        install(lab, &b, source).await?;
+        let right = measured(lab, &b, &inputs, clock).await?;
+        check_source(lab, &b, source).await?;
+        (
+            left,
+            right,
+            None,
+            json!({"baseline":a_ready,"submission":b_ready}),
+        )
+    };
+    let (baseline, ma, sa, ea) = left;
+    let (actual, mb, sb, eb) = right;
     let naive: Vec<u64> = inputs
         .iter()
         .map(|c| c.iter().map(|e| u64::from(e.1)).sum())
@@ -223,14 +263,14 @@ async fn evaluate(lab: &mut Lab, n: u32, source: &str) -> Result<Value, String> 
     if baseline != naive || baseline == expected {
         return Err("baseline control failed".into());
     }
-    check_source(lab, &a, BUG).await?;
-    check_source(lab, &b, source).await?;
     absent(lab, &parent).await?;
     let passed = actual.iter().zip(&expected).filter(|(a, b)| a == b).count();
     Ok(
         json!({"schema":"tomo.submission.v1","build":BUILD,"batch_size":n,
  "source_sha256":digest(source.as_bytes()),"baseline":baseline,"expected":expected,"observed":actual,
  "passed":passed,"reward":u8::from(actual==expected),"pair_ready_us":ready_us,
+ "execution_mode":if parallel==2 {"parallel"} else {"serial"},
+ "admission":admission,"serial_ready_us":serial_ready_us,
  "trial_windows_us":{"baseline":[sa,ea],"submission":[sb,eb]},
  "overlap_us":ea.min(eb).saturating_sub(sa.max(sb)),"guest_counters":{"baseline":ma,"submission":mb}}),
     )

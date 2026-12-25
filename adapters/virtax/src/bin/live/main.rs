@@ -1,4 +1,5 @@
 //! Operator-only smoke experiment on a disposable, exclusive Virtax lab.
+mod admission;
 mod candidates;
 mod fork;
 mod fork_inspect;
