@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+set -Eo pipefail
+set -eu
+umask 077
+if [ "$#" != 1 ] || [ "$1" != "--live-disposable" ]; then
+  echo "Usage: live-smoke.sh --live-disposable (exclusive empty lab only)" >&2
+  exit 2
+fi
+: "${VIRTAX_API:?set the dedicated lab endpoint}"
+: "${VIRTAX_API_KEY:?supply the lab key privately}"
+empty_lab() {
+  for kind in machine disk network point; do
+    timeout 30 vx "$kind" list --json | python3 -c '
+import json,sys
+if json.load(sys.stdin)[sys.argv[1]+"s"] != []:
+    sys.exit("lab is not empty")' "$kind"
+  done
+}
+empty_lab
+run=tomo-$(date +%s)
+mkdir "$run"
+cd "$run"
+echo "$run"
+trap 'echo "Probe interrupted. Reconcile journal and resource receipts before retrying." >&2' ERR
+record() { echo "$*" >>journal; sync journal; }
+receipt_id() {
+  python3 -c '
+import json, re, sys
+value = json.load(sys.stdin)["id"]
+if not re.fullmatch(r"(mch|dsk|pnt)_[a-z0-9]+", value):
+    sys.exit("invalid ID")
+print(value)' <"$1"
+}
+worker='value=$(cat /proc/sys/kernel/random/uuid)
+while true; do
+  if [ -e /ask ]; then
+    req=$(cat /ask)
+    rm /ask
+    if [ "$req" != read ]; then value=$req; fi
+    echo "$value" >/reply.tmp
+    mv /reply.tmp /reply
+  fi
+  sleep 0.1
+done'
+record disk-intent "$run"
+timeout 120 vx disk from-image docker.io/library/busybox:1.37 --name "$run" --label "probe=$run" --json >disk.json
+d=$(receipt_id disk.json)
+record disk "$d"
+timeout 120 vx disk wait "$d" >wait.log
+echo disk-ready
+record machine-intent "$run" "$d"
+vx machine create "$d" --name "$run" --label "probe=$run" --memory 512M --cpus 1 --json -- sh -ec "$worker" >machine.json
+m=$(receipt_id machine.json)
+record machine "$m"
+timeout 90 vx machine wait "$m" running >running.log
+echo machine-running
+vx machine get "$m" --json >observed.json
+grep -q "$run" observed.json
+printf 'tomo\000probe\377\n' >input
+timeout 30 vx machine exec "$m" --no-terminal --input -- cat <input >output
+cmp input output
+echo binary-echo-ok
+vx machine exec "$m" --no-terminal -- sh -c 'uname -m; ls /sys/class/net'
+guest() { timeout 30 vx machine exec "$1" --no-terminal -- sh -ec "$2"; }
+ask() { guest "$1" "echo $2 >/ask.tmp; mv /ask.tmp /ask; while [ ! -f /reply ]; do sleep 0.05; done; cat /reply; rm /reply"; }
+ask "$m" read >expected
+ask "$m" read >repeat
+cmp expected repeat
+guest "$m" 'echo original >/durable; sync'
+test "$(wc -c <expected)" = 37
+record capture "$m"
+vx machine capture "$m" --name "$run-point" --json >point.json
+p=$(receipt_id point.json)
+record point "$p"
+timeout 90 vx point wait "$p" >point.log
+vx point get "$p" --json >snapshot.json
+src=$(python3 -c 'import json; [d]=[x["disk"] for x in json.load(open("snapshot.json"))["disks"] if x["name"]=="boot"];print(d)')
+echo point-ready
+ask "$m" parent >/dev/null
+guest "$m" 'echo parent >/durable'
+for role in A B cold; do
+  record copy "$src" "$role"
+  vx disk copy "$src" --name "$run-$role" --json >"$role-disk.json"
+  disk=$(receipt_id "$role-disk.json")
+  record copied "$role" "$disk"
+  timeout 90 vx disk wait "$disk" >"$role-disk.log"
+  record create "$role" "$disk"
+  if [ "$role" = cold ]; then
+    vx machine create "$disk" --name "$run-$role" --memory 512M --cpus 1 --json -- sh -ec "$worker" >"$role.json"
+  else
+    vx machine create "$disk" --point "$p" --name "$run-$role" --json >"$role.json"
+  fi
+  child=$(receipt_id "$role.json")
+  record created "$role" "$child"
+  timeout 90 vx machine wait "$child" running >"$role.log"
+  guest "$child" 'test "$(cat /durable)" = original'
+  if [ "$role" = cold ]; then
+    ask "$child" read >cold-witness
+    test "$(wc -c <cold-witness)" = 37
+    test "$(cat cold-witness)" != "$(cat expected)"
+    echo disk-only-control-ok
+  else
+    ask "$child" read >"$role-witness"
+    cmp expected "$role-witness"
+    ask "$child" "$role" >/dev/null
+    guest "$child" "echo $role >/durable"
+    echo "$role-resume-ok"
+  fi
+done
+for role in A B; do
+  child=$(receipt_id "$role.json")
+  test "$(ask "$child" read; guest "$child" 'cat /durable')" = "$(printf '%s\n%s' "$role" "$role")"
+done
+test "$(ask "$m" read; guest "$m" 'cat /durable')" = "$(printf 'parent\nparent')"
+echo independent-writes-ok
+for role in cold B A; do
+  child=$(receipt_id "$role.json")
+  disk=$(receipt_id "$role-disk.json")
+  record teardown "$child" "$disk"
+  vx machine stop "$child" --wait >/dev/null
+  vx machine remove "$child"
+  vx disk remove "$disk"
+done
+record remove-point "$p"
+vx point remove "$p"
+vx point list --json
+record stop "$m"
+vx machine stop "$m" --wait >/dev/null
+record remove-machine "$m"
+vx machine remove "$m"
+record remove-disk "$d"
+vx disk remove "$d"
+vx machine list --json
+vx disk list --json
+empty_lab
+record complete
+trap - ERR

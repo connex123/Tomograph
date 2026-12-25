@@ -1,6 +1,6 @@
 # Tomograph
 
-Rust tools for testing continuity and isolation when branching a running machine on Virtax. The local controller now compares real ext4 test images, enforces a file-change policy, executes two built-in Python fixtures and records each decision in SQLite. A separate read-only Virtax inventory client compiles against the native SDK. Live VM continuity remains unverified.
+Rust tools for testing continuity and isolation when branching a running machine on Virtax. The local controller now compares real ext4 test images, enforces a file-change policy, executes two built-in Python fixtures and records each decision in SQLite. A separate read-only Virtax inventory client compiles against the native SDK. A separate [Virtax CLI smoke test](infra/) observed two live restores and a disk-only control. The Rust controller still runs locally.
 
 ## Run the local experiment
 

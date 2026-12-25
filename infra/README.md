@@ -8,9 +8,25 @@ Use this only for an isolated, disposable development cluster. The CloudFormatio
 2. Validate `host.json` in CloudFormation. Create the stack with the selected ImageId and Zone parameters, CAPABILITY_IAM and Project=Tomograph. Wait for CREATE_COMPLETE. Target only the HostId output. Verify the instance belongs to this stack and is online in Systems Manager.
 3. From Run Command check `systemctl list-timers tomograph-stop.timer` immediately. If missing, stop the instance and investigate cloud-init. A systemd timer requests shutdown 60 minutes after each boot, even during active tests. It depends on a functioning OS and is no billing guarantee. Stop explicitly after use and verify the EC2 state.
 4. Run `python3 host-check.py` on the host. Exit 2 indicates blockers. Install dkms, build-essential and linux-headers-$(uname -r) as needed and rerun. The probe creates and closes an empty KVM VM, without guest code. Optional signals describe the caller's view only. Run `python3 infra/test_host.py` from the repository root for offline tests.
-5. Follow the [single-node installer](https://docs.virtax.dev/) with the adapter's pinned release 0.1.15. Keep the installer, logs and .virtax-state in a root-only directory. Use a temporary SSH identity restricted to loopback with the local host key pinned and verify passwordless sudo. Remove the identity and authorization when done. Use the route's private source IP for at, both /32 ranges and ingress addresses, and its device for outside. Keep the optional public endpoints disabled. Reserve 64 GiB for the file pool plus build and OS headroom. Check the dry run, then run up and verify the worker, storage and node list. Never print the operator key or put it in command text.
+5. Follow the [single-node installer](https://docs.virtax.dev/) with installer, vx and cluster.toml [release] version explicitly pinned to 0.1.20. Keep the installer, logs and .virtax-state in a root-only directory. Use a temporary SSH identity restricted to loopback with the local host key pinned and verify passwordless sudo. Remove the identity and authorization when done. Use the route's private source IP for at, both /32 ranges and ingress addresses, and its device for outside. Keep the optional public endpoints disabled. Verify the host VPC and the guest block (default 10.64.0.0/10) are disjoint before the first up. The older Rust SDK is separately pinned and requires independent validation. Reserve 64 GiB for the file pool plus build and OS headroom. Check the dry run, then run up and verify the worker, storage and node list. Never print the operator key or put it in command text.
 6. After a restart check the timer, kernel headers, KVM, module, services and node health again. No inbound EC2 rule protects the host from a guest. Keep guests without NICs and run trusted probes only. See the [qualification contract](../docs/implementation/platform.md) before attempting live branching.
 
 ## Cost and retirement
 
 At illustrative us-east-1 rates, allow $0.2016 per running hour plus $0.005 for IPv4 and $8 per month for the disk even while stopped, before credits and other usage. Check pricing and billing separately. When the lab is retired, preserve any required evidence privately and delete only its dedicated stack after confirming the host and disk can be discarded.
+
+## Live branching smoke test
+
+One operator-run CLI experiment passed on Ubuntu 26.04, kernel 7.0.0-1021-aws, nested KVM API 12, Virtax 0.1.20 build d9ad17fef3331ffd and host module ABI 2. This lab used a custom guest range outside its VPC. The revised template uses a VPC outside the default guest range. Changing an existing VPC CIDR can replace resources. Do not apply that change to a running lab.
+
+| Observation | Result |
+|---|---|
+| Nonterminal binary echo including NUL and 0xff | Byte-for-byte match |
+| Two separate disk copies restored with one Point | Both returned the original process UUID |
+| Third copy booted without the Point | Original durable marker, fresh process UUID |
+| Parent and two children after writes | Each retained its own process value and disk marker |
+| After teardown | Zero machines, disks and Points. No network created |
+
+An earlier mount-based attempt failed because a temporary mount was absent in subsequent exec calls. The successful worker keeps a shell variable across requests. Answers briefly pass through deleted files, so this test does not demonstrate secret erasure or prove the absence of disk traces. It uses a mutable BusyBox 1.37 tag. It does not qualify the Rust client, the full witness protocol, isolation against hostile code or recovery after failure.
+
+The [script](live-smoke.sh) packages that CLI sequence with extra entry and inventory checks. Use Bash on the dedicated host with vx 0.1.20, Python 3 and GNU coreutils. Run from a private empty directory outside the checkout. Inject VIRTAX_API and VIRTAX_API_KEY privately for this lab only. Invoke the script by absolute path with `--live-disposable`. It creates up to four 512 MiB guests with no requested NIC. It removes its returned resources on success. On interruption it leaves receipts and potentially live resources. Reconcile the private journal and exact returned IDs against inventory before doing anything else. Never select resources for deletion by an inherited label or name alone.

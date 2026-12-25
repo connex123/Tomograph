@@ -12,7 +12,7 @@
     "Network": {
       "Type": "AWS::EC2::VPC",
       "Properties": {
-        "CidrBlock": "10.85.0.0/24",
+        "CidrBlock": "10.32.0.0/24",
         "EnableDnsSupport": true,
         "EnableDnsHostnames": true,
         "Tags": [
@@ -62,7 +62,7 @@
         "AvailabilityZone": {
           "Ref": "Zone"
         },
-        "CidrBlock": "10.85.0.0/26",
+        "CidrBlock": "10.32.0.0/26",
         "MapPublicIpOnLaunch": true,
         "Tags": [
           {

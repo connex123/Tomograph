@@ -1,3 +1,4 @@
+import ipaddress
 import importlib.util
 import json
 from pathlib import Path
@@ -27,6 +28,8 @@ class ProbeTests(unittest.TestCase):
 
     def test_lab_boundary(self):
         resources = json.loads((here / "host.json").read_text())["Resources"]
+        vpc = ipaddress.ip_network(resources["Network"]["Properties"]["CidrBlock"])
+        self.assertFalse(vpc.overlaps(ipaddress.ip_network("10.64.0.0/10")))
         kinds = [r["Type"] for r in resources.values()]
         self.assertEqual(kinds.count("AWS::EC2::Instance"), 1)
         self.assertNotIn("AWS::EC2::SecurityGroupIngress", kinds)
