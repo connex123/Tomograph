@@ -1,0 +1,220 @@
+//! Two fresh questions for a single prepared Rust process and its forks.
+use super::{Lab, Result, worker};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{fs::File, io::Read, time::Duration};
+use tokio::time::timeout;
+
+fn random() -> Result<[u8; 32]> {
+    let mut value = [0; 32];
+    File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut value))
+        .map_err(|_| "missing randomness")?;
+    Ok(value)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(s, "{byte:02x}").unwrap();
+    }
+    s
+}
+
+fn answer(secret: &[u8; 32], nonce: &[u8; 32], total: u64) -> String {
+    let mut h = Sha256::new();
+    h.update(b"tomograph/worker/v1");
+    h.update(secret);
+    h.update(nonce);
+    h.update(total.to_be_bytes());
+    hex(&h.finalize())
+}
+
+async fn query(lab: &mut Lab, id: &str, nonce: &str) -> Result<()> {
+    let response = worker::call(lab, id, &["query", nonce], vec![]).await?;
+    lab.record(
+        "observed",
+        "query",
+        json!({"machine":id,"nonce":nonce,"response":response}),
+    )
+}
+
+async fn exercise(lab: &mut Lab, n: u32, bytes: Vec<u8>, reset: bool) -> Result<Value> {
+    let parent = lab.parent(worker::START).await?;
+    worker::install(lab, &parent, bytes).await?;
+    let marker = hex(&random()?[..16]);
+    let secret = random()?;
+    worker::call(
+        lab,
+        &parent,
+        &["prepare", &n.to_string(), &marker],
+        secret.to_vec(),
+    )
+    .await?;
+    lab.record(
+        "observed",
+        "prepared",
+        json!({"machine":parent,"n":n,"marker":marker}),
+    )?;
+    lab.capture(&parent).await?;
+    let first = random()?;
+    let a = lab.child("A", true, "").await?;
+    let b = lab.child("B", true, "").await?;
+    let c = lab.child("cold", false, worker::START).await?;
+    for id in [&parent, &a, &b, &c] {
+        query(lab, id, &hex(&first)).await?;
+    }
+    worker::call(lab, &a, &["increment"], vec![]).await?;
+    worker::call(lab, &a, &["mark", &format!("{marker}-A")], vec![]).await?;
+    lab.record("observed", "write_a", json!({"machine":a}))?;
+    query(lab, &b, &hex(&first)).await?;
+    worker::call(lab, &b, &["mark", &format!("{marker}-B")], vec![]).await?;
+    lab.record("observed", "write_b", json!({"machine":b}))?;
+    let d = lab.child("D", true, "").await?;
+    let sum = u64::from(n) * (u64::from(n) + 1) / 2;
+    if reset {
+        let probe = random()?;
+        let before = worker::call(lab, &a, &["query", &hex(&probe)], vec![]).await?;
+        if before
+            != json!({"n":n,"status":"ready","marker":format!("{marker}-A"),
+                           "sum":sum+1,"digest":answer(&secret,&probe,sum+1)})
+        {
+            return Err("reset precondition failed".into());
+        }
+        worker::call(lab, &a, &["reset"], vec![]).await?;
+        lab.record(
+            "observed",
+            "reset_a",
+            json!({"machine":a,"prior_state_checked":true}),
+        )?;
+    }
+    let second = random()?;
+    for id in [&parent, &a, &b, &d] {
+        query(lab, id, &hex(&second)).await?;
+    }
+    Ok(
+        json!({"schema":"tomograph/continuity/v1","source":"recorded","n":n,
+        "marker":marker,"nonces":[hex(&first),hex(&second)],"expired_waits":0,
+        "expected":[answer(&secret,&first,sum),answer(&secret,&second,sum),answer(&secret,&second,sum+1)]}),
+    )
+}
+
+// Use one-based positions in the synced journal. An ID reused across
+// resource kinds gets the same alias so the verifier detects collisions.
+fn export(mut out: Value, trace: &[Value], reset: bool) -> Result<Value> {
+    let one = |stage: &str, action: &str, role: Option<&str>| -> Result<(usize, &Value)> {
+        let mut found = trace.iter().enumerate().filter(|(_, e)| {
+            e["stage"] == stage
+                && e["action"] == action
+                && role.is_none_or(|r| e["details"]["role"] == r)
+        });
+        let (i, e) = found.next().ok_or("missing proof event")?;
+        if found.next().is_some() {
+            return Err("duplicate proof event".into());
+        }
+        Ok((i + 1, &e["details"]))
+    };
+    let salt = out["marker"].as_str().ok_or("missing marker")?.to_owned();
+    let alias = |id: &Value| -> Result<String> {
+        let id = id
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("missing identity")?;
+        Ok(hex(&Sha256::digest(format!("{salt}/{id}"))))
+    };
+    let (seq, point) = one("observed", "point_ready", None)?;
+    out["point_ready"] = json!(seq);
+    out["point"] = json!(alias(&point["point"])?);
+    out["frozen_boot"] = json!(alias(&point["frozen_boot"])?);
+    let mut machines = vec![];
+    for (role, label) in [
+        ("parent", "parent"),
+        ("a", "A"),
+        ("b", "B"),
+        ("cold", "C"),
+        ("d", "D"),
+    ] {
+        let restore = matches!(role, "a" | "b" | "d");
+        let action = if restore { "restore" } else { "boot" };
+        let (_, intent) = one("intent", action, Some(role))?;
+        let (created, m) = one("receipt", action, Some(role))?;
+        let (ready, r) = one("observed", "running", Some(role))?;
+        if r["machine"] != m["machine"]
+            || r["disk"] != m["disk"]
+            || intent["disk"] != m["disk"]
+            || r["nics"] != 0
+        {
+            return Err("inconsistent launch receipts".into());
+        }
+        let source = if role == "parent" {
+            None
+        } else {
+            Some(alias(&one("intent", "copy_disk", Some(role))?.1["source"])?)
+        };
+        let from = if restore {
+            Some(alias(&intent["point"])?)
+        } else {
+            None
+        };
+        machines.push(json!({"role":label,"created":created,"ready":ready,
+            "id":alias(&m["machine"])?,"boot":alias(&m["disk"])?,"copied_from":source,"point":from}));
+    }
+    for (key, index) in [("write_a", 1), ("write_b", 2)] {
+        let (i, details) = one("observed", key, None)?;
+        if machines[index]["id"] != alias(&details["machine"])? {
+            return Err("write target mismatch".into());
+        }
+        out[key] = json!(i);
+    }
+    let mut observations = vec![];
+    for (i, e) in trace.iter().enumerate() {
+        if e["action"] == "query" && e["stage"] == "observed" {
+            let d = &e["details"];
+            observations.push(json!({"seq":i+1,"machine":alias(&d["machine"])?,
+                "nonce":d["nonce"],"response":d["response"]}));
+        }
+    }
+    let (start, before) = one("observed", "inventory", None)?;
+    let (end, after) = one("observed", "final_inventory", None)?;
+    if start != 1 || end != trace.len() || before != after || before["empty_reads"] != 2 {
+        return Err("inventory mismatch".into());
+    }
+    out["inventory"] = json!({"source":"external","before":[],"after":[],"cleanup_complete":true});
+    out["machines"] = json!(machines);
+    out["observations"] = json!(observations);
+    let raw = out.to_string();
+    if reset {
+        tomo_verify::check_reset(&raw)?;
+        if tomo_verify::check(&raw).is_ok() {
+            return Err("reset escaped detection".into());
+        }
+    } else {
+        tomo_verify::check(&raw)?;
+    }
+    Ok(out)
+}
+
+pub async fn run(n: u32, path: &str, digest: &str, reset: bool) -> Result<Value> {
+    let bytes = worker::load(path, digest)?;
+    let mut lab = timeout(Duration::from_secs(30), Lab::connect())
+        .await
+        .map_err(|_| "connection deadline")??;
+    let result = timeout(
+        Duration::from_secs(420),
+        exercise(&mut lab, n, bytes, reset),
+    )
+    .await;
+    timeout(Duration::from_secs(240), lab.cleanup())
+        .await
+        .map_err(|_| "cleanup deadline, reconcile private journal")??;
+    export(result.map_err(|_| "proof deadline")??, &lab.trace, reset)
+}
+
+#[test]
+fn oracle_matches_independent_big_endian_vector() {
+    assert_eq!(
+        answer(&[1; 32], &[2; 32], 50_005_001),
+        "4938d6702778aae5b2b461fce93e5685554ff326a0ab58aaf9a757f170e0e1e1"
+    );
+}

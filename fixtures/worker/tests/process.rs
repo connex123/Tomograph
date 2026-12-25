@@ -90,8 +90,12 @@ fn volatile_witness_and_cold_restart() {
     g.call(&["mark", "A"], &[]).unwrap();
     let changed = g.call(&query, &[]).unwrap();
     assert_eq!(changed["sum"], 56);
-    assert_ne!(changed["digest"], r["digest"]);
+    assert_eq!(
+        changed["digest"],
+        "178f92a84ad4e40aa17fc1426ed79dd4c3eca38b8a8a702251b78e4aa2831c24"
+    );
     g.stop();
+    assert!(g.root.join("run/tomo-worker.sock").exists());
     g.start();
     let empty = g.call(&query, &[]).unwrap();
     assert_eq!(empty["n"], 10);
@@ -120,5 +124,74 @@ fn explicit_negative_control_preserves_disk() {
     g.call(&["reset"], &[]).unwrap();
     let answer = g.call(&["query", &"00".repeat(32)], &[]).unwrap();
     assert_eq!(answer["status"], "empty");
+    assert_eq!(answer["digest"], Value::Null);
+    assert_eq!(answer["sum"], Value::Null);
+    assert!(g.call(&["increment"], &[]).is_none());
+    assert!(g.call(&["prepare", "1", "reset-test"], &[1; 32]).is_none());
     assert_eq!(fs::read(batch).unwrap(), before);
+}
+
+#[test]
+fn bounded_disk_input_and_failed_writes_preserve_worker() {
+    use std::os::unix::fs::symlink;
+    let root = std::env::temp_dir().join(format!("tomo-bounds-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let mut g = Guest { root, worker: None };
+    g.start();
+    let original = "x".repeat(64);
+    g.call(&["prepare", "10000", &original], &[7; 32]).unwrap();
+    let nonce = "22".repeat(32);
+    let query = ["query", &nonce];
+    let good = g.call(&query, &[]).unwrap();
+    assert_eq!(good["sum"], 50_005_000);
+    let dir = g.root.join("var/lib/tomo-worker");
+    let batch = dir.join("batch.json");
+    let saved = fs::read(&batch).unwrap();
+    let mut oversized = saved.clone();
+    oversized.resize(65537, b' ');
+    for corrupt in [
+        oversized,
+        b"[[1],\"x\"]".to_vec(),
+        b"[[1,2],\"bad label\"]".to_vec(),
+        vec![255],
+    ] {
+        fs::write(&batch, &corrupt).unwrap();
+        assert!(g.call(&query, &[]).is_none());
+        assert!(g.call(&["mark", "ignored"], &[]).is_none());
+        assert_eq!(fs::read(&batch).unwrap(), corrupt);
+    }
+    fs::remove_file(&batch).unwrap();
+    let other = dir.join("other");
+    fs::write(&other, &saved).unwrap();
+    symlink(&other, &batch).unwrap();
+    assert!(g.call(&query, &[]).is_none());
+    fs::remove_file(&batch).unwrap();
+    fs::write(&batch, &saved).unwrap();
+    let pending = dir.join("pending");
+    symlink(&other, &pending).unwrap();
+    assert!(g.call(&["mark", "blocked"], &[]).is_none());
+    assert_eq!(fs::read(other).unwrap(), saved);
+    assert_eq!(g.call(&query, &[]).unwrap(), good);
+    fs::remove_file(&pending).unwrap();
+    fs::write(&pending, b"partial").unwrap();
+    g.call(&["mark", "recovered"], &[]).unwrap();
+    let result = g.call(&query, &[]).unwrap();
+    assert_eq!(result["marker"], "recovered");
+    assert_eq!(result["digest"], good["digest"]);
+}
+
+#[test]
+fn restart_never_replaces_live_socket_or_regular_file() {
+    let root = std::env::temp_dir().join(format!("tomo-socket-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let mut g = Guest { root, worker: None };
+    g.start();
+    assert!(!g.cmd().arg("serve").output().unwrap().status.success());
+    assert!(g.call(&["ping"], &[]).is_some());
+    g.stop();
+    let socket = g.root.join("run/tomo-worker.sock");
+    fs::remove_file(&socket).unwrap();
+    fs::write(&socket, b"preserve").unwrap();
+    assert!(!g.cmd().arg("serve").output().unwrap().status.success());
+    assert_eq!(fs::read(socket).unwrap(), b"preserve");
 }

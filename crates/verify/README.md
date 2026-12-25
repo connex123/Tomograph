@@ -8,7 +8,15 @@ Use `tomo_verify::check(&text)` on the complete JSON document. [synthetic.json](
 - Compute the three expected answers independently in the driver using SHA-256 over the ASCII tag `tomograph/worker/v1`, 32 challenge bytes, 32 nonce bytes and the sum as an unsigned big-endian 64-bit integer. Supply lowercase hexadecimal digests for the original sum under nonce one, original sum under nonce two, then incremented sum under nonce two. For fixture reproduction only, the synthetic challenge bytes are the integers from 0 to 31.
 - Compare inventories in the same isolated scope, using unique resource IDs across all kinds and including unrelated sentinel IDs. Preserve raw receipts separately for review. Any expired wait or incomplete cleanup fails verification.
 
-Run `cargo test -p tomo-verify` from the workspace root.
+All 22 evidence positions must increase strictly from a positive start. Gaps are allowed. Finish parent readiness, Point readiness and the individual creation/readiness pairs for A, B and C before the first query. Finish D readiness before the first second-round query.
+
+## Recorded reset control
+
+Use `tomo verify-reset TRANSCRIPT.json` or `tomo_verify::check_reset(&text)` only for the negative control. Keep the v1 schema and all three expected digests. After marking A and before its final query, clear its volatile state. The recorded response at zero-based index 6 must identify A under nonce two with the original batch size, the suffixed marker, status `empty` and explicit nulls for both sum and digest. The cold boot remains empty as usual. All other continuity and cleanup checks still apply.
+
+Ordinary verification rejects this pattern. Reset verification rejects an intact A, a synthetic source, or any additional inconsistency. It validates the recorded symptom only. The private driver log must establish that the reset was actually issued.
+
+Run `cargo test -p tomo-verify -p tomo` from the workspace root.
 
 ## Synthetic repair bundle
 

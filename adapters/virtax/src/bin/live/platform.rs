@@ -79,6 +79,7 @@ async fn ordered_cleanup(
 pub struct Lab {
     pub client: Client,
     journal: File,
+    pub(super) trace: Vec<Value>,
     started: Instant,
     machines: Vec<OwnedMachine>,
     disks: Vec<String>,
@@ -182,6 +183,7 @@ impl Lab {
         Ok(Self {
             client,
             journal,
+            trace: Vec::new(),
             started: Instant::now(),
             machines: vec![OwnedMachine::new(machine, disk)],
             disks: vec![disk.into()],
@@ -207,6 +209,7 @@ impl Lab {
         let mut lab = Self {
             client,
             journal,
+            trace: Vec::new(),
             started: Instant::now(),
             machines: vec![],
             disks: vec![],
@@ -224,11 +227,13 @@ impl Lab {
         Ok(lab)
     }
 
-    fn record(&mut self, stage: &str, action: &str, details: Value) -> R<()> {
+    pub(super) fn record(&mut self, stage: &str, action: &str, details: Value) -> R<()> {
         let entry = json!({"elapsed_us":self.started.elapsed().as_micros(),"stage":stage,"action":action,"details":details});
         writeln!(self.journal, "{entry}")
             .and_then(|_| self.journal.sync_all())
-            .map_err(|_| "lab journal write or sync failed".to_owned())
+            .map_err(|_| "lab journal write or sync failed".to_owned())?;
+        self.trace.push(entry);
+        Ok(())
     }
 
     pub async fn parent(&mut self, worker_shell: &str) -> R<String> {
@@ -563,6 +568,7 @@ impl Lab {
         Ok(Self {
             client,
             journal,
+            trace: Vec::new(),
             started: Instant::now(),
             machines,
             disks: vec![state.boot.clone(), state.copy.clone()],

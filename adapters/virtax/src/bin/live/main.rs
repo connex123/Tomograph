@@ -7,10 +7,12 @@ mod inspect;
 mod lost;
 mod meter;
 mod platform;
+mod proof;
 mod receipts;
 mod recovery;
 mod submission;
 mod witness;
+mod worker;
 
 use platform::Lab;
 use serde_json::{Value, json};
@@ -55,7 +57,12 @@ async fn collect<E>(
 
 async fn exec(client: &Client, id: &str, command: Exec, input: Vec<u8>) -> Result<Vec<u8>> {
     timeout(Duration::from_secs(25), async {
-        let typed = tokio_stream::iter([Typed::Chunk(input), Typed::End]);
+        let mut chunks = input
+            .chunks(16 * 1024)
+            .map(|part| Typed::Chunk(part.to_vec()))
+            .collect::<Vec<_>>();
+        chunks.push(Typed::End);
+        let typed = tokio_stream::iter(chunks);
         let events = client
             .machine(id)
             .exec(command.timeout(Duration::from_secs(20)), typed)
@@ -181,6 +188,13 @@ async fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let result = if let Some(n) = batch(&args) {
         run(n).await
+    } else if let [flag, value, path, digest] = args.as_slice()
+        && matches!(flag.as_str(), "--live-proof" | "--live-reset-control")
+    {
+        let Some(n) = batch(&["--live-disposable".into(), value.clone()]) else {
+            return ExitCode::FAILURE;
+        };
+        proof::run(n, path, digest, flag == "--live-reset-control").await
     } else if let [flag, value, path] = args.as_slice()
         && flag == "--live-submit"
     {

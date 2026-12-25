@@ -87,8 +87,44 @@ pub fn check(input: &str) -> Result<(), String> {
     checked(input).map(|_| ())
 }
 
+/// Verify the recorded negative control. A successful reset check must never
+/// count as successful continuity. It proves a response pattern, not its cause.
+pub fn check_reset(input: &str) -> Result<(), String> {
+    validate(input, Control::ResetA).map(|_| ())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Control {
+    Continuity,
+    ResetA,
+}
+
 fn checked(input: &str) -> Result<Transcript, String> {
-    let t: Transcript = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    validate(input, Control::Continuity)
+}
+
+fn decode(input: &str) -> Result<Transcript, String> {
+    // Deserialize the original bytes first to reject duplicate fields. Serde
+    // also accepts positional structs and object-encoded unit variants, which
+    // do not meet the v1 JSON contract.
+    let t: Transcript = serde_json::from_str(input).map_err(|_| "invalid continuity transcript")?;
+    let raw: serde_json::Value =
+        serde_json::from_str(input).map_err(|_| "invalid continuity transcript")?;
+    if !raw["source"].is_string()
+        || !raw["inventory"].is_object()
+        || !(0..5).all(|i| raw["machines"][i].is_object())
+        || !(0..9).all(|i| raw["observations"][i]["response"].is_object())
+    {
+        return Err("invalid continuity record shape".into());
+    }
+    Ok(t)
+}
+
+fn validate(input: &str, control: Control) -> Result<Transcript, String> {
+    let t = decode(input)?;
+    if control == Control::ResetA && !matches!(t.source, Source::Recorded) {
+        return Err("reset control requires recorded observations".into());
+    }
     if t.expired_waits != 0 {
         return Err("expired wait in continuity experiment".into());
     }
@@ -115,7 +151,7 @@ fn checked(input: &str) -> Result<Transcript, String> {
         .chain(t.machines.iter().flat_map(|m| [&m.id, &m.boot]))
     {
         if id.trim().is_empty() || !owned.insert(id) {
-            return Err(format!("empty or reused resource ID {id}"));
+            return Err("empty or reused resource ID".into());
         }
     }
     for (role, machine) in ["parent", "A", "B", "C", "D"].into_iter().zip(&t.machines) {
@@ -127,22 +163,37 @@ fn checked(input: &str) -> Result<Transcript, String> {
         {
             return Err(format!("{role}: wrong role, Point or boot lineage"));
         }
-        if machine.created >= machine.ready
-            || (role == "parent" && machine.ready >= t.point_ready)
-            || (role != "parent" && machine.created <= t.point_ready)
-        {
-            return Err(format!("{role}: missing or out-of-order readiness"));
-        }
     }
+    // Every adjacent pair below is a protocol boundary. Extra events (such as a
+    // reset) can occupy gaps, but a later machine cannot satisfy earlier probes.
+    let [parent, a, b, cold, late] = &t.machines;
     let obs = &t.observations;
-    if obs.windows(2).any(|pair| pair[0].seq >= pair[1].seq)
-        || !(obs[3].seq < t.write_a
-            && t.write_a < obs[4].seq
-            && obs[4].seq < t.write_b
-            && t.write_b < t.machines[4].created
-            && t.machines[4].created < obs[5].seq)
-    {
-        return Err("expected A write, B isolation check, B write, then late D creation".into());
+    let timeline = [
+        parent.created,
+        parent.ready,
+        t.point_ready,
+        a.created,
+        a.ready,
+        b.created,
+        b.ready,
+        cold.created,
+        cold.ready,
+        obs[0].seq,
+        obs[1].seq,
+        obs[2].seq,
+        obs[3].seq,
+        t.write_a,
+        obs[4].seq,
+        t.write_b,
+        late.created,
+        late.ready,
+        obs[5].seq,
+        obs[6].seq,
+        obs[7].seq,
+        obs[8].seq,
+    ];
+    if timeline[0] == 0 || timeline.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err("missing, duplicate or out-of-order continuity evidence".into());
     }
     let sum = t.n * (t.n + 1) / 2;
     // Query B between writes to detect A contaminating B before B overwrites it.
@@ -158,19 +209,17 @@ fn checked(input: &str) -> Result<Transcript, String> {
             _ => t.marker.clone(),
         };
         let error = |reason: &str| format!("{} observation {}: {reason}", machine.role, o.seq);
-        if o.machine != machine.id
-            || o.seq <= machine.ready
-            || o.seq <= t.point_ready
-            || o.nonce != t.nonces[usize::from(final_round)]
-        {
+        if o.machine != machine.id || o.nonce != t.nonces[usize::from(final_round)] {
             return Err(error("incorrect machine, readiness or nonce"));
         }
         if r.n != t.n || r.marker != marker {
             return Err(error("durable input or marker mismatch"));
         }
-        if index == 3 {
+        if index == 3 || (increment && control == Control::ResetA) {
             if r.status != "empty" || r.sum.is_some() || r.digest.is_some() {
-                return Err(error("cold boot retained volatile state"));
+                return Err(error(
+                    "expected empty state with explicit null sum and digest",
+                ));
             }
         } else {
             let expected = &t.expected[usize::from(final_round) + usize::from(increment)];
@@ -195,17 +244,6 @@ fn checked(input: &str) -> Result<Transcript, String> {
             .any(|id| id.trim().is_empty() || owned.contains(*id))
     {
         return Err("invalid external inventory or incomplete cleanup".into());
-    }
-    let mut positions = HashSet::from([t.point_ready, t.write_a, t.write_b]);
-    for seq in t
-        .machines
-        .iter()
-        .flat_map(|m| [m.created, m.ready])
-        .chain(obs.iter().map(|o| o.seq))
-    {
-        if seq == 0 || !positions.insert(seq) {
-            return Err("duplicate or zero evidence sequence".into());
-        }
     }
     Ok(t)
 }

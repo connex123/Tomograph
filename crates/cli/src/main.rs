@@ -1,5 +1,5 @@
 use std::{env, fs::File, io::Read, process::ExitCode};
-const HELP: &str = "Usage: tomo --version | doctor | self-test\n       tomo experiment --local <new-dir> <batch-size> | replay <report.json>\n       tomo events <history.json> | verify <transcript.json | bundle-dir>\n       tomo demo --offline <new-dir> | grade <trial.json> | audit <inventory.json>\n       tomo diff <before.ext4> <after.ext4> (trusted fixtures only)";
+const HELP: &str = "Usage: tomo --version | doctor | self-test\n       tomo experiment --local <new-dir> <batch-size> | replay <report.json>\n       tomo events <history.json> | verify <transcript.json | bundle-dir>\n       tomo verify-reset <transcript.json>\n       tomo demo --offline <new-dir> | grade <trial.json> | audit <inventory.json>\n       tomo diff <before.ext4> <after.ext4> (trusted fixtures only)";
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().skip(1).collect();
     let (cmd, path) = match args.as_slice() {
@@ -48,7 +48,7 @@ fn run() -> Result<(), String> {
         [cmd, path]
             if matches!(
                 cmd.as_str(),
-                "events" | "verify" | "audit" | "grade" | "replay"
+                "events" | "verify" | "verify-reset" | "audit" | "grade" | "replay"
             ) =>
         {
             (cmd, path)
@@ -72,6 +72,9 @@ fn run() -> Result<(), String> {
         println!("{}", tomo_grader::grade(&data)?);
     } else if cmd == "audit" {
         println!("{}", tomo_audit::audit(&data)?);
+    } else if cmd == "verify-reset" {
+        tomo_verify::check_reset(&data)?;
+        println!("Expected loss of A's volatile state confirmed (offline negative control only)");
     } else if cmd == "events" {
         let s = tomo_domain::check_events(&data)?;
         println!(

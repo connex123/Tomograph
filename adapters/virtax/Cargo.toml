@@ -18,3 +18,4 @@ tomo-journal = { path = "../../crates/journal" }
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 libc = "0.2"
+tomo-verify = { path = "../../crates/verify" }

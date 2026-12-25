@@ -5,14 +5,19 @@ use std::{
     io::{self, Read, Write},
     net::Shutdown,
     os::unix::{
-        fs::{FileTypeExt, PermissionsExt},
+        fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
     time::Duration,
 };
 
+// The largest encoded 1..=10000 sequence and a 64-byte label fit in 49 KiB.
+const MAX_BATCH_BYTES: u64 = 64 * 1024;
+const MAX_REPLY_BYTES: u64 = 4096;
+
 struct Batch {
+    n: usize,
     challenge: [u8; 32],
     sum: u64,
 }
@@ -37,18 +42,48 @@ fn marker(value: &str) -> io::Result<&str> {
 
 // One serial writer. A complete rename and directory sync precede each acknowledgment.
 fn store(root: &Path, sequence: &[u64], label: &str) -> io::Result<()> {
+    let label = marker(label)?;
     let path = root.join("pending");
-    let mut file = fs::File::create(&path)?;
-    serde_json::to_writer(&mut file, &(sequence, marker(label)?))?;
+    // A killed writer can leave an uncommitted temporary file. Never follow
+    // an existing link or truncate a file that belongs to another path.
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() && meta.nlink() == 1 => fs::remove_file(&path)?,
+        Ok(_) => return Err(invalid()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&path)?;
+    serde_json::to_writer(&mut file, &(sequence, label))?;
     file.sync_all()?;
     fs::rename(path, root.join("batch.json"))?;
     fs::File::open(root)?.sync_all()
 }
 
-fn load(root: &Path) -> io::Result<(Vec<u64>, String)> {
-    let (sequence, label): (Vec<u64>, String) =
-        serde_json::from_reader(fs::File::open(root.join("batch.json"))?)?;
+fn load(root: &Path, state: &Option<Batch>) -> io::Result<(Vec<u64>, String)> {
+    let path = root.join("batch.json");
+    let meta = fs::symlink_metadata(&path)?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.len() > MAX_BATCH_BYTES {
+        return Err(invalid());
+    }
+    let file = fs::File::open(path)?;
+    let opened = file.metadata()?;
+    if (meta.dev(), meta.ino()) != (opened.dev(), opened.ino()) {
+        return Err(invalid());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BATCH_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BATCH_BYTES {
+        return Err(invalid());
+    }
+    let (sequence, label): (Vec<u64>, String) = serde_json::from_slice(&bytes)?;
     if !(1..=10_000).contains(&sequence.len())
+        || state
+            .as_ref()
+            .is_some_and(|batch| sequence.len() != batch.n)
         || sequence.iter().copied().ne(1..=sequence.len() as u64)
     {
         return Err(invalid());
@@ -86,7 +121,8 @@ fn request(root: &Path, state: &mut Option<Batch>, payload: &[u8]) -> io::Result
     }
     match args.as_slice() {
         ["prepare", count, label]
-            if state.is_none() && !root.join("batch.json").try_exists()? =>
+            if state.is_none()
+                && matches!(fs::symlink_metadata(root.join("batch.json")),Err(e) if e.kind() == io::ErrorKind::NotFound) =>
         {
             let challenge = body.try_into().map_err(|_| invalid())?;
             let n = count.parse::<u64>().map_err(|_| invalid())?;
@@ -96,6 +132,7 @@ fn request(root: &Path, state: &mut Option<Batch>, payload: &[u8]) -> io::Result
             let sequence = (1..=n).collect::<Vec<_>>();
             store(root, &sequence, label)?;
             *state = Some(Batch {
+                n: sequence.len(),
                 challenge,
                 sum: sequence.iter().sum(),
             });
@@ -106,12 +143,12 @@ fn request(root: &Path, state: &mut Option<Batch>, payload: &[u8]) -> io::Result
             let batch = state.as_mut().ok_or_else(invalid)?;
             batch.sum = batch.sum.checked_add(1).ok_or_else(invalid)?;
         }
-        ["mark", label] => store(root, &load(root)?.0, label)?,
+        ["mark", label] => store(root, &load(root, state)?.0, label)?,
         ["query", nonce] => {
             if nonce.len() != 64 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(invalid());
             }
-            let (sequence, label) = load(root)?;
+            let (sequence, label) = load(root, state)?;
             let answer = state.as_ref().map(|s| digest(s, nonce)).transpose()?;
             return Ok(json!({
                 "status": if state.is_some() {"ready"} else {"empty"},
@@ -130,11 +167,18 @@ fn serve(root: &Path, socket: &Path) -> io::Result<()> {
     fs::create_dir_all(root)?;
     fs::create_dir_all(socket.parent().ok_or_else(invalid)?)?;
     if socket.try_exists()? {
-        if !fs::symlink_metadata(socket)?.file_type().is_socket() {
+        let original = fs::symlink_metadata(socket)?;
+        if !original.file_type().is_socket() {
             return Err(invalid());
         }
         match UnixStream::connect(socket) {
-            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => fs::remove_file(socket)?,
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                let current = fs::symlink_metadata(socket)?;
+                if (original.dev(), original.ino()) != (current.dev(), current.ino()) {
+                    return Err(invalid());
+                }
+                fs::remove_file(socket)?;
+            }
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::AddrInUse,
@@ -182,8 +226,20 @@ fn client(socket: &Path, args: &[String]) -> io::Result<()> {
         stream.write_all(&challenge)?;
     }
     stream.shutdown(Shutdown::Write)?;
-    let reply: Value = serde_json::from_reader(stream.take(4096))?;
-    if reply["status"] == "error" {
+    let mut bytes = Vec::new();
+    stream.take(MAX_REPLY_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_REPLY_BYTES {
+        return Err(invalid());
+    }
+    let reply: Value = serde_json::from_slice(&bytes)?;
+    if !matches!(
+        (args[0].as_str(), reply["status"].as_str()),
+        ("query", Some("ready" | "empty"))
+            | (
+                "ping" | "prepare" | "mark" | "increment" | "reset",
+                Some("ok")
+            )
+    ) {
         return Err(invalid());
     }
     println!("{reply}");

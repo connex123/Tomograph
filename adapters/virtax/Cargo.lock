@@ -1273,6 +1273,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "tomo-domain"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tomo-grader"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "tomo-inventory"
 version = "0.1.0"
 dependencies = [
@@ -1283,6 +1300,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tomo-journal",
+ "tomo-verify",
  "virtax",
 ]
 
@@ -1292,6 +1310,17 @@ version = "0.1.0"
 dependencies = [
  "fs2",
  "rusqlite",
+]
+
+[[package]]
+name = "tomo-verify"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "tomo-domain",
+ "tomo-grader",
 ]
 
 [[package]]
