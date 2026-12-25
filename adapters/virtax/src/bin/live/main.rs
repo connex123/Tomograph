@@ -1,5 +1,7 @@
 //! Operator-only smoke experiment on a disposable, exclusive Virtax lab.
+mod inspect;
 mod platform;
+mod recovery;
 mod witness;
 
 use platform::Lab;
@@ -168,11 +170,26 @@ fn batch(args: &[String]) -> Option<u32> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let Some(n) = batch(&std::env::args().skip(1).collect::<Vec<_>>()) else {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let result = if let Some(n) = batch(&args) {
+        run(n).await
+    } else if let [mode] = args.as_slice()
+        && matches!(
+            mode.as_str(),
+            "--arm-disposable-crash" | "--recover-disposable-parent"
+        )
+    {
+        timeout(
+            Duration::from_secs(300),
+            recovery::drive(mode == "--arm-disposable-crash"),
+        )
+        .await
+        .unwrap_or_else(|_| Err("recovery deadline, inspect private state".into()))
+    } else {
         eprintln!("Usage: live --live-disposable BATCH (2..10000)");
         return ExitCode::FAILURE;
     };
-    match run(n).await {
+    match result {
         Ok(value) => {
             println!("{value}");
             ExitCode::SUCCESS

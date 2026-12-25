@@ -19,6 +19,8 @@ jobs:
       - run: python3 scripts/check_controller.py
       - run: python3 infra/test_host.py
       - run: python3 -m unittest discover -s scripts -p test_live_report.py
+      - run: python3 -m unittest discover -s scripts -p test_campaign.py
+      - run: python3 infra/test_live_crash.py --help
       - run: bash -n infra/live-smoke.sh
       - run: python3 docs/implementation/next_tasks.py
       - run: |

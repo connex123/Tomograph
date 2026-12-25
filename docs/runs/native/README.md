@@ -2,7 +2,7 @@
 
 All six runs passed on one isolated m7i.xlarge with nested KVM, Ubuntu 26.04, Virtax 0.1.20 build d9ad17fef3331ffd, and Rust SDK 0.1.15. The driver was compiled from [a5cd10e](https://github.com/connex123/Tomograph/commit/a5cd10e3982c7897e7990276aafb92cdd9e001c6) with the locked dependencies in the dev profile. Each run started from empty inventory. There were five guests per run, each with one virtual CPU, 512 MiB of memory and no requested network interface.
 
-[Six sanitized reports](reports.json) · [Downloadable first-run dashboard](batch-17.html) · [Reproduction instructions](../../../adapters/virtax/)
+[Interactive campaign explorer](campaign.html) · [Six sanitized reports](reports.json) · [Downloadable first-run dashboard](batch-17.html) · [Reproduction instructions](../../../adapters/virtax/)
 
 ## What the driver observed
 

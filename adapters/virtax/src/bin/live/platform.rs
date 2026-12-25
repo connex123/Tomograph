@@ -12,8 +12,8 @@ use std::{
 use tokio::time::timeout;
 use virtax::{Api, ApiKey, Arrival, Bytes, Client, DiskState, Phase, PointState, Size};
 
-const BUILD: &str = "d9ad17fef3331ffd";
-const IMAGE: &str = "docker.io/library/busybox:1.37";
+pub const BUILD: &str = "d9ad17fef3331ffd";
+pub const IMAGE: &str = "docker.io/library/busybox:1.37";
 type R<T> = Result<T, String>;
 
 pub struct Lab {
@@ -25,6 +25,7 @@ pub struct Lab {
     point: Option<String>,
     frozen: Option<String>,
     closed: bool,
+    pub token: String,
 }
 
 fn endpoint(pin: Option<&str>, supplied: &str) -> R<Api> {
@@ -84,7 +85,7 @@ fn valid_branch(role: &str, restore: bool) -> bool {
 }
 
 impl Lab {
-    pub async fn connect() -> R<Self> {
+    async fn session() -> R<(Client, File)> {
         let endpoint = endpoint(
             option_env!("TOMO_LAB_IPV4"),
             &env::var("VIRTAX_API").map_err(|_| "VIRTAX_API required")?,
@@ -105,6 +106,31 @@ impl Lab {
             return Err("use a fresh private working directory (0700)".into());
         }
         let client = sdk("connect", Client::connect(&endpoint, key)).await?;
+        Ok((client, dir))
+    }
+
+    pub async fn resume(machine: &str, disk: &str, token: &str) -> R<Self> {
+        let (client, _) = Self::session().await?;
+        super::inspect::inspect(&client, machine, disk, token).await?;
+        let journal = OpenOptions::new()
+            .append(true)
+            .open("lab.jsonl")
+            .map_err(|_| "missing receipt log")?;
+        Ok(Self {
+            client,
+            journal,
+            started: Instant::now(),
+            machines: vec![machine.into()],
+            disks: vec![disk.into()],
+            point: None,
+            frozen: None,
+            closed: false,
+            token: token.into(),
+        })
+    }
+
+    pub async fn connect() -> R<Self> {
+        let (client, dir) = Self::session().await?;
         let rules = stable(&client).await?;
         let journal = OpenOptions::new()
             .create_new(true)
@@ -123,6 +149,7 @@ impl Lab {
             point: None,
             frozen: None,
             closed: false,
+            token: "experiment".into(),
         };
         lab.record(
             "observed",
@@ -226,7 +253,8 @@ impl Lab {
                     .disk(source.as_str())
                     .copy()
                     .name(&name)
-                    .label("tomo", role),
+                    .label("tomo", role)
+                    .label("tomo-run", self.token.as_str()),
             )
             .await?
         } else {
@@ -236,7 +264,8 @@ impl Lab {
                     .disks()
                     .from_image(IMAGE)
                     .name(&name)
-                    .label("tomo", role),
+                    .label("tomo", role)
+                    .label("tomo-run", self.token.as_str()),
             )
             .await?
         };
@@ -273,7 +302,8 @@ impl Lab {
                     .machines()
                     .create_from_point(point, &disk.id)
                     .name(&name)
-                    .label("tomo", role),
+                    .label("tomo", role)
+                    .label("tomo-run", self.token.as_str()),
             )
             .await?
         } else {
@@ -285,7 +315,8 @@ impl Lab {
                     .command(["/bin/sh"])
                     .args(["-ec", worker_shell])
                     .name(&name)
-                    .label("tomo", role),
+                    .label("tomo", role)
+                    .label("tomo-run", self.token.as_str()),
             )
             .await?
         };

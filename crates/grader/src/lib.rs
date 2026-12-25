@@ -80,13 +80,30 @@ enum Decision {
     Fail,
 }
 
+fn decode(raw: &str) -> Result<Input, String> {
+    if raw.len() > MAX_INPUT {
+        return Err("grading input too large".into());
+    }
+    // Deserialize directly from the original input to keep duplicate-key checks.
+    // A derived struct also accepts ordered arrays. Require named JSON objects
+    // independently without first collapsing duplicate fields into a map.
+    let input: Input = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    let shape: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    for path in ["", "/scan", "/scan/candidate", "/trial"] {
+        if shape
+            .pointer(path)
+            .is_some_and(|v| !v.is_null() && !v.is_object())
+        {
+            return Err("grading records require named JSON objects".into());
+        }
+    }
+    Ok(input)
+}
+
 /// Grade an offline transcript. Malformed envelopes are errors, never rewards.
 /// The scanner and trial records must come from the controller, not the candidate.
 pub fn grade(input: &str) -> Result<String, String> {
-    if input.len() > MAX_INPUT {
-        return Err("grading input too large".into());
-    }
-    let input: Input = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    let input = decode(input)?;
     if input.task != TASK {
         return Err("unsupported grading task".into());
     }
@@ -134,6 +151,7 @@ pub fn grade(input: &str) -> Result<String, String> {
         || candidate.kind != "regular"
         || candidate.links != 1
         || candidate.source.len() > MAX_SOURCE
+        || candidate.source.trim().is_empty()
         || candidate.source.contains('\0')
     {
         return result(Decision::Reject, "invalid_candidate");
@@ -161,6 +179,23 @@ pub fn grade(input: &str) -> Result<String, String> {
     };
     if answers.len() != batches.len() {
         return result(Decision::Fail, "answer_count");
+    }
+    if answers
+        .iter()
+        .any(|a| !a.parse::<u64>().is_ok_and(|v| v.to_string() == *a))
+    {
+        return result(Decision::Fail, "wrong_or_malformed_answer");
+    }
+    // The pinned baseline sums every event, including duplicate IDs. This
+    // independent negative control checks the transcript against the exact
+    // baseline bytes, never a caller-supplied candidate name or expected answer.
+    if candidate.source == ORIGINAL {
+        for (answer, batch) in answers.iter().zip(&batches) {
+            let all_events: u64 = batch.iter().map(|(_, value)| u64::from(*value)).sum();
+            if *answer != all_events.to_string() {
+                return result(Decision::Unknown, "baseline_output_contradiction");
+            }
+        }
     }
     for (answer, batch) in answers.iter().zip(&batches) {
         if *answer != expected(batch).to_string() {
