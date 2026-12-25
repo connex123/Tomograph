@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tomograph · Fork evidence</title><style>
+:root{--ink:#152d36;--dim:#50646c;--line:#d5e0dd;--green:#046950;--warn:#924414}
+*{box-sizing:border-box}
+body{margin:0;background:#f1f5f2;color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:1120px;margin:auto;padding:32px 4%}
+header,.strip,.metric{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{padding-bottom:20px}header b{font-size:19px;letter-spacing:-.6px}
+code,.eyebrow,.tag,.num,td:nth-child(n+2){font-family:ui-monospace,monospace}
+code{font-size:13px;overflow-wrap:anywhere}
+.eyebrow,.tag{font-size:12px;text-transform:uppercase;letter-spacing:1.4px;font-weight:bold}
+.hero{background:#12333e;color:white;border-radius:20px;padding:clamp(22px,4vw,42px)}
+.hero p{color:#c0d5d9;max-width:65ch;margin-bottom:0}
+h1{font-size:clamp(30px,5vw,54px);letter-spacing:-.055em;line-height:1.1;margin:18px 0}
+.tag{display:inline-block;padding:6px 12px;border-radius:5px;color:#41220e;background:#ffd89f}
+.tag.good{background:#9af1c8;color:#003d2c}
+.metrics,.grid{display:grid;gap:16px;margin:16px 0}
+.metrics{grid-template-columns:repeat(3,1fr)}.grid{grid-template-columns:1.35fr 1fr}
+article,section{min-width:0;background:white;border:1px solid var(--line);border-radius:16px;padding:22px}
+article span,p,footer,th{color:var(--dim);font-size:14px}
+article b{display:block;font-size:24px;letter-spacing:-.8px}
+h2{font-size:21px;margin:0;letter-spacing:-.6px}
+h3{font-size:15px;margin:22px 0 0}
+p{margin:6px 0 12px}p:last-child{margin-bottom:0}
+table{width:100%;border-collapse:collapse;margin-top:18px;text-align:left;font-size:14px}
+td,th{padding:12px 5px;border-bottom:1px solid var(--line)}
+td:first-child{font-weight:650}th{font-size:12px}
+td:nth-child(n+2){font-size:13px;overflow-wrap:anywhere}
+.good{color:var(--green)}.warn{color:var(--warn)}
+.metric{font-size:14px;margin-top:15px}.num{font-weight:600}
+.track{background:#edf2f2;border-radius:3px;height:7px;margin-top:5px}
+.track i{display:block;height:100%;border-radius:3px;background:#13745e}
+.track i.cold{background:#ba6d27}.track i.setup{background:#547d92}
+footer{padding:6px 0 16px;overflow-wrap:anywhere}
+@media(max-width:860px){.grid{grid-template-columns:1fr}}
+@media(max-width:590px){.metrics{grid-template-columns:1fr;gap:8px}
+article{display:flex;justify-content:space-between;align-items:center;padding:12px 16px}
+article b{font-size:18px}section{padding:15px}td,th{padding:10px 3px}main{padding:16px 3%}}
+@media print{body{background:white}main{padding:0}.hero{background:white;color:var(--ink);border:1px solid var(--line)}
+.hero p{color:var(--dim)}section{break-inside:avoid}.track{print-color-adjust:exact}}
+</style></head>
+<body><main>
+<header><b>◉ Tomograph</b><code>Virtax d9ad17fef3331ffd · SDK 0.1.15</code></header>
+<div class="hero">
+<div class="strip"><span class="eyebrow">Machine state experiment</span>
+<span class="tag good">Reported verified</span></div>
+<h1>What survives a fork?</h1>
+<p>Compare a running worker restored from a Virtax Point with a cold boot from the same disk contents.</p>
+</div>
+<div class="metrics">
+<article><span>Total elapsed</span><b>7,700 ms</b></article>
+<article><span>Driver verification</span><b>Passed</b></article>
+<article><span>Final inventory</span><b>Empty</b></article>
+</div>
+<div class="grid">
+<section><h2>Branch observations</h2><p>Last marker and sum implied by each passing check</p>
+        <table aria-label="Process continuity and graded branch outputs">
+        <thead><tr><th>Machine</th><th>Marker</th><th>Sum</th><th>Reward</th></tr></thead>
+        <tbody><tr><td>Parent</td><td>parent</td><td>155</td><td>—</td></tr><tr><td>A · Fork</td><td>A</td><td>154</td><td>0</td></tr><tr><td>B · Fork</td><td>B</td><td>153</td><td>1</td></tr><tr><td>C · Cold boot</td><td>base</td><td>Empty</td><td>—</td></tr><tr><td>D · Late restore</td><td>D</td><td>156</td><td>—</td></tr></tbody></table>
+        <h3>Process continuity</h3>
+        <p>The parent and its forks started with the same sum of 153 across 17 items. C retained the durable batch but started with an empty worker and a new challenge.</p>
+        <h3>Independent writes</h3>
+        <p>The driver checked separate disk markers and memory values. A exceeded the expected sum by one. B matched it. Only A and B received rewards.</p>
+        <h3>Late restore</h3>
+        <p>D resumed from the original Point after the other writes. Its initial sum and marker still matched the captured state.</p></section>
+<section><h2>Phase durations</h2><p>One run · CLI wall time in milliseconds</p>
+<div class="metric"><span>Start parent</span><span class="num">3,077 ms</span></div>
+        <div class="track" aria-hidden="true"><i class="setup" style="width:100.0000%"></i></div><div class="metric"><span>Capture Point</span><span class="num">242 ms</span></div>
+        <div class="track" aria-hidden="true"><i class="setup" style="width:7.8648%"></i></div><div class="metric"><span>Fork A</span><span class="num">48 ms</span></div>
+        <div class="track" aria-hidden="true"><i class="" style="width:1.5600%"></i></div><div class="metric"><span>Fork B</span><span class="num">47 ms</span></div>
+        <div class="track" aria-hidden="true"><i class="" style="width:1.5275%"></i></div><div class="metric"><span>Cold boot C</span><span class="num">1,232 ms</span></div>
+        <div class="track" aria-hidden="true"><i class="cold" style="width:40.0390%"></i></div><div class="metric"><span>Restore D</span><span class="num">50 ms</span></div>
+        <div class="track" aria-hidden="true"><i class="" style="width:1.6250%"></i></div><div class="metric"><span>Cleanup</span><span class="num">505 ms</span></div>
+        <div class="track" aria-hidden="true"><i class="setup" style="width:16.4121%"></i></div>
+<h3>Reading the measurements</h3>
+<p>Bars scale to the longest phase. The CLI times SDK operations including waits. Total elapsed also includes connection setup and guest commands. One sample cannot establish a speedup or tail latency.</p></section>
+</div>
+<footer>Offline summary · tomo.live.v1<br>
+Verification and inventory flags come from the driver. This view checks the sums and rewards against the batch size. It cannot authenticate the run or independently observe guest memory.</footer>
+</main></body></html>

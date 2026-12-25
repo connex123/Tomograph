@@ -82,5 +82,18 @@ class LiveReport(unittest.TestCase):
         self.assertIn("width:0.0000%", render(data))
 
 
+
+class RecordedCampaign(unittest.TestCase):
+    def test_published_matrix_and_dashboard(self):
+        folder = Path(__file__).resolve().parents[1] / "docs/runs/native"
+        runs = json.loads((folder / "reports.json").read_text(), object_pairs_hook=unique_object)
+        self.assertEqual([r["witness"]["batch_size"] for r in runs], [17, 2, 1000, 10000, 17, 73])
+        for report in runs:
+            self.assertIn("Reported verified", render(report))
+            timings = report["timings_ms"]
+            self.assertGreaterEqual(timings["total"], sum(v for k, v in timings.items() if k != "total"))
+        self.assertEqual((folder / "batch-17.html").read_text(), render(runs[0]))
+
+
 if __name__ == "__main__":
     unittest.main()

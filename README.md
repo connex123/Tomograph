@@ -1,6 +1,8 @@
 # Tomograph
 
-Rust tools for testing continuity and isolation when branching a running machine on Virtax. The local controller now compares real ext4 test images, enforces a file-change policy, executes two built-in Python fixtures and records each decision in SQLite. A separate read-only Virtax inventory client compiles against the native SDK. A separate [Virtax CLI smoke test](infra/) observed two live restores and a disk-only control. The Rust controller still runs locally.
+Tomograph tests what survives when a running machine branches on Virtax. The [native Rust experiment](adapters/virtax/) compares restored workers against a disk-only boot, grades a retry bug and its repair, and checks a late restore. The local controller runs separately. It compares ext4 images, enforces file-change policy, executes fixed Python fixtures and records decisions in SQLite.
+
+[Six live runs and timing data](docs/runs/native/) · [Native driver guide](adapters/virtax/)
 
 ## Run the local experiment
 
@@ -49,11 +51,11 @@ Try `target/debug/tomo events fixtures/contracts/v1/invalid.json` to see a dupli
 | [Fork verifier](crates/verify/) | Five machine roles, independent sum, observed digest comparisons, disk lineage, two observation rounds and before/after inventory checks |
 | [Operation evidence](proto/v1/README.md) | Typed event validation, protobuf contract and independent Python wire check |
 | [Command journal](crates/journal/) | Single local SQLite writer, durable command intents, generation checks, idempotent request keys, ordered outbox and restart tests. Caller supplies the canonical request digest. Local recovery handles delayed provider listings, ambiguous ownership and retry budgets. The live provider is pending. |
-| [Virtax inventory](adapters/virtax/) | Read-only Rust SDK client with a separate pinned toolchain and fail-closed inventory checks |
+| [Virtax tools](adapters/virtax/) | Read-only inventory plus an explicitly gated, disposable live experiment on a separate Rust toolchain |
 | [Guest lifecycle](crates/guest/) | Session fencing, bounded messages and trusted subprocess probes with deadlines and output caps |
 | [Scheduler](crates/scheduler/) | Deterministic replay with fair admission, memory reservations and delayed hibernation outcomes |
 
-No live orchestrator, remote provider mutations, VM-isolated grading, per-VM telemetry or performance claims are included yet. The controller integrates the local checks. The journal and event archive still require a controller adapter. Use disposable local fixture data only.
+The live driver is a standalone experiment. The SQLite controller still needs a provider adapter, live crash recovery and per-VM telemetry. Use the dedicated empty lab only for live runs.
 
 ## Development
 
@@ -63,7 +65,7 @@ Run `cargo fmt --all --check` and `cargo clippy --workspace --all-targets --lock
 
 Run `cargo test --locked -p tomo-journal --test process_crash` for the [four-scenario crash campaign](crates/journal/README.md#process-crash-campaign). A disposable child creates a local provider receipt and pauses before returning. The parent kills only that child, reopens SQLite, verifies the uncertain outcome, reconciles the existing receipt, rejects another dispatch and checks an unrelated sentinel. This exercises a real process crash with a simulated provider. It does not certify live recovery.
 
-Next, verify version compatibility and inventory visibility on a qualified Virtax installation, then run an owned disposable boot probe and native fork matrix (P04–P06). Keep credentials and raw evidence outside the repository.
+For live qualification, retain the private operation ledger, independently repeat the experiment with a pinned guest digest and verify recovery on actual provider interruptions. Keep credentials and raw evidence outside the repository.
 
 ## Provenance
 

@@ -1,0 +1,218 @@
+[
+  {
+    "build": "d9ad17fef3331ffd",
+    "inventory_empty": true,
+    "schema": "tomo.live.v1",
+    "sdk": "0.1.15",
+    "timings_ms": {
+      "A": 48,
+      "B": 47,
+      "D": 50,
+      "capture": 242,
+      "cleanup": 505,
+      "cold": 1232,
+      "parent": 3077,
+      "total": 7700
+    },
+    "verified": true,
+    "witness": {
+      "batch_size": 17,
+      "branch_isolation": true,
+      "cold_distinct": true,
+      "expected_sum": 153,
+      "grades": {
+        "A": {
+          "observed": 154,
+          "reward": 0
+        },
+        "B": {
+          "observed": 153,
+          "reward": 1
+        }
+      },
+      "late_restore": true,
+      "shared_origin": true,
+      "volatile_continuity": true
+    }
+  },
+  {
+    "build": "d9ad17fef3331ffd",
+    "inventory_empty": true,
+    "schema": "tomo.live.v1",
+    "sdk": "0.1.15",
+    "timings_ms": {
+      "A": 50,
+      "B": 48,
+      "D": 57,
+      "capture": 274,
+      "cleanup": 530,
+      "cold": 1228,
+      "parent": 2798,
+      "total": 7482
+    },
+    "verified": true,
+    "witness": {
+      "batch_size": 2,
+      "branch_isolation": true,
+      "cold_distinct": true,
+      "expected_sum": 3,
+      "grades": {
+        "A": {
+          "observed": 4,
+          "reward": 0
+        },
+        "B": {
+          "observed": 3,
+          "reward": 1
+        }
+      },
+      "late_restore": true,
+      "shared_origin": true,
+      "volatile_continuity": true
+    }
+  },
+  {
+    "build": "d9ad17fef3331ffd",
+    "inventory_empty": true,
+    "schema": "tomo.live.v1",
+    "sdk": "0.1.15",
+    "timings_ms": {
+      "A": 47,
+      "B": 43,
+      "D": 47,
+      "capture": 257,
+      "cleanup": 489,
+      "cold": 1229,
+      "parent": 2869,
+      "total": 7462
+    },
+    "verified": true,
+    "witness": {
+      "batch_size": 1000,
+      "branch_isolation": true,
+      "cold_distinct": true,
+      "expected_sum": 500500,
+      "grades": {
+        "A": {
+          "observed": 500501,
+          "reward": 0
+        },
+        "B": {
+          "observed": 500500,
+          "reward": 1
+        }
+      },
+      "late_restore": true,
+      "shared_origin": true,
+      "volatile_continuity": true
+    }
+  },
+  {
+    "build": "d9ad17fef3331ffd",
+    "inventory_empty": true,
+    "schema": "tomo.live.v1",
+    "sdk": "0.1.15",
+    "timings_ms": {
+      "A": 55,
+      "B": 46,
+      "D": 50,
+      "capture": 227,
+      "cleanup": 523,
+      "cold": 1250,
+      "parent": 2828,
+      "total": 6442
+    },
+    "verified": true,
+    "witness": {
+      "batch_size": 10000,
+      "branch_isolation": true,
+      "cold_distinct": true,
+      "expected_sum": 50005000,
+      "grades": {
+        "A": {
+          "observed": 50005001,
+          "reward": 0
+        },
+        "B": {
+          "observed": 50005000,
+          "reward": 1
+        }
+      },
+      "late_restore": true,
+      "shared_origin": true,
+      "volatile_continuity": true
+    }
+  },
+  {
+    "build": "d9ad17fef3331ffd",
+    "inventory_empty": true,
+    "schema": "tomo.live.v1",
+    "sdk": "0.1.15",
+    "timings_ms": {
+      "A": 44,
+      "B": 45,
+      "D": 46,
+      "capture": 327,
+      "cleanup": 554,
+      "cold": 1228,
+      "parent": 2876,
+      "total": 7610
+    },
+    "verified": true,
+    "witness": {
+      "batch_size": 17,
+      "branch_isolation": true,
+      "cold_distinct": true,
+      "expected_sum": 153,
+      "grades": {
+        "A": {
+          "observed": 154,
+          "reward": 0
+        },
+        "B": {
+          "observed": 153,
+          "reward": 1
+        }
+      },
+      "late_restore": true,
+      "shared_origin": true,
+      "volatile_continuity": true
+    }
+  },
+  {
+    "build": "d9ad17fef3331ffd",
+    "inventory_empty": true,
+    "schema": "tomo.live.v1",
+    "sdk": "0.1.15",
+    "timings_ms": {
+      "A": 51,
+      "B": 49,
+      "D": 48,
+      "capture": 387,
+      "cleanup": 492,
+      "cold": 1221,
+      "parent": 2812,
+      "total": 7571
+    },
+    "verified": true,
+    "witness": {
+      "batch_size": 73,
+      "branch_isolation": true,
+      "cold_distinct": true,
+      "expected_sum": 2701,
+      "grades": {
+        "A": {
+          "observed": 2702,
+          "reward": 0
+        },
+        "B": {
+          "observed": 2701,
+          "reward": 1
+        }
+      },
+      "late_restore": true,
+      "shared_origin": true,
+      "volatile_continuity": true
+    }
+  }
+]
