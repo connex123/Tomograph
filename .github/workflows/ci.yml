@@ -1,0 +1,25 @@
+name: Foundation
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain
+      - run: cargo fmt --all --check
+      - run: cargo build --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: python3 docs/implementation/next_tasks.py
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/wire"
+          "$RUNNER_TEMP/wire/bin/python" -m pip install grpcio-tools==1.86.1
+          "$RUNNER_TEMP/wire/bin/python" scripts/check_wire.py
+      - run: |
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release --locked -p tomo-worker --target x86_64-unknown-linux-musl

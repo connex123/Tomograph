@@ -1,0 +1,7 @@
+# Operation evidence v1
+
+The Rust CLI reads a complete JSON array for one run starting at sequence 1. WatchRun describes a future resumable stream. Reassemble the full prefix before validating. Event IDs are opaque nonempty ASCII identifiers of up to 128 bytes using letters, digits, dot, hyphen and underscore. JSON uses lower-case enum labels and exact integers. Translate the state by enum name and retain unsigned 64-bit precision. Native guest responses are observations. Only the controller may assign sequence numbers and map authenticated request, machine and generation to the operation. A local control server will need Unix peer authorization before exposing this RPC.
+
+Accepted advances to dispatched, then observed, then completed. An uncertain dispatch goes through unknown before a subsequent observation. A confirmed failure can terminate any pending state. Missing data cannot authorize a failure. The current checker counts incomplete operations separately and validates monotonic time within a boot. Keep the journal's internal transactional outbox separate until an exporter can attach the full provenance. The checker validates recorded transitions and makes no assertion that external resources exist.
+
+Run scripts/check_wire.py using Python with grpcio-tools 1.86.1 to compile the schema and independently round-trip the positive and duplicate-completion fixtures. Rust tests exercise additional malformed inputs.

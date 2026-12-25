@@ -1,0 +1,10 @@
+[package]
+name = "tomo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tomo-domain = { path = "../domain" }
+tomo-verify = { path = "../verify" }

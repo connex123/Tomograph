@@ -1,0 +1,10 @@
+[package]
+name = "tomo-worker"
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.88"
+publish = false
+
+[dependencies]
+serde_json = "1"
+sha2 = "0.10"

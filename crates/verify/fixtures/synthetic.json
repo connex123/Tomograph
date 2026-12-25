@@ -1,0 +1,188 @@
+{
+  "schema": "tomograph/continuity/v1",
+  "source": "synthetic",
+  "n": 10,
+  "marker": "run1",
+  "point": "point",
+  "frozen_boot": "frozen",
+  "point_ready": 3,
+  "expired_waits": 0,
+  "machines": [
+    {
+      "role": "parent",
+      "id": "vm-parent",
+      "boot": "disk-parent",
+      "copied_from": null,
+      "point": null,
+      "created": 1,
+      "ready": 2
+    },
+    {
+      "role": "A",
+      "id": "vm-A",
+      "boot": "disk-A",
+      "copied_from": "frozen",
+      "point": "point",
+      "created": 4,
+      "ready": 5
+    },
+    {
+      "role": "B",
+      "id": "vm-B",
+      "boot": "disk-B",
+      "copied_from": "frozen",
+      "point": "point",
+      "created": 6,
+      "ready": 7
+    },
+    {
+      "role": "C",
+      "id": "vm-C",
+      "boot": "disk-C",
+      "copied_from": "frozen",
+      "point": null,
+      "created": 8,
+      "ready": 9
+    },
+    {
+      "role": "D",
+      "id": "vm-D",
+      "boot": "disk-D",
+      "copied_from": "frozen",
+      "point": "point",
+      "created": 17,
+      "ready": 18
+    }
+  ],
+  "nonces": [
+    "0101010101010101010101010101010101010101010101010101010101010101",
+    "0202020202020202020202020202020202020202020202020202020202020202"
+  ],
+  "expected": [
+    "b3875c2dc23b456165932fbab38556bd507a949a14effb078bfab9e363bd405b",
+    "ba0d1242484199955d83867187cda434d9146c866aa1c651a205f2d38bf00257",
+    "b90dafbeb42aca6f103852165a340c3b7b1cd8143365877906ab7a77ba61f6c9"
+  ],
+  "observations": [
+    {
+      "seq": 10,
+      "machine": "vm-parent",
+      "nonce": "0101010101010101010101010101010101010101010101010101010101010101",
+      "response": {
+        "status": "ready",
+        "n": 10,
+        "marker": "run1",
+        "sum": 55,
+        "digest": "b3875c2dc23b456165932fbab38556bd507a949a14effb078bfab9e363bd405b"
+      }
+    },
+    {
+      "seq": 11,
+      "machine": "vm-A",
+      "nonce": "0101010101010101010101010101010101010101010101010101010101010101",
+      "response": {
+        "status": "ready",
+        "n": 10,
+        "marker": "run1",
+        "sum": 55,
+        "digest": "b3875c2dc23b456165932fbab38556bd507a949a14effb078bfab9e363bd405b"
+      }
+    },
+    {
+      "seq": 12,
+      "machine": "vm-B",
+      "nonce": "0101010101010101010101010101010101010101010101010101010101010101",
+      "response": {
+        "status": "ready",
+        "n": 10,
+        "marker": "run1",
+        "sum": 55,
+        "digest": "b3875c2dc23b456165932fbab38556bd507a949a14effb078bfab9e363bd405b"
+      }
+    },
+    {
+      "seq": 13,
+      "machine": "vm-C",
+      "nonce": "0101010101010101010101010101010101010101010101010101010101010101",
+      "response": {
+        "status": "empty",
+        "n": 10,
+        "marker": "run1",
+        "sum": null,
+        "digest": null
+      }
+    },
+    {
+      "seq": 15,
+      "machine": "vm-B",
+      "nonce": "0101010101010101010101010101010101010101010101010101010101010101",
+      "response": {
+        "status": "ready",
+        "n": 10,
+        "marker": "run1",
+        "sum": 55,
+        "digest": "b3875c2dc23b456165932fbab38556bd507a949a14effb078bfab9e363bd405b"
+      }
+    },
+    {
+      "seq": 19,
+      "machine": "vm-parent",
+      "nonce": "0202020202020202020202020202020202020202020202020202020202020202",
+      "response": {
+        "status": "ready",
+        "n": 10,
+        "marker": "run1",
+        "sum": 55,
+        "digest": "ba0d1242484199955d83867187cda434d9146c866aa1c651a205f2d38bf00257"
+      }
+    },
+    {
+      "seq": 20,
+      "machine": "vm-A",
+      "nonce": "0202020202020202020202020202020202020202020202020202020202020202",
+      "response": {
+        "status": "ready",
+        "n": 10,
+        "marker": "run1-A",
+        "sum": 56,
+        "digest": "b90dafbeb42aca6f103852165a340c3b7b1cd8143365877906ab7a77ba61f6c9"
+      }
+    },
+    {
+      "seq": 21,
+      "machine": "vm-B",
+      "nonce": "0202020202020202020202020202020202020202020202020202020202020202",
+      "response": {
+        "status": "ready",
+        "n": 10,
+        "marker": "run1-B",
+        "sum": 55,
+        "digest": "ba0d1242484199955d83867187cda434d9146c866aa1c651a205f2d38bf00257"
+      }
+    },
+    {
+      "seq": 22,
+      "machine": "vm-D",
+      "nonce": "0202020202020202020202020202020202020202020202020202020202020202",
+      "response": {
+        "status": "ready",
+        "n": 10,
+        "marker": "run1",
+        "sum": 55,
+        "digest": "ba0d1242484199955d83867187cda434d9146c866aa1c651a205f2d38bf00257"
+      }
+    }
+  ],
+  "write_a": 14,
+  "write_b": 16,
+  "inventory": {
+    "source": "external",
+    "before": [
+      "sentinel"
+    ],
+    "after": [
+      "sentinel"
+    ],
+    "cleanup_complete": true
+  }
+}

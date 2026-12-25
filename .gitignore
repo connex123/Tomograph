@@ -1,0 +1,12 @@
+/target/
+/results/
+/evidence/
+/.local/
+.env
+.env.*
+*.pem
+*.key
+*.sqlite*
+*.db*
+__pycache__/
+cluster.toml

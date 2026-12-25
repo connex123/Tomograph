@@ -1,0 +1,37 @@
+syntax = "proto3";
+package tomograph.v1;
+
+// The JSON archive uses decimal numbers for uint64 and snake_case strings
+// for states. Convert explicitly rather than relying on ProtoJSON defaults.
+enum State {
+  STATE_UNSPECIFIED = 0;
+  ACCEPTED = 1;
+  DISPATCHED = 2;
+  UNKNOWN = 3;
+  OBSERVED = 4;
+  COMPLETED = 5;
+  FAILED = 6;
+}
+message Event {
+  uint32 version = 1;
+  string run = 2;
+  uint64 sequence = 3;
+  string request = 4;
+  string operation = 5;
+  string actor = 6;
+  State kind = 7;
+  string subject = 8;
+  uint64 generation = 9;
+  string boot = 10;
+  string clock = 11;
+  uint64 elapsed_us = 12;
+  string source = 13;
+  string evidence = 14;
+}
+message WatchRequest {
+  string run = 1;
+  uint64 after_sequence = 2;
+}
+service Evidence {
+  rpc WatchRun(WatchRequest) returns (stream Event);
+}
