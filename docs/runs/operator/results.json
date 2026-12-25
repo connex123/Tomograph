@@ -1,0 +1,52 @@
+{
+  "unauthenticated": 401,
+  "concurrent": 409,
+  "replay": 409,
+  "replay_after_reopen": false,
+  "runs": [
+    {
+      "mode": "continuity",
+      "batch": 17,
+      "progress_updates": 13,
+      "events": 67,
+      "receipts": 27,
+      "inventory_empty": true,
+      "passed": null,
+      "reward": null,
+      "continuity_verified": true
+    },
+    {
+      "mode": "correct",
+      "batch": 10000,
+      "progress_updates": 7,
+      "events": 43,
+      "receipts": 17,
+      "inventory_empty": true,
+      "passed": 4,
+      "reward": 1,
+      "continuity_verified": null
+    },
+    {
+      "mode": "buggy",
+      "batch": 10000,
+      "progress_updates": 8,
+      "events": 43,
+      "receipts": 17,
+      "inventory_empty": true,
+      "passed": 1,
+      "reward": 0,
+      "continuity_verified": null
+    },
+    {
+      "mode": "value",
+      "batch": 10000,
+      "progress_updates": 8,
+      "events": 43,
+      "receipts": 17,
+      "inventory_empty": true,
+      "passed": 3,
+      "reward": 0,
+      "continuity_verified": null
+    }
+  ]
+}
