@@ -87,3 +87,29 @@ python3 "$REPO/infra/test_live_crash.py" --live-disposable "$LIVE" --lost-receip
 ```
 
 This deliberately kills a driver after the SDK returns. If evidence is absent or ambiguous, do not resubmit creation. Reconcile the private journal against provider state.
+
+## Pinned image and admission
+
+The native driver imports BusyBox by its Linux amd64 manifest digest. Run `python3 scripts/verify_image.py` from the repository root to check the current 1.37 index, manifest, config and layer bytes against Docker Hub. This optional online check does not start a VM. If the tag changes, review the new image before updating the pin. Finish pending recovery journals with the original driver. Switching image references changes the journal policy digest.
+
+For `--live-submit`, TOMO_MAX_PARALLEL accepts 1 or 2 and defaults to 2. Run one trial at a time from a private lab root with LIVE, REPO, VIRTAX_API and VIRTAX_API_KEY set as above.
+
+```sh
+for mode in serial parallel affinity; do
+  (
+    set -eu
+    umask 077
+    export TOMO_MAX_PARALLEL=2
+    cd "$(mktemp -d "$LAB_ROOT/trial-XXXXXXXX")"
+    pwd
+    set --
+    case "$mode" in
+      serial) export TOMO_MAX_PARALLEL=1 ;;
+      affinity) set -- taskset -c 0,1 ;;
+    esac
+    flock -n "$LAB_ROOT/native.lock" "$@" "$LIVE" --live-submit 10000 "$REPO/adapters/virtax/examples/correct.json" >report.json
+  ) || break
+done
+```
+
+The affinity example assumes CPUs 0 and 1 are allowed. See [measured scheduling decisions](../../docs/runs/admission/). This policy applies only to submissions on a co-located driver and worker.

@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>Tomograph · Branch lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f5ef;color:#112d32;font:16px/1.52 system-ui,sans-serif;--green:#08664e;--line:#d4ddd5;--deep:#102f36;--lime:#c4fa87}
+main{width:min(1180px,92%);margin:auto}
+header,.flex,nav,.row,footer,.detail,.rail{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{padding:22px 0}.brand{display:flex;align-items:center;gap:10px;font-size:22px;font-weight:780;letter-spacing:-1px}
+small,.mono,summary,.num,select,.badge{font:600 12px/1.5 ui-monospace,monospace;letter-spacing:.03em}
+small,.badge{text-transform:uppercase;letter-spacing:.1em}
+.badge{color:#30604e;border:1px solid #c0d2c6;border-radius:30px;padding:6px 12px;background:#e5efe6}
+button,select{font:inherit;color:inherit;cursor:pointer;border:1px solid var(--line);border-radius:9px;background:white;padding:10px 16px;font-weight:600}
+button:hover,select:hover{border-color:#098568}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #e19c3a;outline-offset:3px}
+button:disabled{opacity:.4;cursor:default}nav{border-block:1px solid var(--line);justify-content:start;margin-bottom:30px;gap:26px}
+nav button{background:none;border:0;border-radius:0;border-bottom:3px solid transparent;padding:14px 0;color:#576f70;font-size:14px}
+nav button[aria-selected=true]{color:var(--green);border-color:var(--green)}nav span{font:12px monospace;margin-right:8px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(32px,4vw,55px);letter-spacing:-.056em;line-height:1.08}h2{font-size:22px;letter-spacing:-.035em}p,footer{color:#496165}p{max-width:78ch}#intro{margin:10px 0 24px;font-size:17px}
+.board,.panel,.detail{border-radius:16px;padding:24px;background:#fff;border:1px solid var(--line)}.panel{min-width:0}
+.board{color:white;border:none;background:radial-gradient(#315158 .8px, transparent .9px) 0 0/19px 19px,var(--deep)}
+.board small{color:#afe7d7}.board select{font:14px monospace;color:white;background:#183f46;border:1px solid #55747a;padding:9px 12px}
+.tree{max-width:970px;margin:16px auto 6px;text-align:center}
+.snapshot{display:inline-flex;align-items:center;gap:18px;text-align:left;background:#244950;border:1px solid #618087;border-radius:12px;padding:13px 24px}
+.snapshot strong{display:block;font-size:25px;letter-spacing:-.04em}.snapshot svg{color:var(--lime)}
+.connect{display:block;width:100%;height:58px}.forks{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.forks button{background:#173d44;color:white;border:1px solid #517278;padding:16px;display:grid;text-align:left;gap:3px}
+.forks button[aria-pressed=true],.forks button:hover{background:#245849;box-shadow:inset 0 0 0 1px var(--lime);border-color:var(--lime)}
+.forks .num{font-size:clamp(20px,2.4vw,32px);letter-spacing:-1px;font-weight:500}.forks .muted{font-size:13px;color:#c3d9da;font-weight:400}.forks small{color:#d1e8ec}.forks .bad{color:#ffb29a}.forks .good{color:var(--lime)}
+.detail{margin-top:14px;gap:12px}.detail p{font-size:15px;margin-top:6px}.detail>div{flex:1;min-width:220px}
+.primary{background:var(--green);border-color:var(--green);color:white}.primary:hover{background:#104d42}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.stack{display:grid;gap:14px}
+.panel p{font-size:15px;margin-top:10px}label{font-size:14px}select{max-width:100%}
+.row{padding:13px 0;border-bottom:1px solid #e0e7e3;font-size:14px}.row:last-child{border:0}
+.num{font-size:16px}.ok{color:var(--green)}.fail{color:#a44225}
+.score{font-size:44px;letter-spacing:-.05em;font-weight:740;line-height:1.2;margin-top:18px}
+.track{height:12px;background:#e5eee9;border-radius:4px;margin:6px 0 12px;overflow:hidden}
+.bar{height:100%;background:#16816a;min-width:2px}.cold{background:#c27940}
+input{width:100%;accent-color:#13674f}
+details{padding:18px 0;border-bottom:1px solid var(--line)}summary{cursor:pointer;font-size:13px}
+pre{max-height:320px;overflow:auto;padding:14px;background:white;font-size:12px;border-radius:8px}
+footer{padding:18px 0 40px;font-size:13px}.rail{margin-top:20px}.rail span{color:#476165}
+@media(max-width:760px){nav{display:grid;grid-template-columns:repeat(2,1fr);gap:0 15px}nav button{text-align:left;padding:8px 0}.grid{grid-template-columns:1fr}.forks{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:14px}.connect{display:none}.forks button{padding:12px}.board,.panel,.detail{padding:16px}.snapshot{padding:10px 14px}.brand{font-size:20px}.badge{font-size:10px}.detail{align-items:start}.detail>div{flex-basis:100%}.rail button{font-size:14px;padding:10px}.rail span{display:none}#intro{font-size:15px}.row{gap:6px}.board select{max-width:100%}.forks small{font-size:10px}}
+</style>
+<main>
+<header><div class="brand"><svg width="36" height="36" viewBox="0 0 36 36" fill="none" stroke="#08664e" stroke-width="2.6"><ellipse cx="18" cy="10" rx="15" ry="6"/><path d="M3 10v16a15 6 0 0 0 30 0V10M3 18a15 6 0 0 0 30 0"/><circle cx="18" cy="10" r="2" fill="#08664e"/></svg>Tomograph</div><span class="badge">Recorded on Virtax</span></header>
+<nav aria-label="Walkthrough"></nav>
+<h1 id="title"></h1><p id="intro"></p>
+<div id="content"></div>
+<div class="rail"><button id="back">← Previous</button><span class="mono" id="step"></span><button class="primary" id="next"></button></div>
+<details id="raw"><summary>Inspect the recorded JSON</summary><pre></pre></details>
+<footer><span>Offline evidence · No cloud access required</span><span>Same-host trials · Results supplied by the driver</span></footer>
+</main>
+<script>
+const data=/*EVIDENCE*/;
+const $=id=>document.getElementById(id), fmt=n=>n.toLocaleString('en-US',{maximumFractionDigits:3});
+const sections=['Branch lab','Grade a policy','Crash recovery','Timing lab','Scheduling'];
+let page=0,run=0,branch=1,policy='value';
+const evidence=x=>document.querySelector('pre').textContent=JSON.stringify(x,null,2);
+const row=(key,value,cls='')=>'<div class="row"><span>'+key+'</span><b class="num '+cls+'">'+value+'</b></div>';
+const head=(title,intro)=>{$('title').textContent=title;$('intro').textContent=intro};
+const median=values=>{const sorted=values.slice().sort((a,b)=>a-b),i=Math.floor(sorted.length/2);return sorted.length%2?sorted[i]:(sorted[i-1]+sorted[i])/2};
+function lab(){
+head('What survives a fork?', 'A worker has a pending sum in memory. Three machines restore from one checkpoint. A fourth boots from a copy of the same disk. Select a branch to compare their results.');
+const r=data.native[run], w=r.witness, n=w.expected_sum;
+const nodes=[['A · Retry bug',w.grades.A.observed,'One extra count','bad','The original code counted the retried event twice. Its sum exceeded the reference by one. The grader awarded zero.'],['B · Repair',w.grades.B.observed,'Correct sum','good','The repair recognized the repeated event ID. It kept the pending sum intact and earned the only reward.'],['C · Cold boot',0,'Pending sum lost','','The batch and marker survived on disk. The new process started at zero and generated a different challenge.'],['D · Late restore',n+3,'Original state restored','','After the other writes, D resumed at the original sum. Its own update added three. The earlier branches retained their separate values.']];
+$('content').innerHTML=`<div class="board"><div class="flex"><small>01 / Checkpoint lineage</small><select aria-label="Recorded batch" id="batch">${data.native.map((r,i)=>'<option value="'+i+'">Run '+(i+1)+' · '+fmt(r.witness.batch_size)+' events</option>').join('')}</select></div>
+<div class="tree"><div class="snapshot"><svg width="34" height="34" viewBox="0 0 36 36" stroke="currentColor" fill="none" stroke-width="2"><rect x="7" y="7" width="22" height="22" rx="4"/><rect x="13" y="13" width="10" height="10"/><path d="M14 2v5m8-5v5m-8 22v5m8-5v5M2 14h5m-5 8h5m22-8h5m-5 8h5"/></svg><div><small>Parent · Point</small><strong>${fmt(n)} pending</strong></div></div>
+<svg class="connect" preserveAspectRatio="none" viewBox="0 0 800 58" fill="none" stroke="#92bcb8" stroke-width="1.5"><path d="M400 0V25H96Q96 25 96 35V58M400 25H704Q704 25 704 35V58M502 25V58"/><path d="M298 25V58"/><circle cx="400" cy="25" r="4" fill="#c4fa87"/></svg>
+<div class="forks">${nodes.map((v,i)=>`<button data-i="${i}" aria-pressed="${branch===i}"><small class="${v[3]}">${v[0]}</small><span class="num">${fmt(v[1])}</span><span class="muted">${v[2]}</span></button>`).join('')}</div></div></div>
+<div class="detail" aria-live="polite"><div><h2 id="why"></h2><p id="explain"></p></div><span id="time" class="badge"></span></div>`;
+$('batch').value=run;$('batch').onchange=e=>{run=Number(e.target.value);lab();$('batch').focus()};
+function pick(i){branch=i;$('why').textContent=nodes[i][0];$('explain').textContent=nodes[i][4];$('time').textContent=r.timings_ms[['A','B','cold','D'][i]]+' ms to running';document.querySelectorAll('[data-i]').forEach(b=>b.setAttribute('aria-pressed',Number(b.dataset.i)===i))}
+document.querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>pick(Number(b.dataset.i)));pick(branch);evidence(r);
+}
+function grade(){
+ head('Can the grader catch a subtle bug?', 'Choose a policy from three recorded trials. Each processed the same four inputs in a restored guest. The host independently counted the first occurrence of each event ID.');
+ const trials=data.submissions.trials;
+ $('content').innerHTML=`<div class="grid"><div class="panel"><label for="policy">Duplicate handling</label><br><select id="policy"><option value="value">First event per value</option><option value="buggy">Count every event</option><option value="correct">First event per ID</option></select><div id="score" aria-live="polite"></div></div><div class="panel"><h2>Observed / expected</h2><div id="tests"></div></div></div>`;
+ function choose(){
+  const t=trials[policy];
+  $('score').innerHTML=`<div class="score">${t.passed} / 4 passed</div><span class="badge">Reward ${t.reward}</span><p>${{correct:'The worker ignored duplicate IDs while keeping distinct IDs that shared a value.',buggy:'The worker counted retries again. It passed only the input with unique events.',value:'Two different events each held seven. Keeping only one copy of each value turned fourteen into seven.'}[policy]}</p>`;
+  $('tests').innerHTML=['Unique events','Retry of the first event','Two IDs, same value','Reversed subset repeated'].map((name,i)=>row(name,fmt(t.observed[i])+' / '+fmt(t.expected[i])+(t.observed[i]===t.expected[i]?' ✓':' ×'),t.observed[i]===t.expected[i]?'ok':'fail')).join('')+'<p>The baseline and submission windows overlapped by '+fmt(t.overlap_us/1000)+' ms. This measures elapsed trial time, including waits.</p>';
+  evidence(t)
+ }
+ $('policy').value=policy;$('policy').onchange=e=>{policy=e.target.value;choose()};choose();
+}
+function recovery(){
+ head('What if the driver disappears?', 'The harness killed a real driver process at six different test conditions. Choose a recorded drill to inspect how the next process decided what it could remove.');
+ const records=[...data.drills,...data.forks.drills,data.submissions.recovery],labels=['Parent launch','Foreign disk present','Child disk copied','Child running','Child already removed','Missing machine receipt'];
+ $('content').innerHTML='<div class="grid"><div class="panel"><h2>Crash boundary</h2><div class="stack" style="margin-top:15px">'+labels.map((s,i)=>'<button data-drill="'+i+'">'+s+'</button>').join('')+'</div></div><div class="panel" id="drill" aria-live="polite"></div></div>';
+ function pick(i){
+ const r=records[i];
+ const note=['The process died after the parent started. SQLite still showed an unresolved launch. The next process matched the receipts to the single machine and its boot disk.','The first recovery refused unexpected inventory. The harness checked that all three IDs were intact and removed its test disk separately.','The child disk existed, but the child had not booted. Recovery matched the frozen source and disposed of the remaining resources.','Recovery checked both running machines and their boot disks against the recorded checkpoint.','The child was gone. Recovery matched the remaining resources without issuing a second removal for that machine.','The SDK had returned, but the driver discarded the machine ID before recording it. Recovery refused a foreign disk, then matched one machine by token, role, disk and shape.'][i];
+ $('drill').innerHTML='<small>Generation '+r.generation+'</small><h2>'+labels[i]+'</h2><p>'+note+'</p>'+row('Setup or launch dispatches',r.setup_dispatches??r.launch_dispatches)+row('Repeated cleanup',r.replay_refused?'Refused':'Unknown','ok')+row('Final inventory',r.inventory_empty?'Empty':'Unknown','ok')+'<p>These drills recover by cleanup. They do not resume the interrupted computation.</p>';
+ document.querySelectorAll('[data-drill]').forEach(b=>{b.classList.toggle('primary',+b.dataset.drill===i);b.setAttribute('aria-pressed',+b.dataset.drill===i)});evidence(r)
+ }
+ document.querySelectorAll('[data-drill]').forEach(b=>b.onclick=()=>pick(+b.dataset.drill));pick(5);
+}
+function timings(){
+ head('How long did a restore take?', 'Explore twelve same-host trials with randomized batch sizes. Child times include disk copying and reaching the running state. Guest response time is separate.');
+ const samples=data.samples.map(s=>s.report),t=samples.map(r=>r.timings_ms);
+ const rs=t.flatMap(x=>[x.A,x.B,x.D]),cs=t.map(x=>x.cold);
+ $('content').innerHTML=`<div class="grid"><section class="panel"><small>Median time to running</small><div class="score">${fmt(median(rs))} ms</div><h2>Point restore · ${rs.length} samples</h2><div class="track"><div class="bar" style="width:${median(rs)*100/median(cs)}%"></div></div><div class="score">${fmt(median(cs))} ms</div><h2>Cold boot · ${cs.length} samples</h2><div class="track"><div class="bar cold" style="width:100%"></div></div><p>Fixed test order and shared caches can influence results. This sample cannot predict production latency.</p></section><section class="panel"><h2 id="runTitle"></h2><input type="range" aria-label="Trial number" min="1" max="${t.length}" value="1" id="trial"><div id="durations"></div></section></div>`;
+ function show(){const i=+$('trial').value-1;$('runTitle').textContent='Trial '+(i+1)+' · '+fmt(samples[i].witness.batch_size)+' events';$('durations').innerHTML=Object.entries({capture:'Capture',A:'A · Retry bug',B:'B · Repair',cold:'C · Cold boot',D:'D · Late restore',cleanup:'Cleanup',total:'End to end'}).map(([k,v])=>row(v,fmt(t[i][k])+' ms')).join('');evidence(data.samples[i])}
+ $('trial').oninput=show;show();
+}
+function schedule(){
+ head('When should two guests share a host?', 'Compare three recorded runs of the same correct policy. The scheduler reads memory and CPU limits before creating guests. Every run used the same pinned image and 10,000-event input.');
+ $('content').innerHTML=`<div class="grid"><div class="panel"><label for="mode">Recorded host constraints</label><br><select id="mode"><option value="0">One child allowed</option><option value="1" selected>Two children allowed</option><option value="2">Limited to two CPUs</option></select><div id="host"></div></div><div class="panel"><h2>Trial windows</h2><div id="windows" aria-live="polite"></div></div></div>`;
+ function select(){
+ const r=data.schedule[+$('mode').value],a=r.admission,host=a.before_children;
+ $('host').innerHTML='<div class="score">'+(r.execution_mode==='parallel'?'Parallel':'Serial')+'</div>'+row('CPU affinity',host.affinity_cpus)+row('Available memory',fmt(host.available_mib)+' MiB')+row('Concurrent children',a.admitted_children)+'<p>Two children require at least three available CPUs. The driver budgets 640 MiB per guest and keeps 1 GiB in reserve.</p>';
+ const windows=r.trial_windows_us,max=Math.max(windows.baseline[1],windows.submission[1]);
+ $('windows').innerHTML=Object.entries(windows).map(([k,[start,end]])=>row(k==='baseline'?'Baseline':'Submission',fmt((end-start)/1000)+' ms')+'<div class="track"><div class="bar" style="margin-left:'+start*100/max+'%;width:'+(end-start)*100/max+'%"></div></div>').join('')+row('Overlap',fmt(r.overlap_us/1000)+' ms')+row('Submission grade',r.passed+' / 4 passed','ok')+'<p>Both bars share one clock within this run. Overlap includes communication and waits. Serial mode removes the baseline guest before launching its replacement.</p>';
+ evidence(r)
+ }
+ $('mode').onchange=select;select();
+}
+function openPage(i){
+ page=i;document.querySelectorAll('nav button').forEach((el,k)=>el.setAttribute('aria-selected',i===k));
+ $('back').disabled=i===0;$('next').textContent=i===4?'Start over ↺':sections[i+1]+' →';$('step').textContent='0'+(i+1)+' / 05';
+ $('raw').open=false;[lab,grade,recovery,timings,schedule][i]();
+}
+sections.forEach((s,i)=>{const b=document.createElement('button');b.innerHTML='<span>0'+(i+1)+'</span>'+s;b.onclick=()=>openPage(i);document.querySelector('nav').append(b)});
+$('next').onclick=()=>{openPage((page+1)%5);window.scrollTo(0,0)};
+$('back').onclick=()=>{openPage(Math.max(0,page-1));window.scrollTo(0,0)};
+openPage(0);
+</script></html>
