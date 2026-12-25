@@ -1,0 +1,297 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Parameters": {
+    "ImageId": {
+      "Type": "AWS::EC2::Image::Id"
+    },
+    "Zone": {
+      "Type": "AWS::EC2::AvailabilityZone::Name"
+    }
+  },
+  "Resources": {
+    "Network": {
+      "Type": "AWS::EC2::VPC",
+      "Properties": {
+        "CidrBlock": "10.85.0.0/24",
+        "EnableDnsSupport": true,
+        "EnableDnsHostnames": true,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Tomograph"
+          },
+          {
+            "Key": "Name",
+            "Value": "tomograph-lab"
+          }
+        ]
+      }
+    },
+    "Gateway": {
+      "Type": "AWS::EC2::InternetGateway",
+      "Properties": {
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Tomograph"
+          },
+          {
+            "Key": "Name",
+            "Value": "tomograph-lab"
+          }
+        ]
+      }
+    },
+    "Attachment": {
+      "Type": "AWS::EC2::VPCGatewayAttachment",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Network"
+        },
+        "InternetGatewayId": {
+          "Ref": "Gateway"
+        }
+      }
+    },
+    "Subnet": {
+      "Type": "AWS::EC2::Subnet",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Network"
+        },
+        "AvailabilityZone": {
+          "Ref": "Zone"
+        },
+        "CidrBlock": "10.85.0.0/26",
+        "MapPublicIpOnLaunch": true,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Tomograph"
+          },
+          {
+            "Key": "Name",
+            "Value": "tomograph-lab"
+          }
+        ]
+      }
+    },
+    "Routes": {
+      "Type": "AWS::EC2::RouteTable",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Network"
+        },
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Tomograph"
+          },
+          {
+            "Key": "Name",
+            "Value": "tomograph-lab"
+          }
+        ]
+      }
+    },
+    "Internet": {
+      "Type": "AWS::EC2::Route",
+      "Properties": {
+        "RouteTableId": {
+          "Ref": "Routes"
+        },
+        "GatewayId": {
+          "Ref": "Gateway"
+        },
+        "DestinationCidrBlock": "0.0.0.0/0"
+      },
+      "DependsOn": "Attachment"
+    },
+    "Association": {
+      "Type": "AWS::EC2::SubnetRouteTableAssociation",
+      "Properties": {
+        "SubnetId": {
+          "Ref": "Subnet"
+        },
+        "RouteTableId": {
+          "Ref": "Routes"
+        }
+      }
+    },
+    "Closed": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Network"
+        },
+        "GroupDescription": "Tomograph outbound only",
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Tomograph"
+          },
+          {
+            "Key": "Name",
+            "Value": "tomograph-lab"
+          }
+        ]
+      }
+    },
+    "Agent": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Tomograph"
+          },
+          {
+            "Key": "Name",
+            "Value": "tomograph-lab"
+          }
+        ],
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ec2.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "Channels",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Resource": "*",
+                  "Action": [
+                    "ssm:UpdateInstanceInformation",
+                    "ssmmessages:CreateControlChannel",
+                    "ssmmessages:CreateDataChannel",
+                    "ssmmessages:OpenControlChannel",
+                    "ssmmessages:OpenDataChannel"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "Profile": {
+      "Type": "AWS::IAM::InstanceProfile",
+      "Properties": {
+        "Roles": [
+          {
+            "Ref": "Agent"
+          }
+        ]
+      }
+    },
+    "Config": {
+      "Type": "AWS::EC2::LaunchTemplate",
+      "Properties": {
+        "LaunchTemplateData": {
+          "ImageId": {
+            "Ref": "ImageId"
+          },
+          "InstanceType": "m7i.xlarge",
+          "CpuOptions": {
+            "NestedVirtualization": "enabled"
+          },
+          "MetadataOptions": {
+            "HttpTokens": "required",
+            "HttpPutResponseHopLimit": 1
+          },
+          "IamInstanceProfile": {
+            "Name": {
+              "Ref": "Profile"
+            }
+          },
+          "SecurityGroupIds": [
+            {
+              "Ref": "Closed"
+            }
+          ],
+          "BlockDeviceMappings": [
+            {
+              "DeviceName": "/dev/sda1",
+              "Ebs": {
+                "DeleteOnTermination": true,
+                "VolumeType": "gp3",
+                "VolumeSize": 100,
+                "Encrypted": true
+              }
+            }
+          ],
+          "InstanceInitiatedShutdownBehavior": "stop",
+          "TagSpecifications": [
+            {
+              "ResourceType": "volume",
+              "Tags": [
+                {
+                  "Key": "Project",
+                  "Value": "Tomograph"
+                },
+                {
+                  "Key": "Name",
+                  "Value": "tomograph-lab"
+                }
+              ]
+            }
+          ],
+          "UserData": {
+            "Fn::Base64": "#!/bin/bash\nset -eu\ncat >/etc/systemd/system/tomograph-stop.timer <<'UNIT'\n[Unit]\nDescription=Stop Tomograph after one hour per boot\n[Timer]\nOnBootSec=60min\nUnit=poweroff.target\n[Install]\nWantedBy=timers.target\nUNIT\nsystemctl daemon-reload\nsystemctl enable --now tomograph-stop.timer\nsnap start amazon-ssm-agent\n"
+          }
+        }
+      }
+    },
+    "Host": {
+      "Type": "AWS::EC2::Instance",
+      "Properties": {
+        "LaunchTemplate": {
+          "LaunchTemplateId": {
+            "Ref": "Config"
+          },
+          "Version": {
+            "Fn::GetAtt": [
+              "Config",
+              "LatestVersionNumber"
+            ]
+          }
+        },
+        "SubnetId": {
+          "Ref": "Subnet"
+        },
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Tomograph"
+          },
+          {
+            "Key": "Name",
+            "Value": "tomograph-lab"
+          }
+        ]
+      },
+      "DependsOn": [
+        "Internet",
+        "Association"
+      ]
+    }
+  },
+  "Outputs": {
+    "HostId": {
+      "Value": {
+        "Ref": "Host"
+      }
+    }
+  }
+}

@@ -68,3 +68,5 @@ Next, verify version compatibility and inventory visibility on a qualified Virta
 ## Provenance
 
 The supplied project concept and planning documents predate this implementation. The Rust workspace, worker, journal, offline checks, protocol and CI were authored for this repository with AI assistance. The transcript fixture is synthetic. Virtax and its SDK are external projects. No upstream runtime is bundled. Cargo.lock records exact dependencies including serde, serde_json, ext4-view, sha2, fs2 and rusqlite with bundled SQLite. Review dependency licenses and the dated contribution history before release. The owner has not selected a distribution license.
+
+See the [isolated Linux lab](infra/) for the AWS host template and KVM preflight.
