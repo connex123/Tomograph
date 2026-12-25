@@ -115,11 +115,13 @@ impl Journal {
             .ok_or(Error::Conflict)
     }
 
-    fn transaction(&mut self, run: &Run) -> Result<Transaction<'_>> {
+    fn transaction(&self, run: &Run) -> Result<Transaction<'_>> {
         if !Arc::ptr_eq(&self.session, &run.session) {
             return Err(Error::StaleGeneration);
         }
-        let tx = self.db.transaction()?;
+        // Read-only exports and mutations must both validate the current
+        // generation inside the same snapshot as the operation.
+        let tx = self.db.unchecked_transaction()?;
         if !tx
             .prepare("SELECT 1 FROM runs WHERE id=?1 AND generation=?2")?
             .exists(params![run.id, run.generation])?
@@ -200,10 +202,8 @@ impl Journal {
 
     /// Cursor is exclusive and scoped to a run. Advance only after durable export.
     pub fn events_after(&self, run: &Run, cursor: i64) -> Result<Vec<Event>> {
-        if !Arc::ptr_eq(&self.session, &run.session) {
-            return Err(Error::StaleGeneration);
-        }
-        let mut query = self.db.prepare(
+        let tx = self.transaction(run)?;
+        let mut query = tx.prepare(
             "SELECT e.seq,e.operation,e.generation,e.kind,c.request FROM outbox e
              JOIN commands c ON e.run=c.run AND e.operation=c.id
              WHERE e.run=?1 AND e.seq>?2 ORDER BY e.seq",

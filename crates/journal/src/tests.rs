@@ -72,6 +72,10 @@ fn lock_generation_and_outbox_survive_restart() {
         db.complete(&old, id, b"late"),
         Err(Error::StaleGeneration)
     ));
+    assert!(matches!(
+        db.events_after(&old, 0),
+        Err(Error::StaleGeneration)
+    ));
     let before = db.events_after(&run, 0).unwrap();
     drop(db);
     let mut db = f.open();

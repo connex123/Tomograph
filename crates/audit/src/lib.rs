@@ -3,7 +3,7 @@ use serde::{
     Deserialize, Deserializer,
     de::{self, MapAccess, Visitor},
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize, Debug, PartialEq, Eq)]
@@ -17,7 +17,7 @@ enum Resource {
     Disk {
         state: String,
     },
-    Network,
+    Network {},
     Point {
         state: String,
         source: String,
@@ -29,7 +29,7 @@ impl Resource {
         match self {
             Self::Machine { .. } => "machine",
             Self::Disk { .. } => "disk",
-            Self::Network => "network",
+            Self::Network {} => "network",
             Self::Point { .. } => "point",
         }
     }
@@ -64,7 +64,7 @@ struct Snapshot {
     schema: String,
     sdk: String,
     build: String,
-    rules: Value,
+    rules: u32,
     atomic: bool,
     ownership_verified: bool,
     #[serde(deserialize_with = "rows")]
@@ -178,7 +178,12 @@ pub fn audit(input: &str) -> Result<String, String> {
                     }
                     for (ids, kind) in [(disks, "disk"), (networks, "network")] {
                         for dep in ids {
-                            if rows.get(dep).map(Resource::kind) != Some(kind) {
+                            // A later creation cannot repair a gap in the baseline
+                            // inventory. Resolve protected edges in both snapshots.
+                            if rows.get(dep).map(Resource::kind) != Some(kind)
+                                || (base.resources.contains_key(id)
+                                    && base.resources.get(dep).map(Resource::kind) != Some(kind))
+                            {
                                 issues.insert(format!("{id}: unresolved {kind} {dep}"));
                             }
                             if protected.contains_key(id) {

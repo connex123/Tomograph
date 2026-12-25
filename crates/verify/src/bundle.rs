@@ -152,6 +152,13 @@ pub fn verify(dir: &Path) -> Result<()> {
     }
     let actual = tomo_grader::grade(&data[2])?;
     let parsed: Value = serde_json::from_str(&actual).map_err(|e| e.to_string())?;
+    // The v1 profile is a fixed repair, not arbitrary caller-supplied code.
+    // An unkeyed manifest and a consistent transcript alone cannot bind that
+    // identity: all hashes and the claimed outputs can be replaced together.
+    let repair = include_str!("../../grader/fixtures/repair.py");
+    if parsed["candidate_sha256"] != hash(repair) {
+        return Err("unexpected source for the synthetic repair profile".into());
+    }
     if actual != data[3]
         || parsed["batch_size"] != t.n
         || parsed["functional"] != "pass"
@@ -165,6 +172,40 @@ pub fn verify(dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reject_rebound_trial_with_unrelated_source_even_after_rebuilding_every_reference() {
+        let dir = std::env::temp_dir().join(format!("tomo-rebound-{}", std::process::id()));
+        demo(&dir).unwrap();
+        let mut trial: Value = serde_json::from_str(CANDIDATE).unwrap();
+        let unrelated = "def total(entries):\n    return 0\n";
+        trial["scan"]["candidate"]["source"] = json!(unrelated);
+        trial["scan"]["candidate"]["sha256"] = json!(hash(unrelated));
+        trial["trial"]["candidate_sha256"] = json!(hash(unrelated));
+        // Preserve the real repair's passing outputs while replacing every local
+        // reference to its bytes, including the event log and manifest.
+        let trial = trial.to_string();
+        let transcript = checked(TRANSCRIPT).unwrap();
+        let log = serde_json::to_string(&events(&transcript, &trial)).unwrap();
+        let verdict = tomo_grader::grade(&trial).unwrap();
+        let mut manifest: Manifest =
+            serde_json::from_str(&read(&dir, "manifest.json").unwrap()).unwrap();
+        for (i, body) in [(1, log), (2, trial), (3, verdict)] {
+            manifest.sha256[i] = hash(&body);
+            fs::write(dir.join(FILES[i]), body).unwrap();
+        }
+        fs::write(
+            dir.join("manifest.json"),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        let outcome = verify(&dir);
+        fs::remove_dir_all(dir).unwrap();
+        assert!(
+            outcome.is_err(),
+            "accepted unrelated code as the synthetic repair"
+        );
+    }
+
     #[test]
     fn recheck_semantics_even_with_fresh_checksums() {
         let dir = std::env::temp_dir().join(format!("tomo-evidence-{}", std::process::id()));

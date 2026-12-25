@@ -276,6 +276,15 @@ pub fn verify(input: &str) -> Result<String> {
             || rec["scan"]["changes"] != paths
             || json!(names) != paths
             || job["diff"]["version"] != 1
+            || job["diff"]["coverage"]
+                != "clean ext4 paths, file data, mode, uid, gid and symlink targets"
+            || job["diff"]["excluded"]
+                != json!([
+                    "hard-link topology",
+                    "timestamps",
+                    "xattrs and ACLs",
+                    "unallocated and volatile state"
+                ])
         {
             return Err("unexpected fixture or diff".into());
         }
@@ -285,7 +294,19 @@ pub fn verify(input: &str) -> Result<String> {
             } else {
                 (BUG, FIX)
             };
-            if change["kind"] != "modified"
+            // Value indexing returns null for missing keys. Equality alone
+            // would accept two missing fields as matching metadata.
+            let before = &change["before"];
+            if before["mode"]
+                .as_u64()
+                .is_none_or(|mode| mode > 0o7777 || (i == 2 && mode != 0o644))
+                || ["uid", "gid"]
+                    .iter()
+                    .any(|k| before[k].as_u64().is_none_or(|n| n > u32::MAX as u64))
+                || ["before", "after"]
+                    .iter()
+                    .any(|k| change[k].get("link_target") != Some(&Value::Null))
+                || change["kind"] != "modified"
                 || change["before"]["kind"] != "file"
                 || change["after"]["kind"] != "file"
                 || change["before"]["mode"] != change["after"]["mode"]

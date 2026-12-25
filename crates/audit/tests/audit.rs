@@ -86,3 +86,38 @@ fn duplicate_resource_key_is_ambiguous() {
     let bad = EXAMPLE.replace("\"m1\": {", "\"m1\": {\"kind\":\"network\"}, \"m1\": {");
     assert!(audit(&bad).is_err());
 }
+
+#[test]
+fn reject_unavailable_rules_and_unrecognized_network_fields() {
+    for rules in [
+        Value::Null,
+        json!(false),
+        json!("1"),
+        json!(-1),
+        json!(4294967296_u64),
+    ] {
+        let mut v = input();
+        v["baseline"]["rules"] = rules.clone();
+        v["current"]["rules"] = rules;
+        assert!(audit(&v.to_string()).is_err());
+    }
+    let mut v = input();
+    v["current"]["resources"]["n1"]["unexpected"] = json!(true);
+    assert!(audit(&v.to_string()).is_err());
+}
+
+#[test]
+fn baseline_dependency_cannot_be_supplied_by_a_later_resource() {
+    for (field, id) in [("disks", "d1"), ("networks", "n1")] {
+        let mut v = input();
+        for snapshot in ["baseline", "current"] {
+            v[snapshot]["resources"]["sentinel"][field]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(id));
+        }
+        let r = report(&v);
+        assert_eq!(r["complete"], false);
+        assert_eq!(r["plan"], json!([]));
+    }
+}

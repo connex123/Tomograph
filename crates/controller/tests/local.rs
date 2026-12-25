@@ -29,7 +29,18 @@ fn controls_are_replayable_and_no_directory_is_overwritten() {
     assert!(experiment(&dir, 18).is_err());
     assert_eq!(fs::read_to_string(dir.join("report.json")).unwrap(), report);
     assert_eq!(verify(&report).unwrap(), result);
+    for field in ["uid", "gid", "mode"] {
+        let mut t: Value = serde_json::from_str(&report).unwrap();
+        let change = &mut t["jobs"][2]["diff"]["changes"][0];
+        for side in ["before", "after"] {
+            change[side].as_object_mut().unwrap().remove(field);
+        }
+        assert!(verify(&t.to_string()).is_err(), "missing {field}");
+    }
     for (path, value) in [
+        ("/jobs/0/diff/coverage", json!("all RAM and storage")),
+        ("/jobs/1/diff/excluded", json!([])),
+        ("/jobs/2/diff/changes/0/after/link_target", json!([47])),
         ("/outbox/1/generation", json!(2)),
         ("/outbox/6/request", json!("tamper")),
         ("/jobs/0/record/trial/answers/1", json!("153")),
