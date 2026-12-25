@@ -61,7 +61,7 @@ def exercise(port, token, args):
         rows.append(dict(mode=mode, batch=batch, progress_updates=len(counts),
                          events=progress["count"], receipts=progress["receipts"],
                          inventory_empty=result["inventory_empty"], passed=result.get("passed"),
-                         reward=result.get("reward"), verified=result["verified"]))
+                         reward=result.get("reward"), continuity_verified=result.get("verified")))
     print(json.dumps(dict(unauthenticated=401, concurrent=409, replay=409,
                           replay_after_reopen=False, runs=rows)))
 
