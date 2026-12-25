@@ -16,5 +16,5 @@ tokio-stream = "0.1"
 
 tomo-journal = { path = "../../crates/journal" }
 sha2 = "0.10"
-serde = {version="1", features=["derive"]}
-libc="0.2"
+serde = { version = "1", features = ["derive"] }
+libc = "0.2"

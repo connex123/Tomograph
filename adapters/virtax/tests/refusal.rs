@@ -49,3 +49,23 @@ fn disposable_lab_requires_an_exact_gate_and_an_explicit_private_endpoint() {
         assert!(!error.contains("connection"));
     }
 }
+
+#[test]
+fn submission_gate_runs_before_any_provider_call() {
+    for (file, reason) in [
+        ("examples/correct.json", "VIRTAX_API required"),
+        ("examples/value.json", "VIRTAX_API required"),
+        ("examples/buggy.json", "VIRTAX_API required"),
+        ("Cargo.toml", "expected a JSON object"),
+        ("examples", "regular file"),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_live"))
+            .env_clear()
+            .args(["--live-submit", "17", file])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(reason));
+    }
+}

@@ -238,6 +238,34 @@ pub async fn drive(arm: bool, lost: bool) -> Result<Value> {
 mod tests {
     use super::*;
     #[test]
+    fn pending_boot_requires_an_exact_disk_chain() {
+        let mut rows = vec![
+            json!({"stage":"observed","action":"inventory","details":{"build":BUILD,"empty_reads":2}}),
+            json!({"stage":"intent","action":"import_image","details":{"role":"parent","source":IMAGE}}),
+            json!({"stage":"receipt","action":"import_image","details":{"role":"parent","disk":"d1"}}),
+            json!({"stage":"observed","action":"disk_ready","details":{"role":"parent","disk":"d1"}}),
+            json!({"stage":"intent","action":"boot","details":{"role":"parent","disk":"d1","point":null,"restore":false}}),
+        ];
+        let encode = |rows: &[Value]| {
+            rows.iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n"
+        };
+        let text = encode(&rows);
+        assert_eq!(pending_disk(&text).unwrap(), "d1");
+        assert!(receipts(&text).is_err());
+        for (i, _) in text.char_indices() {
+            assert!(pending_disk(&text[..i]).is_err());
+        }
+        rows[4]["details"]["disk"] = json!("other");
+        assert!(pending_disk(&encode(&rows)).is_err());
+        rows[4]["details"]["disk"] = json!("d1");
+        rows[4]["details"]["machine"] = json!("m1");
+        assert!(pending_disk(&encode(&rows)).is_err());
+    }
+    #[test]
     fn partial_and_reordered_logs_fail_closed() {
         let mut rows = vec![];
         for (stage, action) in [

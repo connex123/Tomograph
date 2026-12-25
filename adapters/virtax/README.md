@@ -67,3 +67,23 @@ flock -n "$LAB_ROOT/native.lock" "$LIVE" --live-candidates 17 >candidates.json
 ```
 
 The two programs are compiled into the driver as reviewed source strings. The workload accepts a batch size from 2 through 10,000. See [observations and limitations](../../docs/runs/forks/).
+
+## Submit a duplicate-handling policy
+
+In a fresh private directory use the same host, runtime key, private endpoint and single lab lock as above.
+
+```sh
+flock -n "$LAB_ROOT/native.lock" "$LIVE" --live-submit 10000 "$REPO/adapters/virtax/examples/correct.json" >submission.json
+```
+
+The operator supplies a regular, single-link JSON file up to 4096 bytes. The schema contains exactly three string fields. Set aggregation to sum. The allowed dedup_key and handling pairs are event_id and first, value and first, or none and all. Only these reviewed programs can run. No user text is substituted into shell commands. Select files from a trusted directory. The path is operator-controlled.
+
+The two children restore concurrently after disk preparation. Each runs four cases. A zero reward is a valid completed experiment. Check the exit status, reward and inventory_empty separately. See [measurements](../../docs/runs/submissions/).
+
+To exercise a missing boot receipt, run this fault injection from LAB_ROOT with an exclusive empty lab and vx available.
+
+```sh
+python3 "$REPO/infra/test_live_crash.py" --live-disposable "$LIVE" --lost-receipt --with-sentinel
+```
+
+This deliberately kills a driver after the SDK returns. If evidence is absent or ambiguous, do not resubmit creation. Reconcile the private journal against provider state.

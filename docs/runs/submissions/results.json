@@ -1,0 +1,245 @@
+{
+  "recovery": {
+    "generation": 3,
+    "inventory_empty": true,
+    "launch_dispatches": 1,
+    "reconciled": true,
+    "schema": "tomo.lost-receipt.v1",
+    "sigkill": true,
+    "replay_refused": true,
+    "sentinel_checked": true
+  },
+  "trials": {
+    "correct": {
+      "baseline": [
+        50005000,
+        50005001,
+        28,
+        50010000
+      ],
+      "batch_size": 10000,
+      "build": "d9ad17fef3331ffd",
+      "expected": [
+        50005000,
+        50005000,
+        14,
+        25005000
+      ],
+      "guest_counters": {
+        "baseline": {
+          "cpu_busy_ticks": 4,
+          "cpu_ticks_by_mode": {
+            "idle": 1,
+            "iowait": 0,
+            "irq": 0,
+            "nice": 0,
+            "softirq": 0,
+            "steal": 0,
+            "system": 2,
+            "user": 2
+          },
+          "cpu_unit": "USER_HZ ticks",
+          "mem_available_after_bytes": 449912832,
+          "mem_available_before_bytes": 450404352,
+          "scope": "guest_wide",
+          "source": "guest_procfs"
+        },
+        "submission": {
+          "cpu_busy_ticks": 5,
+          "cpu_ticks_by_mode": {
+            "idle": 1,
+            "iowait": 0,
+            "irq": 0,
+            "nice": 0,
+            "softirq": 0,
+            "steal": 0,
+            "system": 2,
+            "user": 3
+          },
+          "cpu_unit": "USER_HZ ticks",
+          "mem_available_after_bytes": 449404928,
+          "mem_available_before_bytes": 450277376,
+          "scope": "guest_wide",
+          "source": "guest_procfs"
+        }
+      },
+      "inventory_empty": true,
+      "observed": [
+        50005000,
+        50005000,
+        14,
+        25005000
+      ],
+      "overlap_us": 37643,
+      "pair_ready_us": 80269,
+      "passed": 4,
+      "reward": 1,
+      "schema": "tomo.submission.v1",
+      "source_sha256": "a9a5327783f34890322563e8c416a95f690027fd5a17a8ff1b506b69ee3fbbdc",
+      "trial_windows_us": {
+        "baseline": [
+          14651,
+          52294
+        ],
+        "submission": [
+          12375,
+          67390
+        ]
+      }
+    },
+    "buggy": {
+      "baseline": [
+        50005000,
+        50005001,
+        28,
+        50010000
+      ],
+      "batch_size": 10000,
+      "build": "d9ad17fef3331ffd",
+      "expected": [
+        50005000,
+        50005000,
+        14,
+        25005000
+      ],
+      "guest_counters": {
+        "baseline": {
+          "cpu_busy_ticks": 4,
+          "cpu_ticks_by_mode": {
+            "idle": 1,
+            "iowait": 0,
+            "irq": 0,
+            "nice": 0,
+            "softirq": 0,
+            "steal": 0,
+            "system": 2,
+            "user": 2
+          },
+          "cpu_unit": "USER_HZ ticks",
+          "mem_available_after_bytes": 450166784,
+          "mem_available_before_bytes": 450289664,
+          "scope": "guest_wide",
+          "source": "guest_procfs"
+        },
+        "submission": {
+          "cpu_busy_ticks": 4,
+          "cpu_ticks_by_mode": {
+            "idle": 1,
+            "iowait": 0,
+            "irq": 0,
+            "nice": 0,
+            "softirq": 0,
+            "steal": 0,
+            "system": 2,
+            "user": 2
+          },
+          "cpu_unit": "USER_HZ ticks",
+          "mem_available_after_bytes": 450039808,
+          "mem_available_before_bytes": 450404352,
+          "scope": "guest_wide",
+          "source": "guest_procfs"
+        }
+      },
+      "inventory_empty": true,
+      "observed": [
+        50005000,
+        50005001,
+        28,
+        50010000
+      ],
+      "overlap_us": 34855,
+      "pair_ready_us": 63788,
+      "passed": 1,
+      "reward": 0,
+      "schema": "tomo.submission.v1",
+      "source_sha256": "3aedf68ceeb4d40dd0ec2934f6cc3de5bb9eec6c10b2c240ad36e9d5af912da3",
+      "trial_windows_us": {
+        "baseline": [
+          16680,
+          53121
+        ],
+        "submission": [
+          14585,
+          51535
+        ]
+      }
+    },
+    "value": {
+      "baseline": [
+        50005000,
+        50005001,
+        28,
+        50010000
+      ],
+      "batch_size": 10000,
+      "build": "d9ad17fef3331ffd",
+      "expected": [
+        50005000,
+        50005000,
+        14,
+        25005000
+      ],
+      "guest_counters": {
+        "baseline": {
+          "cpu_busy_ticks": 4,
+          "cpu_ticks_by_mode": {
+            "idle": 1,
+            "iowait": 0,
+            "irq": 0,
+            "nice": 0,
+            "softirq": 0,
+            "steal": 0,
+            "system": 2,
+            "user": 2
+          },
+          "cpu_unit": "USER_HZ ticks",
+          "mem_available_after_bytes": 450154496,
+          "mem_available_before_bytes": 450265088,
+          "scope": "guest_wide",
+          "source": "guest_procfs"
+        },
+        "submission": {
+          "cpu_busy_ticks": 6,
+          "cpu_ticks_by_mode": {
+            "idle": 1,
+            "iowait": 0,
+            "irq": 0,
+            "nice": 0,
+            "softirq": 0,
+            "steal": 0,
+            "system": 2,
+            "user": 4
+          },
+          "cpu_unit": "USER_HZ ticks",
+          "mem_available_after_bytes": 449531904,
+          "mem_available_before_bytes": 450404352,
+          "scope": "guest_wide",
+          "source": "guest_procfs"
+        }
+      },
+      "inventory_empty": true,
+      "observed": [
+        50005000,
+        50005000,
+        7,
+        25005000
+      ],
+      "overlap_us": 36760,
+      "pair_ready_us": 68405,
+      "passed": 3,
+      "reward": 0,
+      "schema": "tomo.submission.v1",
+      "source_sha256": "fbb7f13b6423738cb549d81586e545f85bd2a80a18f0865fdcf5402c9747e925",
+      "trial_windows_us": {
+        "baseline": [
+          13384,
+          50144
+        ],
+        "submission": [
+          11284,
+          63268
+        ]
+      }
+    }
+  }
+}
