@@ -1,0 +1,112 @@
+{
+  "operator": {
+    "unauthenticated": 401,
+    "concurrent": 409,
+    "replay": 409,
+    "replay_after_reopen": false,
+    "runs": [
+      {
+        "mode": "continuity",
+        "batch": 17,
+        "progress_updates": 13,
+        "events": 67,
+        "receipts": 27,
+        "inventory_empty": true,
+        "passed": null,
+        "reward": null,
+        "continuity_verified": true
+      },
+      {
+        "mode": "correct",
+        "batch": 10000,
+        "progress_updates": 7,
+        "events": 43,
+        "receipts": 17,
+        "inventory_empty": true,
+        "passed": 4,
+        "reward": 1,
+        "continuity_verified": null
+      },
+      {
+        "mode": "buggy",
+        "batch": 10000,
+        "progress_updates": 8,
+        "events": 43,
+        "receipts": 17,
+        "inventory_empty": true,
+        "passed": 1,
+        "reward": 0,
+        "continuity_verified": null
+      },
+      {
+        "mode": "value",
+        "batch": 10000,
+        "progress_updates": 9,
+        "events": 43,
+        "receipts": 17,
+        "inventory_empty": true,
+        "passed": 3,
+        "reward": 0,
+        "continuity_verified": null
+      }
+    ]
+  },
+  "recovery": [
+    {
+      "cleanup_dispatches": 1,
+      "cut": "copy",
+      "generation": 2,
+      "inventory_empty": true,
+      "schema": "tomo.fork-recovery.v1",
+      "setup_dispatches": 1,
+      "sigkill": true,
+      "paired": true,
+      "replay_refused": true,
+      "altered_log_refused": true
+    },
+    {
+      "cleanup_dispatches": 1,
+      "cut": "running",
+      "generation": 2,
+      "inventory_empty": true,
+      "schema": "tomo.fork-recovery.v1",
+      "setup_dispatches": 1,
+      "sigkill": true,
+      "paired": true,
+      "replay_refused": true,
+      "altered_log_refused": true
+    },
+    {
+      "cleanup_dispatches": 1,
+      "cut": "removed",
+      "generation": 2,
+      "inventory_empty": true,
+      "schema": "tomo.fork-recovery.v1",
+      "setup_dispatches": 1,
+      "sigkill": true,
+      "paired": true,
+      "replay_refused": true,
+      "altered_log_refused": true
+    },
+    {
+      "generation": 3,
+      "inventory_empty": true,
+      "launch_dispatches": 1,
+      "reconciled": true,
+      "schema": "tomo.parent-recovery.v1",
+      "sigkill": true,
+      "replay_refused": true,
+      "sentinel_checked": true
+    },
+    {
+      "generation": 2,
+      "inventory_empty": true,
+      "launch_dispatches": 1,
+      "reconciled": true,
+      "schema": "tomo.lost-receipt.v1",
+      "sigkill": true,
+      "replay_refused": true,
+      "sentinel_checked": false
+    }
+  ]
+}

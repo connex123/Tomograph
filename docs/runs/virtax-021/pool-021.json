@@ -1,0 +1,67 @@
+{
+  "build": "8c7846ee18fee6db",
+  "captures": [
+    {
+      "capture": 1,
+      "delta_bytes": null,
+      "pool_used_bytes": 469762048,
+      "ready_us": 413762,
+      "write_mib": 16
+    },
+    {
+      "capture": 2,
+      "delta_bytes": 201326592,
+      "pool_used_bytes": 671088640,
+      "ready_us": 91045,
+      "write_mib": 0
+    },
+    {
+      "capture": 3,
+      "delta_bytes": 268435456,
+      "pool_used_bytes": 939524096,
+      "ready_us": 88237,
+      "write_mib": 0
+    },
+    {
+      "capture": 4,
+      "delta_bytes": 268435456,
+      "pool_used_bytes": 1207959552,
+      "ready_us": 88676,
+      "write_mib": 0
+    },
+    {
+      "capture": 5,
+      "delta_bytes": 201326592,
+      "pool_used_bytes": 1409286144,
+      "ready_us": 160550,
+      "write_mib": 16
+    },
+    {
+      "capture": 6,
+      "delta_bytes": 134217728,
+      "pool_used_bytes": 1543503872,
+      "ready_us": 76081,
+      "write_mib": 0
+    },
+    {
+      "capture": 7,
+      "delta_bytes": 134217728,
+      "pool_used_bytes": 1677721600,
+      "ready_us": 73946,
+      "write_mib": 0
+    },
+    {
+      "capture": 8,
+      "delta_bytes": 134217728,
+      "pool_used_bytes": 1811939328,
+      "ready_us": 75135,
+      "write_mib": 0
+    }
+  ],
+  "inventory_empty": true,
+  "parent_files_checked": true,
+  "pool_used_before": 0,
+  "rules": 10,
+  "schema": "tomo.pool.v1",
+  "sdk": "0.1.21"
+}

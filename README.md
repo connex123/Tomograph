@@ -2,6 +2,8 @@
 
 **[Open the offline judge walkthrough](docs/demo/index.html)** · [Demo guide](docs/demo/) · [Resource admission trials](docs/runs/admission/)
 
+[Virtax 0.1.21 qualification and storage comparison](docs/runs/virtax-021/)
+
 [Rust worker results and reset control](docs/runs/proof/) · [Reproduce on Virtax](adapters/virtax/PROOF.md)
 
 **[Engineering audit and release blockers](docs/implementation/audit.md)**

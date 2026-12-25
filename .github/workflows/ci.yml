@@ -18,6 +18,7 @@ jobs:
       - run: python3 scripts/check_offline.py
       - run: python3 scripts/check_controller.py
       - run: python3 scripts/check_proof.py
+      - run: python3 scripts/test_runtime_upgrade.py
       - run: python3 infra/test_host.py
       - run: python3 -m unittest discover -s scripts -p test_live_report.py
       - run: python3 -m unittest discover -s scripts -p test_campaign.py
