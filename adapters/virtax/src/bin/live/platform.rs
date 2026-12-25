@@ -61,7 +61,7 @@ enum Removal {
 async fn ordered_cleanup(
     machines: Vec<OwnedMachine>,
     disks: Vec<String>,
-    point: Option<String>,
+    points: Vec<String>,
     mut remove: impl AsyncFnMut(Removal) -> R<()>,
 ) -> R<()> {
     for machine in machines.into_iter().rev() {
@@ -70,7 +70,7 @@ async fn ordered_cleanup(
     for disk in disks.into_iter().rev() {
         remove(Removal::Disk(disk)).await?;
     }
-    if let Some(id) = point {
+    for id in points.into_iter().rev() {
         remove(Removal::Point(id)).await?;
     }
     Ok(())
@@ -84,6 +84,7 @@ pub struct Lab {
     machines: Vec<OwnedMachine>,
     disks: Vec<String>,
     point: Option<String>,
+    earlier_points: Vec<String>,
     frozen: Option<String>,
     closed: bool,
     pub token: String,
@@ -186,6 +187,7 @@ impl Lab {
             machines: vec![OwnedMachine::new(machine, disk)],
             disks: vec![disk.into()],
             point: None,
+            earlier_points: vec![],
             frozen: None,
             closed: false,
             drop_boot_receipt: false,
@@ -212,6 +214,7 @@ impl Lab {
             machines: vec![],
             disks: vec![],
             point: None,
+            earlier_points: vec![],
             frozen: None,
             closed: false,
             drop_boot_receipt: false,
@@ -241,6 +244,24 @@ impl Lab {
         self.launch("parent", false, worker_shell).await
     }
 
+    // Only the bounded storage probe can retain multiple Points. Never
+    // discard a prior receipt when the next capture times out.
+    pub async fn capture_next(&mut self, parent_id: &str) -> R<()> {
+        if self.machines.len() != 1
+            || self.disks.len() != 1
+            || self.frozen.is_none()
+            || self.earlier_points.len() >= 7
+            || self.closed
+            || self.machines[0].id != parent_id
+        {
+            return Err("unexpected capture series state".into());
+        }
+        self.earlier_points
+            .push(self.point.take().ok_or("missing previous Point")?);
+        self.frozen = None;
+        self.capture(parent_id).await
+    }
+
     pub async fn capture(&mut self, parent_id: &str) -> R<()> {
         if self.closed
             || self.point.is_some()
@@ -254,14 +275,14 @@ impl Lab {
             self.client
                 .machine(parent_id)
                 .capture()
-                .name("tomo-origin")
+                .name(format!("tomo-origin-{}", self.earlier_points.len()))
                 .label("tomo", "origin")
                 .label("tomo-run", self.token.as_str()),
         )
         .await?;
         let id = point.id.to_string();
-        if id.is_empty() {
-            return Err("empty Point ID".into());
+        if id.is_empty() || self.earlier_points.contains(&id) {
+            return Err("empty or reused Point ID".into());
         }
         self.point = Some(id.clone());
         self.record("receipt", "capture", json!({"point":id,"parent":parent_id}))?;
@@ -571,6 +592,7 @@ impl Lab {
             machines,
             disks: vec![state.boot.clone(), state.copy.clone()],
             point: Some(state.point.clone()),
+            earlier_points: vec![],
             frozen: Some(state.frozen.clone()),
             closed: false,
             drop_boot_receipt: false,
@@ -664,7 +686,11 @@ impl Lab {
         ordered_cleanup(
             self.machines.clone(),
             self.disks.clone(),
-            self.point.clone(),
+            self.earlier_points
+                .iter()
+                .chain(self.point.iter())
+                .cloned()
+                .collect(),
             async |item| match item {
                 Removal::Machine(machine) => self.remove_machine(&machine).await,
                 Removal::Disk(id) => self.remove_storage(&id, false).await,
@@ -710,13 +736,14 @@ mod tests {
             Removal::Disk("da".into()),
             Removal::Disk("boot".into()),
             Removal::Point("p".into()),
+            Removal::Point("older".into()),
         ];
         for failure in 0..=expected.len() {
             let mut seen = Vec::new();
             let result = ordered_cleanup(
                 machines.clone(),
                 disks.clone(),
-                Some("p".into()),
+                vec!["older".into(), "p".into()],
                 async |action| {
                     seen.push(action);
                     if seen.len() == failure + 1 {
