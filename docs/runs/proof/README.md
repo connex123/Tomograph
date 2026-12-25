@@ -1,0 +1,34 @@
+# Fresh-question continuity on Virtax
+
+[Driver revision 7b17440](https://github.com/connex123/Tomograph/commit/7b174400b0b2d274843963a41afe46ec3d124063) · [Live reproduction](../../../adapters/virtax/PROOF.md) · [Independent replay checks](../../../scripts/check_proof.py)
+
+Three separate experiments ran on one dedicated nested m7i.xlarge Linux host. Each prepared a Rust worker once, captured one Point and launched three restores and one cold disk copy. A and B each wrote a different marker. Only A incremented its accumulator. D was restored after both writes. Each run used two distinct public questions and a new private challenge.
+
+| Recording | Parent, B and D final sum | A final sum | C cold boot | Ordinary verifier | Reset verifier |
+|---|---:|---:|---|---|---|
+| [137 items](batch-137.json) | 9,453 | 9,454 | Empty | Accept | Reject |
+| [4,093 items](batch-4093.json) | 8,378,371 | 8,378,372 | Empty | Accept | Reject |
+| [137 items with A reset](reset-137.json) | 9,453 | Empty | Empty | Reject | Accept |
+
+In each run C read the original durable sequence and marker. Its sum and digest were null. B retained the original marker between A's write and its own. Both positive runs returned the expected secret-dependent answers for each question. In the negative control the driver checked A's incremented answer before resetting A. Its final reply retained the A marker and lost the volatile state. Ordinary verification rejected observation 45 specifically.
+
+## Replay without a cluster
+
+From the repository root on a prepared checkout run
+
+```sh
+cargo build --locked -p tomo
+python3 scripts/check_proof.py
+target/debug/tomo verify docs/runs/proof/batch-4093.json
+target/debug/tomo verify-reset docs/runs/proof/reset-137.json
+```
+
+The Python check pins the three file hashes, recomputes sums and expected markers, checks digest relationships and shared ancestry, checks for reuse across runs and requires all six CLI outcomes. The private challenge is omitted. A reviewer cannot recompute the secret-dependent values offline.
+
+## Provenance and scope
+
+- Virtax build d9ad17fef3331ffd, SDK 0.1.15, BusyBox linux/amd64 manifest sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a. No machine requested a NIC.
+- Both lab binaries used Rust 1.100.0 with locked dependencies. The worker used the release x86_64-unknown-linux-musl target. The driver used the development profile with debug information disabled and a private address pin.
+- Worker SHA-256 was `21607ea668593fed464d241f083b74b2d8289337707aadf30c9fdf839d7f9e38`. Driver SHA-256 was `e471c55823aaa9f3094cf814e63db1e1093224e1b724fe1d28244b7445e6b946`.
+- Private journals contained 79, 79 and 80 entries respectively. A separate lab check matched machine and boot aliases, nine replies per experiment, matching create and removal receipts, and the extra reset acknowledgment in the negative run. Each exported file matched the SHA-256 of the corresponding lab output.
+- CLI listings before the suite and after each run showed zero machines, disks, Points and networks. The three recordings are individual functional trials. They do not establish latency distributions, general recovery, independent reviewer reproduction or hostile guest attestation.

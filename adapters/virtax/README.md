@@ -1,5 +1,7 @@
 # Native Virtax tools
 
+[Run the Rust worker continuity proof and reset control](PROOF.md)
+
 This independent Rust workspace pins the official virtax crate to 0.1.15, the version used in the initial API review. Its minimum Rust version is 1.100. The primary workspace remains on Rust 1.88. Enter this directory before running Cargo so rustup selects the adapter toolchain.
 
 ```sh
