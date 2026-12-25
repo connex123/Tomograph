@@ -16,7 +16,38 @@ def require(condition, reason):
         raise RuntimeError(reason)
 
 
-def campaign(live, root):
+def sentinel_check(work, recover):
+    """Add one foreign disk and require the recovery process to leave it alone."""
+    env = dict(os.environ)
+    env["VIRTAX_API"] = env["VIRTAX_API"].removeprefix("http://").removesuffix(":7400")
+
+    def vx(*args):
+        return json.loads(subprocess.check_output(["vx", *args, "--json"], env=env, timeout=60))
+
+    def inventory():
+        return {kind: sorted(item["id"] for item in vx(kind, "list")[kind + "s"])
+                for kind in ("machine", "disk", "point", "network")}
+
+    initial = inventory()
+    require(len(initial["machine"]) == len(initial["disk"]) == 1
+            and not initial["network"] and not initial["point"], "unexpected inventory")
+    sentinel = vx("disk", "create", "1G", "--name", "tomo-drill-sentinel")["id"]
+    require(isinstance(sentinel, str) and sentinel.startswith("dsk_")
+            and sentinel not in initial["disk"], "unconfirmed sentinel")
+    (work / "sentinel-id").write_text(sentinel)
+    before = inventory()
+    require(before == {**initial, "disk": sorted(initial["disk"] + [sentinel])},
+            "unexpected inventory after sentinel creation")
+    refused = subprocess.run(recover, cwd=work, capture_output=True, timeout=90)
+    require(refused.returncode == 1 and b"unexpected resources" in refused.stderr,
+            "missing foreign inventory refusal")
+    require(before == inventory(), "foreign inventory changed")
+    subprocess.run(["vx", "disk", "remove", sentinel], check=True, env=env,
+                   stdout=subprocess.DEVNULL, timeout=60)
+    require(initial == inventory(), "unexpected inventory after sentinel removal")
+
+
+def campaign(live, root, with_sentinel):
     work = Path(tempfile.mkdtemp(prefix="recovery-", dir=root))
     print(f"Private state in {work}", flush=True)
     child = subprocess.Popen([live, "--arm-disposable-crash"], cwd=work)
@@ -39,9 +70,11 @@ def campaign(live, root):
 
     require(states() == [("dispatching",)], "unexpected state at interruption")
     recover = [live, "--recover-disposable-parent"]
+    if with_sentinel:
+        sentinel_check(work, recover)
     result = subprocess.run(recover, cwd=work, check=True, stdout=subprocess.PIPE, timeout=320)
     report = json.loads(result.stdout)
-    require(report == {"schema": "tomo.parent-recovery.v1", "generation": 2,
+    require(report == {"schema": "tomo.parent-recovery.v1", "generation": 3 if with_sentinel else 2,
                        "launch_dispatches": 1, "inventory_empty": True,
                        "reconciled": True}, "incomplete recovery")
     log = work / "lab.jsonl"
@@ -51,16 +84,17 @@ def campaign(live, root):
             "expected explicit refusal of replay")
     require(log.read_bytes() == before and states() == [("completed",), ("completed",)],
             "replay changed provider operations")
-    print(json.dumps({**report, "sigkill": True, "replay_refused": True}))
+    print(json.dumps({**report, "sigkill": True, "replay_refused": True, "sentinel_checked": with_sentinel}))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live-disposable", required=True, type=Path, metavar="BINARY")
+    parser.add_argument("--with-sentinel", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     root = Path.cwd()
     require(not root.stat().st_mode & 0o077, "private working directory required")
     with (root / "native.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        campaign(args.live_disposable.resolve(strict=True), root)
+        campaign(args.live_disposable.resolve(strict=True), root, args.with_sentinel)

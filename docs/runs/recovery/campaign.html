@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tomograph · Native fork explorer</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#142f37;--light:#dae4df;--accent:#086d5c;--muted:#54696c;--gold:#96500f}
+body{background:#f3f5f0;color:var(--ink);font:15px/1.48 system-ui,sans-serif;margin:0}
+main{width:min(1140px,94%);margin:26px auto 48px}
+header,.line,.origin,.cap{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{margin-bottom:22px;font-size:18px;font-weight:750;letter-spacing:-.5px}
+code,small,.pill,.num,.tag,td{font:13px/1.45 ui-monospace,monospace;font-variant-numeric:tabular-nums}
+small,.tag{letter-spacing:1.4px;text-transform:uppercase;font-size:11px;font-weight:700}
+code{overflow-wrap:anywhere;color:var(--muted)}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(30px,4vw,47px);letter-spacing:-.055em;line-height:1.1;margin:8px 0}
+h2{font-size:22px;letter-spacing:-.7px}h3{font-size:15px}
+p,footer{color:var(--muted);font-size:14px}
+.hero{background:#12333e;color:#fff;border-radius:20px;padding:26px 30px}
+.hero small,.hero .pill{color:#b7f3da}.hero p{color:#c8dcdc}
+.pill{border:1px solid #497076;border-radius:50px;padding:5px 12px}
+.metrics,.children,.choices{display:grid;gap:12px;grid-template-columns:repeat(4,minmax(0,1fr))}
+.metrics{margin-top:22px}.metrics div{border-top:1px solid #456069;padding-top:13px}
+.metrics b{display:block;font-size:29px;letter-spacing:-1px}.metrics span{color:#c8dcdc;font-size:13px}
+section,details{background:white;border:1px solid var(--light);border-radius:18px;padding:23px;margin-top:16px}
+.choices{grid-template-columns:repeat(auto-fit,minmax(120px,1fr));margin:15px 0 20px;gap:8px}
+label,summary{cursor:pointer}
+label{display:block;padding:9px 15px;border:1px solid #c8d5d1;border-radius:10px;font-size:14px;font-weight:650}
+label small{display:block;opacity:.85}
+label:hover,summary:hover{background:#e0f3ea}
+input{position:absolute;opacity:0;width:1px;height:1px}
+input:checked+label{background:var(--accent);color:white;border-color:var(--accent)}
+input:focus-visible+label{outline:3px solid #e3903f;outline-offset:2px}
+.panel{display:none}
+.origin{background:#edf5f1;border-radius:10px;padding:13px 17px}
+.origin b,.child b,.dot{color:var(--accent)}
+.num{font-size:14px}
+.children{position:relative;margin-top:36px}
+.children:before,.origin:after,.child:before{content:"";position:absolute;border-color:#96b1ae;border-width:0;border-style:solid}
+.children:before{top:-18px;left:calc(12.5% - 4.5px);right:calc(12.5% - 4.5px);border-top-width:1px}
+.origin{position:relative}.origin:after{bottom:-18px;height:18px;left:50%;border-left-width:1px}
+.child{position:relative;border:1px solid var(--light);border-radius:12px;padding:15px;min-width:0}
+.child:before{height:18px;left:50%;top:-19px;border-left-width:1px}
+.child b{font-size:21px;display:block;letter-spacing:-.6px;margin:10px 0 2px}
+.child p{font-size:13px}.child .num{font-size:12px}.child .tag{color:var(--accent)}
+.cold{background:#fff9ee;border-color:#f0ddb9}.cold b,.cold .tag{color:var(--gold)}
+.child .cap{margin-top:14px;padding-top:10px;border-top:1px solid var(--light)}
+.note{margin-top:16px;padding-top:14px;border-top:1px solid var(--light)}
+summary{font-size:18px;font-weight:690;border-radius:5px}details[open] summary{margin-bottom:12px}
+.scroll{overflow:auto}
+table{border-collapse:collapse;width:100%;font-size:14px;margin:10px 0}
+td,th{border-bottom:1px solid var(--light);text-align:right;padding:10px 7px;white-space:nowrap}
+td:first-child,th:first-child{text-align:left}th{font-size:12px;color:var(--muted)}
+.distribution{width:48%}
+.track{margin:0 10px;position:relative;height:32px;background:linear-gradient(#cbd9d5,#cbd9d5) center/100% 1px no-repeat}
+.dot{position:absolute;width:9px;height:9px;border-radius:50%;background:currentColor;transform:translateX(-50%)}
+.dot.coldDot{color:var(--gold)}
+footer{padding:20px 4px}footer p{margin-top:7px}
+@media(max-width:780px){
+.metrics,.children{grid-template-columns:repeat(2,minmax(0,1fr))}
+.children:before,.origin:after,.child:before{display:none}.children{margin-top:12px}
+.hero,section,details{padding:16px}.metrics b{font-size:24px}.child{padding:11px}
+.distribution{min-width:185px}.choices{grid-template-columns:repeat(3,minmax(0,1fr))}
+label{padding:8px;font-size:12px}.child b{font-size:17px}
+}
+@media(max-width:430px){.choices{grid-template-columns:repeat(2,minmax(0,1fr))}.child b{font-size:15px}}
+@media print{body{print-color-adjust:exact}.hero,section,details{break-inside:avoid}.scroll{overflow:visible}}
+.explorer:has(#select1:checked) #run1{display:block}.explorer:has(#select2:checked) #run2{display:block}.explorer:has(#select3:checked) #run3{display:block}.explorer:has(#select4:checked) #run4{display:block}.explorer:has(#select5:checked) #run5{display:block}.explorer:has(#select6:checked) #run6{display:block}.explorer:has(#select7:checked) #run7{display:block}.explorer:has(#select8:checked) #run8{display:block}.explorer:has(#select9:checked) #run9{display:block}.explorer:has(#select10:checked) #run10{display:block}.explorer:has(#select11:checked) #run11{display:block}.explorer:has(#select12:checked) #run12{display:block} @supports not selector(:has(*)){.panel{display:block;margin:20px 0}.choices{display:none}}</style>
+</head><body><main>
+<header><span>◉ Tomograph</span><code>Virtax d9ad17fef3331ffd · SDK 0.1.15</code></header>
+<div class="hero"><div class="line"><small>Native Virtax experiment</small>
+<span class="pill">12/12 verified · Final inventories empty</span></div>
+<h1>One checkpoint, four outcomes</h1>
+<p>Three branches resumed a pending calculation. The disk-only control started at zero.</p>
+<div class="metrics"><div><span>Point restores · 36</span><b>45 ms</b></div><div><span>Cold boots · 12</span><b>1,086 ms</b></div><div><span>Point capture</span><b>248 ms</b></div><div><span>Total elapsed</span><b>7,088 ms</b></div></div>
+<p style="margin-top:14px;font-size:13px">Medians across the supplied reports · Restore times pool A, B and D.</p></div>
+<section class="explorer"><div class="line"><h2>Follow a batch</h2><small>Initial sum → final sum</small></div>
+<p>Select a run to trace the parent and its children. Each child used a separate disk copy.</p>
+<div class="choices" role="radiogroup" aria-label="Select a run"><div><input type="radio" name="run" id="select1" aria-controls="run1" checked>
+        <label id="label1" for="select1"><small>Run 01</small>Batch 1,167</label></div><div><input type="radio" name="run" id="select2" aria-controls="run2" >
+        <label id="label2" for="select2"><small>Run 02</small>Batch 1,609</label></div><div><input type="radio" name="run" id="select3" aria-controls="run3" >
+        <label id="label3" for="select3"><small>Run 03</small>Batch 4,126</label></div><div><input type="radio" name="run" id="select4" aria-controls="run4" >
+        <label id="label4" for="select4"><small>Run 04</small>Batch 6,182</label></div><div><input type="radio" name="run" id="select5" aria-controls="run5" >
+        <label id="label5" for="select5"><small>Run 05</small>Batch 2,274</label></div><div><input type="radio" name="run" id="select6" aria-controls="run6" >
+        <label id="label6" for="select6"><small>Run 06</small>Batch 2,220</label></div><div><input type="radio" name="run" id="select7" aria-controls="run7" >
+        <label id="label7" for="select7"><small>Run 07</small>Batch 902</label></div><div><input type="radio" name="run" id="select8" aria-controls="run8" >
+        <label id="label8" for="select8"><small>Run 08</small>Batch 354</label></div><div><input type="radio" name="run" id="select9" aria-controls="run9" >
+        <label id="label9" for="select9"><small>Run 09</small>Batch 2,912</label></div><div><input type="radio" name="run" id="select10" aria-controls="run10" >
+        <label id="label10" for="select10"><small>Run 10</small>Batch 9,472</label></div><div><input type="radio" name="run" id="select11" aria-controls="run11" >
+        <label id="label11" for="select11"><small>Run 11</small>Batch 645</label></div><div><input type="radio" name="run" id="select12" aria-controls="run12" >
+        <label id="label12" for="select12"><small>Run 12</small>Batch 6,557</label></div></div>
+
+    <div class="panel" id="run1" aria-labelledby="label1">
+    <div class="origin"><div><b>Parent → Point</b> · 1,167 items
+    <div class="num">Sum at capture 681,528 · Parent after capture 681,530</div></div>
+    <div class="num">Capture 246 ms</div></div>
+    <div class="children">
+        <div class="child ">
+        <h3>Fork A</h3><b>681,528 → 681,529</b>
+        <p>Counted the first item twice.</p>
+        <div class="cap"><span class="tag">Reward 0</span><span class="num">42 ms</span></div></div>
+        <div class="child ">
+        <h3>Fork B</h3><b>681,528 → 681,528</b>
+        <p>Ignored the duplicate item.</p>
+        <div class="cap"><span class="tag">Reward 1</span><span class="num">44 ms</span></div></div>
+        <div class="child cold">
+        <h3>Cold boot C</h3><b>0 → 0</b>
+        <p>Same batch on disk, fresh process.</p>
+        <div class="cap"><span class="tag">Disk only</span><span class="num">1,089 ms</span></div></div>
+        <div class="child ">
+        <h3>Late restore D</h3><b>681,528 → 681,531</b>
+        <p>Recovered the original sum, then added three.</p>
+        <div class="cap"><span class="tag">Point</span><span class="num">40 ms</span></div></div></div>
+    <p class="note"><b>Run 01</b> · Parent setup 2,649 ms · Cleanup 506 ms · Total 7,069 ms</p>
+    </div>
+    <div class="panel" id="run2" aria-labelledby="label2">
+    <div class="origin"><div><b>Parent → Point</b> · 1,609 items
+    <div class="num">Sum at capture 1,295,245 · Parent after capture 1,295,247</div></div>
+    <div class="num">Capture 250 ms</div></div>
+    <div class="children">
+        <div class="child ">
+        <h3>Fork A</h3><b>1,295,245 → 1,295,246</b>
+        <p>Counted the first item twice.</p>
+        <div class="cap"><span class="tag">Reward 0</span><span class="num">43 ms</span></div></div>
+        <div class="child ">
+        <h3>Fork B</h3><b>1,295,245 → 1,295,245</b>
+        <p>Ignored the duplicate item.</p>
+        <div class="cap"><span class="tag">Reward 1</span><span class="num">42 ms</span></div></div>
+        <div class="child cold">
+        <h3>Cold boot C</h3><b>0 → 0</b>
+        <p>Same batch on disk, fresh process.</p>
+        <div class="cap"><span class="tag">Disk only</span><span class="num">1,083 ms</span></div></div>
+        <div class="child ">
+        <h3>Late restore D</h3><b>1,295,245 → 1,295,248</b>
+        <p>Recovered the original sum, then added three.</p>
+        <div class="cap"><span class="tag">Point</span><span class="num">45 ms</span></div></div></div>
+    <p class="note"><b>Run 02</b> · Parent setup 2,698 ms · Cleanup 516 ms · Total 7,109 ms</p>
+    </div>
+    <div class="panel" id="run3" aria-labelledby="label3">
+    <div class="origin"><div><b>Parent → Point</b> · 4,126 items
+    <div class="num">Sum at capture 8,514,001 · Parent after capture 8,514,003</div></div>
+    <div class="num">Capture 234 ms</div></div>
+    <div class="children">
+        <div class="child ">
+        <h3>Fork A</h3><b>8,514,001 → 8,514,002</b>
+        <p>Counted the first item twice.</p>
+        <div class="cap"><span class="tag">Reward 0</span><span class="num">42 ms</span></div></div>
+        <div class="child ">
+        <h3>Fork B</h3><b>8,514,001 → 8,514,001</b>
+        <p>Ignored the duplicate item.</p>
+        <div class="cap"><span class="tag">Reward 1</span><span class="num">53 ms</span></div></div>
+        <div class="child cold">
+        <h3>Cold boot C</h3><b>0 → 0</b>
+        <p>Same batch on disk, fresh process.</p>
+        <div class="cap"><span class="tag">Disk only</span><span class="num">1,100 ms</span></div></div>
+        <div class="child ">
+        <h3>Late restore D</h3><b>8,514,001 → 8,514,004</b>
+        <p>Recovered the original sum, then added three.</p>
+        <div class="cap"><span class="tag">Point</span><span class="num">48 ms</span></div></div></div>
+    <p class="note"><b>Run 03</b> · Parent setup 2,669 ms · Cleanup 567 ms · Total 6,148 ms</p>
+    </div>
+    <div class="panel" id="run4" aria-labelledby="label4">
+    <div class="origin"><div><b>Parent → Point</b> · 6,182 items
+    <div class="num">Sum at capture 19,111,653 · Parent after capture 19,111,655</div></div>
+    <div class="num">Capture 273 ms</div></div>
+    <div class="children">
+        <div class="child ">
+        <h3>Fork A</h3><b>19,111,653 → 19,111,654</b>
+        <p>Counted the first item twice.</p>
+        <div class="cap"><span class="tag">Reward 0</span><span class="num">41 ms</span></div></div>
+        <div class="child ">
+        <h3>Fork B</h3><b>19,111,653 → 19,111,653</b>
+        <p>Ignored the duplicate item.</p>
+        <div class="cap"><span class="tag">Reward 1</span><span class="num">40 ms</span></div></div>
+        <div class="child cold">
+        <h3>Cold boot C</h3><b>0 → 0</b>
+        <p>Same batch on disk, fresh process.</p>
+        <div class="cap"><span class="tag">Disk only</span><span class="num">1,086 ms</span></div></div>
+        <div class="child ">
+        <h3>Late restore D</h3><b>19,111,653 → 19,111,656</b>
+        <p>Recovered the original sum, then added three.</p>
+        <div class="cap"><span class="tag">Point</span><span class="num">47 ms</span></div></div></div>
+    <p class="note"><b>Run 04</b> · Parent setup 2,698 ms · Cleanup 494 ms · Total 7,164 ms</p>
+    </div>
+    <div class="panel" id="run5" aria-labelledby="label5">
+    <div class="origin"><div><b>Parent → Point</b> · 2,274 items
+    <div class="num">Sum at capture 2,586,675 · Parent after capture 2,586,677</div></div>
+    <div class="num">Capture 229 ms</div></div>
+    <div class="children">
+        <div class="child ">
+        <h3>Fork A</h3><b>2,586,675 → 2,586,676</b>
+        <p>Counted the first item twice.</p>
+        <div class="cap"><span class="tag">Reward 0</span><span class="num">46 ms</span></div></div>
+        <div class="child ">
+        <h3>Fork B</h3><b>2,586,675 → 2,586,675</b>
+        <p>Ignored the duplicate item.</p>
+        <div class="cap"><span class="tag">Reward 1</span><span class="num">47 ms</span></div></div>
+        <div class="child cold">
+        <h3>Cold boot C</h3><b>0 → 0</b>
+        <p>Same batch on disk, fresh process.</p>
+        <div class="cap"><span class="tag">Disk only</span><span class="num">1,084 ms</span></div></div>
+        <div class="child ">
+        <h3>Late restore D</h3><b>2,586,675 → 2,586,678</b>
+        <p>Recovered the original sum, then added three.</p>
+        <div class="cap"><span class="tag">Point</span><span class="num">47 ms</span></div></div></div>
+    <p class="note"><b>Run 05</b> · Parent setup 2,650 ms · Cleanup 509 ms · Total 7,067 ms</p>
+    </div>
+    <div class="panel" id="run6" aria-labelledby="label6">
+    <div class="origin"><div><b>Parent → Point</b> · 2,220 items
+    <div class="num">Sum at capture 2,465,310 · Parent after capture 2,465,312</div></div>
+    <div class="num">Capture 416 ms</div></div>
+    <div class="children">
+        <div class="child ">
+        <h3>Fork A</h3><b>2,465,310 → 2,465,311</b>
+        <p>Counted the first item twice.</p>
+        <div class="cap"><span class="tag">Reward 0</span><span class="num">47 ms</span></div></div>
+        <div class="child ">
+        <h3>Fork B</h3><b>2,465,310 → 2,465,310</b>
+        <p>Ignored the duplicate item.</p>
+        <div class="cap"><span class="tag">Reward 1</span><span class="num">44 ms</span></div></div>
+        <div class="child cold">
+        <h3>Cold boot C</h3><b>0 → 0</b>
+        <p>Same batch on disk, fresh process.</p>
+        <div class="cap"><span class="tag">Disk only</span><span class="num">1,097 ms</span></div></div>
+        <div class="child ">
+        <h3>Late restore D</h3><b>2,465,310 → 2,465,313</b>
+        <p>Recovered the original sum, then added three.</p>
+        <div class="cap"><span class="tag">Point</span><span class="num">42 ms</span></div></div></div>
+    <p class="note"><b>Run 06</b> · Parent setup 2,641 ms · Cleanup 505 ms · Total 7,249 ms</p>
+    </div>
+    <div class="panel" id="run7" aria-labelledby="label7">
+    <div class="origin"><div><b>Parent → Point</b> · 902 items
+    <div class="num">Sum at capture 407,253 · Parent after capture 407,255</div></div>
+    <div class="num">Capture 299 ms</div></div>
+    <div class="children">
+        <div class="child ">
+        <h3>Fork A</h3><b>407,253 → 407,254</b>
+        <p>Counted the first item twice.</p>
+        <div class="cap"><span class="tag">Reward 0</span><span class="num">45 ms</span></div></div>
+        <div class="child ">
+        <h3>Fork B</h3><b>407,253 → 407,253</b>
+        <p>Ignored the duplicate item.</p>
+        <div class="cap"><span class="tag">Reward 1</span><span class="num">41 ms</span></div></div>
+        <div class="child cold">
+        <h3>Cold boot C</h3><b>0 → 0</b>
+        <p>Same batch on disk, fresh process.</p>
+        <div class="cap"><span class="tag">Disk only</span><span class="num">1,086 ms</span></div></div>
+        <div class="child ">
+        <h3>Late restore D</h3><b>407,253 → 407,256</b>
+        <p>Recovered the original sum, then added three.</p>
+        <div class="cap"><span class="tag">Point</span><span class="num">45 ms</span></div></div></div>
+    <p class="note"><b>Run 07</b> · Parent setup 2,649 ms · Cleanup 519 ms · Total 7,155 ms</p>
+    </div>
+    <div class="panel" id="run8" aria-labelledby="label8">
+    <div class="origin"><div><b>Parent → Point</b> · 354 items
+    <div class="num">Sum at capture 62,835 · Parent after capture 62,837</div></div>
+    <div class="num">Capture 243 ms</div></div>
+    <div class="children">
+        <div class="child ">
+        <h3>Fork A</h3><b>62,835 → 62,836</b>
+        <p>Counted the first item twice.</p>
+        <div class="cap"><span class="tag">Reward 0</span><span class="num">49 ms</span></div></div>
+        <div class="child ">
+        <h3>Fork B</h3><b>62,835 → 62,835</b>
+        <p>Ignored the duplicate item.</p>
+        <div class="cap"><span class="tag">Reward 1</span><span class="num">49 ms</span></div></div>
+        <div class="child cold">
+        <h3>Cold boot C</h3><b>0 → 0</b>
+        <p>Same batch on disk, fresh process.</p>
+        <div class="cap"><span class="tag">Disk only</span><span class="num">1,091 ms</span></div></div>
+        <div class="child ">
+        <h3>Late restore D</h3><b>62,835 → 62,838</b>
+        <p>Recovered the original sum, then added three.</p>
+        <div class="cap"><span class="tag">Point</span><span class="num">58 ms</span></div></div></div>
+    <p class="note"><b>Run 08</b> · Parent setup 2,617 ms · Cleanup 488 ms · Total 7,037 ms</p>
+    </div>
+    <div class="panel" id="run9" aria-labelledby="label9">
+    <div class="origin"><div><b>Parent → Point</b> · 2,912 items
+    <div class="num">Sum at capture 4,241,328 · Parent after capture 4,241,330</div></div>
+    <div class="num">Capture 256 ms</div></div>
+    <div class="children">
+        <div class="child ">
+        <h3>Fork A</h3><b>4,241,328 → 4,241,329</b>
+        <p>Counted the first item twice.</p>
+        <div class="cap"><span class="tag">Reward 0</span><span class="num">44 ms</span></div></div>
+        <div class="child ">
+        <h3>Fork B</h3><b>4,241,328 → 4,241,328</b>
+        <p>Ignored the duplicate item.</p>
+        <div class="cap"><span class="tag">Reward 1</span><span class="num">45 ms</span></div></div>
+        <div class="child cold">
+        <h3>Cold boot C</h3><b>0 → 0</b>
+        <p>Same batch on disk, fresh process.</p>
+        <div class="cap"><span class="tag">Disk only</span><span class="num">1,086 ms</span></div></div>
+        <div class="child ">
+        <h3>Late restore D</h3><b>4,241,328 → 4,241,331</b>
+        <p>Recovered the original sum, then added three.</p>
+        <div class="cap"><span class="tag">Point</span><span class="num">49 ms</span></div></div></div>
+    <p class="note"><b>Run 09</b> · Parent setup 2,656 ms · Cleanup 494 ms · Total 7,107 ms</p>
+    </div>
+    <div class="panel" id="run10" aria-labelledby="label10">
+    <div class="origin"><div><b>Parent → Point</b> · 9,472 items
+    <div class="num">Sum at capture 44,864,128 · Parent after capture 44,864,130</div></div>
+    <div class="num">Capture 212 ms</div></div>
+    <div class="children">
+        <div class="child ">
+        <h3>Fork A</h3><b>44,864,128 → 44,864,129</b>
+        <p>Counted the first item twice.</p>
+        <div class="cap"><span class="tag">Reward 0</span><span class="num">41 ms</span></div></div>
+        <div class="child ">
+        <h3>Fork B</h3><b>44,864,128 → 44,864,128</b>
+        <p>Ignored the duplicate item.</p>
+        <div class="cap"><span class="tag">Reward 1</span><span class="num">46 ms</span></div></div>
+        <div class="child cold">
+        <h3>Cold boot C</h3><b>0 → 0</b>
+        <p>Same batch on disk, fresh process.</p>
+        <div class="cap"><span class="tag">Disk only</span><span class="num">1,084 ms</span></div></div>
+        <div class="child ">
+        <h3>Late restore D</h3><b>44,864,128 → 44,864,131</b>
+        <p>Recovered the original sum, then added three.</p>
+        <div class="cap"><span class="tag">Point</span><span class="num">45 ms</span></div></div></div>
+    <p class="note"><b>Run 10</b> · Parent setup 2,680 ms · Cleanup 479 ms · Total 6,042 ms</p>
+    </div>
+    <div class="panel" id="run11" aria-labelledby="label11">
+    <div class="origin"><div><b>Parent → Point</b> · 645 items
+    <div class="num">Sum at capture 208,335 · Parent after capture 208,337</div></div>
+    <div class="num">Capture 290 ms</div></div>
+    <div class="children">
+        <div class="child ">
+        <h3>Fork A</h3><b>208,335 → 208,336</b>
+        <p>Counted the first item twice.</p>
+        <div class="cap"><span class="tag">Reward 0</span><span class="num">44 ms</span></div></div>
+        <div class="child ">
+        <h3>Fork B</h3><b>208,335 → 208,335</b>
+        <p>Ignored the duplicate item.</p>
+        <div class="cap"><span class="tag">Reward 1</span><span class="num">40 ms</span></div></div>
+        <div class="child cold">
+        <h3>Cold boot C</h3><b>0 → 0</b>
+        <p>Same batch on disk, fresh process.</p>
+        <div class="cap"><span class="tag">Disk only</span><span class="num">1,083 ms</span></div></div>
+        <div class="child ">
+        <h3>Late restore D</h3><b>208,335 → 208,338</b>
+        <p>Recovered the original sum, then added three.</p>
+        <div class="cap"><span class="tag">Point</span><span class="num">48 ms</span></div></div></div>
+    <p class="note"><b>Run 11</b> · Parent setup 2,655 ms · Cleanup 499 ms · Total 7,125 ms</p>
+    </div>
+    <div class="panel" id="run12" aria-labelledby="label12">
+    <div class="origin"><div><b>Parent → Point</b> · 6,557 items
+    <div class="num">Sum at capture 21,500,403 · Parent after capture 21,500,405</div></div>
+    <div class="num">Capture 225 ms</div></div>
+    <div class="children">
+        <div class="child ">
+        <h3>Fork A</h3><b>21,500,403 → 21,500,404</b>
+        <p>Counted the first item twice.</p>
+        <div class="cap"><span class="tag">Reward 0</span><span class="num">48 ms</span></div></div>
+        <div class="child ">
+        <h3>Fork B</h3><b>21,500,403 → 21,500,403</b>
+        <p>Ignored the duplicate item.</p>
+        <div class="cap"><span class="tag">Reward 1</span><span class="num">44 ms</span></div></div>
+        <div class="child cold">
+        <h3>Cold boot C</h3><b>0 → 0</b>
+        <p>Same batch on disk, fresh process.</p>
+        <div class="cap"><span class="tag">Disk only</span><span class="num">1,090 ms</span></div></div>
+        <div class="child ">
+        <h3>Late restore D</h3><b>21,500,403 → 21,500,406</b>
+        <p>Recovered the original sum, then added three.</p>
+        <div class="cap"><span class="tag">Point</span><span class="num">41 ms</span></div></div></div>
+    <p class="note"><b>Run 12</b> · Parent setup 2,664 ms · Cleanup 491 ms · Total 7,036 ms</p>
+    </div>
+<p class="note">The worker checked process continuity and separate disk markers. A and B are fixed retry paths. Only B matched the expected sum. The diagram reconstructs state transitions from reported checks and the known fixture.</p></section>
+<section><h2>Timing distribution</h2>
+<p>Milliseconds · Each row spans its own minimum to maximum. Hover a dot for the run and time. Equal values can overlap.</p>
+<div class="scroll"><table><thead><tr><th>Phase</th><th>Min</th><th>Individual runs</th><th>Max</th><th>Median</th></tr></thead>
+<tbody><tr><th scope="row">Capture</th><td>212</td>
+    <td class="distribution"><div class="track"><span class="dot " title="Run 1 · 246 ms" style="left:16.667%;top:0px"></span><span class="dot " title="Run 2 · 250 ms" style="left:18.627%;top:10px"></span><span class="dot " title="Run 3 · 234 ms" style="left:10.784%;top:20px"></span><span class="dot " title="Run 4 · 273 ms" style="left:29.902%;top:0px"></span><span class="dot " title="Run 5 · 229 ms" style="left:8.333%;top:10px"></span><span class="dot " title="Run 6 · 416 ms" style="left:100.000%;top:20px"></span><span class="dot " title="Run 7 · 299 ms" style="left:42.647%;top:0px"></span><span class="dot " title="Run 8 · 243 ms" style="left:15.196%;top:10px"></span><span class="dot " title="Run 9 · 256 ms" style="left:21.569%;top:20px"></span><span class="dot " title="Run 10 · 212 ms" style="left:0.000%;top:0px"></span><span class="dot " title="Run 11 · 290 ms" style="left:38.235%;top:10px"></span><span class="dot " title="Run 12 · 225 ms" style="left:6.373%;top:20px"></span></div></td>
+    <td>416</td><td><b>248</b></td></tr><tr><th scope="row">Fork A</th><td>41</td>
+    <td class="distribution"><div class="track"><span class="dot " title="Run 1 · 42 ms" style="left:12.500%;top:0px"></span><span class="dot " title="Run 2 · 43 ms" style="left:25.000%;top:10px"></span><span class="dot " title="Run 3 · 42 ms" style="left:12.500%;top:20px"></span><span class="dot " title="Run 4 · 41 ms" style="left:0.000%;top:0px"></span><span class="dot " title="Run 5 · 46 ms" style="left:62.500%;top:10px"></span><span class="dot " title="Run 6 · 47 ms" style="left:75.000%;top:20px"></span><span class="dot " title="Run 7 · 45 ms" style="left:50.000%;top:0px"></span><span class="dot " title="Run 8 · 49 ms" style="left:100.000%;top:10px"></span><span class="dot " title="Run 9 · 44 ms" style="left:37.500%;top:20px"></span><span class="dot " title="Run 10 · 41 ms" style="left:0.000%;top:0px"></span><span class="dot " title="Run 11 · 44 ms" style="left:37.500%;top:10px"></span><span class="dot " title="Run 12 · 48 ms" style="left:87.500%;top:20px"></span></div></td>
+    <td>49</td><td><b>44</b></td></tr><tr><th scope="row">Fork B</th><td>40</td>
+    <td class="distribution"><div class="track"><span class="dot " title="Run 1 · 44 ms" style="left:30.769%;top:0px"></span><span class="dot " title="Run 2 · 42 ms" style="left:15.385%;top:10px"></span><span class="dot " title="Run 3 · 53 ms" style="left:100.000%;top:20px"></span><span class="dot " title="Run 4 · 40 ms" style="left:0.000%;top:0px"></span><span class="dot " title="Run 5 · 47 ms" style="left:53.846%;top:10px"></span><span class="dot " title="Run 6 · 44 ms" style="left:30.769%;top:20px"></span><span class="dot " title="Run 7 · 41 ms" style="left:7.692%;top:0px"></span><span class="dot " title="Run 8 · 49 ms" style="left:69.231%;top:10px"></span><span class="dot " title="Run 9 · 45 ms" style="left:38.462%;top:20px"></span><span class="dot " title="Run 10 · 46 ms" style="left:46.154%;top:0px"></span><span class="dot " title="Run 11 · 40 ms" style="left:0.000%;top:10px"></span><span class="dot " title="Run 12 · 44 ms" style="left:30.769%;top:20px"></span></div></td>
+    <td>53</td><td><b>44</b></td></tr><tr><th scope="row">Cold C</th><td>1,083</td>
+    <td class="distribution"><div class="track"><span class="dot coldDot" title="Run 1 · 1,089 ms" style="left:35.294%;top:0px"></span><span class="dot coldDot" title="Run 2 · 1,083 ms" style="left:0.000%;top:10px"></span><span class="dot coldDot" title="Run 3 · 1,100 ms" style="left:100.000%;top:20px"></span><span class="dot coldDot" title="Run 4 · 1,086 ms" style="left:17.647%;top:0px"></span><span class="dot coldDot" title="Run 5 · 1,084 ms" style="left:5.882%;top:10px"></span><span class="dot coldDot" title="Run 6 · 1,097 ms" style="left:82.353%;top:20px"></span><span class="dot coldDot" title="Run 7 · 1,086 ms" style="left:17.647%;top:0px"></span><span class="dot coldDot" title="Run 8 · 1,091 ms" style="left:47.059%;top:10px"></span><span class="dot coldDot" title="Run 9 · 1,086 ms" style="left:17.647%;top:20px"></span><span class="dot coldDot" title="Run 10 · 1,084 ms" style="left:5.882%;top:0px"></span><span class="dot coldDot" title="Run 11 · 1,083 ms" style="left:0.000%;top:10px"></span><span class="dot coldDot" title="Run 12 · 1,090 ms" style="left:41.176%;top:20px"></span></div></td>
+    <td>1,100</td><td><b>1,086</b></td></tr><tr><th scope="row">Restore D</th><td>40</td>
+    <td class="distribution"><div class="track"><span class="dot " title="Run 1 · 40 ms" style="left:0.000%;top:0px"></span><span class="dot " title="Run 2 · 45 ms" style="left:27.778%;top:10px"></span><span class="dot " title="Run 3 · 48 ms" style="left:44.444%;top:20px"></span><span class="dot " title="Run 4 · 47 ms" style="left:38.889%;top:0px"></span><span class="dot " title="Run 5 · 47 ms" style="left:38.889%;top:10px"></span><span class="dot " title="Run 6 · 42 ms" style="left:11.111%;top:20px"></span><span class="dot " title="Run 7 · 45 ms" style="left:27.778%;top:0px"></span><span class="dot " title="Run 8 · 58 ms" style="left:100.000%;top:10px"></span><span class="dot " title="Run 9 · 49 ms" style="left:50.000%;top:20px"></span><span class="dot " title="Run 10 · 45 ms" style="left:27.778%;top:0px"></span><span class="dot " title="Run 11 · 48 ms" style="left:44.444%;top:10px"></span><span class="dot " title="Run 12 · 41 ms" style="left:5.556%;top:20px"></span></div></td>
+    <td>58</td><td><b>46</b></td></tr><tr><th scope="row">Cleanup</th><td>479</td>
+    <td class="distribution"><div class="track"><span class="dot " title="Run 1 · 506 ms" style="left:30.682%;top:0px"></span><span class="dot " title="Run 2 · 516 ms" style="left:42.045%;top:10px"></span><span class="dot " title="Run 3 · 567 ms" style="left:100.000%;top:20px"></span><span class="dot " title="Run 4 · 494 ms" style="left:17.045%;top:0px"></span><span class="dot " title="Run 5 · 509 ms" style="left:34.091%;top:10px"></span><span class="dot " title="Run 6 · 505 ms" style="left:29.545%;top:20px"></span><span class="dot " title="Run 7 · 519 ms" style="left:45.455%;top:0px"></span><span class="dot " title="Run 8 · 488 ms" style="left:10.227%;top:10px"></span><span class="dot " title="Run 9 · 494 ms" style="left:17.045%;top:20px"></span><span class="dot " title="Run 10 · 479 ms" style="left:0.000%;top:0px"></span><span class="dot " title="Run 11 · 499 ms" style="left:22.727%;top:10px"></span><span class="dot " title="Run 12 · 491 ms" style="left:13.636%;top:20px"></span></div></td>
+    <td>567</td><td><b>502</b></td></tr><tr><th scope="row">Parent</th><td>2,617</td>
+    <td class="distribution"><div class="track"><span class="dot " title="Run 1 · 2,649 ms" style="left:39.506%;top:0px"></span><span class="dot " title="Run 2 · 2,698 ms" style="left:100.000%;top:10px"></span><span class="dot " title="Run 3 · 2,669 ms" style="left:64.198%;top:20px"></span><span class="dot " title="Run 4 · 2,698 ms" style="left:100.000%;top:0px"></span><span class="dot " title="Run 5 · 2,650 ms" style="left:40.741%;top:10px"></span><span class="dot " title="Run 6 · 2,641 ms" style="left:29.630%;top:20px"></span><span class="dot " title="Run 7 · 2,649 ms" style="left:39.506%;top:0px"></span><span class="dot " title="Run 8 · 2,617 ms" style="left:0.000%;top:10px"></span><span class="dot " title="Run 9 · 2,656 ms" style="left:48.148%;top:20px"></span><span class="dot " title="Run 10 · 2,680 ms" style="left:77.778%;top:0px"></span><span class="dot " title="Run 11 · 2,655 ms" style="left:46.914%;top:10px"></span><span class="dot " title="Run 12 · 2,664 ms" style="left:58.025%;top:20px"></span></div></td>
+    <td>2,698</td><td><b>2,655.5</b></td></tr><tr><th scope="row">Total</th><td>6,042</td>
+    <td class="distribution"><div class="track"><span class="dot " title="Run 1 · 7,069 ms" style="left:85.087%;top:0px"></span><span class="dot " title="Run 2 · 7,109 ms" style="left:88.401%;top:10px"></span><span class="dot " title="Run 3 · 6,148 ms" style="left:8.782%;top:20px"></span><span class="dot " title="Run 4 · 7,164 ms" style="left:92.958%;top:0px"></span><span class="dot " title="Run 5 · 7,067 ms" style="left:84.921%;top:10px"></span><span class="dot " title="Run 6 · 7,249 ms" style="left:100.000%;top:20px"></span><span class="dot " title="Run 7 · 7,155 ms" style="left:92.212%;top:0px"></span><span class="dot " title="Run 8 · 7,037 ms" style="left:82.436%;top:10px"></span><span class="dot " title="Run 9 · 7,107 ms" style="left:88.235%;top:20px"></span><span class="dot " title="Run 10 · 6,042 ms" style="left:0.000%;top:0px"></span><span class="dot " title="Run 11 · 7,125 ms" style="left:89.727%;top:10px"></span><span class="dot " title="Run 12 · 7,036 ms" style="left:82.353%;top:20px"></span></div></td>
+    <td>7,249</td><td><b>7,088</b></td></tr></tbody></table></div>
+<p>Child phases include copying the frozen boot disk, waiting for readiness, creating the guest and observing it running. Total elapsed also covers connection setup, guest commands and verification. Time to a guest response was not measured separately.</p></section>
+<details><summary>All phase times in milliseconds</summary>
+<div class="scroll"><table><thead><tr><th>Run</th><th>Batch</th><th>Capture</th><th>Fork A</th><th>Fork B</th><th>Cold C</th><th>Restore D</th><th>Cleanup</th><th>Parent</th><th>Total</th></tr></thead><tbody><tr><th scope="row">01</th><td>1,167</td><td>246</td><td>42</td><td>44</td><td>1,089</td><td>40</td><td>506</td><td>2,649</td><td>7,069</td></tr><tr><th scope="row">02</th><td>1,609</td><td>250</td><td>43</td><td>42</td><td>1,083</td><td>45</td><td>516</td><td>2,698</td><td>7,109</td></tr><tr><th scope="row">03</th><td>4,126</td><td>234</td><td>42</td><td>53</td><td>1,100</td><td>48</td><td>567</td><td>2,669</td><td>6,148</td></tr><tr><th scope="row">04</th><td>6,182</td><td>273</td><td>41</td><td>40</td><td>1,086</td><td>47</td><td>494</td><td>2,698</td><td>7,164</td></tr><tr><th scope="row">05</th><td>2,274</td><td>229</td><td>46</td><td>47</td><td>1,084</td><td>47</td><td>509</td><td>2,650</td><td>7,067</td></tr><tr><th scope="row">06</th><td>2,220</td><td>416</td><td>47</td><td>44</td><td>1,097</td><td>42</td><td>505</td><td>2,641</td><td>7,249</td></tr><tr><th scope="row">07</th><td>902</td><td>299</td><td>45</td><td>41</td><td>1,086</td><td>45</td><td>519</td><td>2,649</td><td>7,155</td></tr><tr><th scope="row">08</th><td>354</td><td>243</td><td>49</td><td>49</td><td>1,091</td><td>58</td><td>488</td><td>2,617</td><td>7,037</td></tr><tr><th scope="row">09</th><td>2,912</td><td>256</td><td>44</td><td>45</td><td>1,086</td><td>49</td><td>494</td><td>2,656</td><td>7,107</td></tr><tr><th scope="row">10</th><td>9,472</td><td>212</td><td>41</td><td>46</td><td>1,084</td><td>45</td><td>479</td><td>2,680</td><td>6,042</td></tr><tr><th scope="row">11</th><td>645</td><td>290</td><td>44</td><td>40</td><td>1,083</td><td>48</td><td>499</td><td>2,655</td><td>7,125</td></tr><tr><th scope="row">12</th><td>6,557</td><td>225</td><td>48</td><td>44</td><td>1,090</td><td>41</td><td>491</td><td>2,664</td><td>7,036</td></tr></tbody></table></div></details>
+<footer><b>Scope of the evidence</b>
+<p>The driver reports verification and final inventory. This page checks sums and rewards against the batch size. Private IDs and commitments are omitted. It cannot authenticate the reports or establish isolation against hostile guests.</p>
+<p>Fixed phase order and shared caches can correlate runs. These observations support no production performance, tail latency or crash recovery claim.</p></footer>
+</main></body></html>

@@ -2,7 +2,7 @@
 
 Tomograph tests what survives when a running machine branches on Virtax. The [native Rust experiment](adapters/virtax/) compares restored workers against a disk-only boot, grades a retry bug and its repair, and checks a late restore. The local controller runs separately. It compares ext4 images, enforces file-change policy, executes fixed Python fixtures and records decisions in SQLite.
 
-[Interactive offline campaign explorer](docs/runs/native/campaign.html) · [Six live runs and timing data](docs/runs/native/) · [Native driver guide](adapters/virtax/)
+[Live recovery results](docs/runs/recovery/) · [Interactive campaign explorer](docs/runs/recovery/campaign.html) · [Six live runs and timing data](docs/runs/native/) · [Native driver guide](adapters/virtax/)
 
 ## Run the local experiment
 
@@ -55,7 +55,7 @@ Try `target/debug/tomo events fixtures/contracts/v1/invalid.json` to see a dupli
 | [Guest lifecycle](crates/guest/) | Session fencing, bounded messages and trusted subprocess probes with deadlines and output caps |
 | [Scheduler](crates/scheduler/) | Deterministic replay with fair admission, memory reservations and delayed hibernation outcomes |
 
-The live driver is a standalone experiment. The SQLite controller still needs a provider adapter, live crash recovery and per-VM telemetry. Use the dedicated empty lab only for live runs.
+The live driver is a standalone experiment. SQLite reconciliation covers an interrupted parent launch. Recovery across a full fork campaign and per-VM telemetry remain open. Use the dedicated empty lab only for live runs.
 
 ## Development
 

@@ -1,0 +1,482 @@
+[
+  {
+    "report": {
+      "build": "d9ad17fef3331ffd",
+      "inventory_empty": true,
+      "schema": "tomo.live.v1",
+      "sdk": "0.1.15",
+      "timings_ms": {
+        "A": 42,
+        "B": 44,
+        "D": 40,
+        "capture": 246,
+        "cleanup": 506,
+        "cold": 1089,
+        "parent": 2649,
+        "total": 7069
+      },
+      "verified": true,
+      "witness": {
+        "batch_size": 1167,
+        "branch_isolation": true,
+        "cold_distinct": true,
+        "expected_sum": 681528,
+        "grades": {
+          "A": {
+            "observed": 681529,
+            "reward": 0
+          },
+          "B": {
+            "observed": 681528,
+            "reward": 1
+          }
+        },
+        "late_restore": true,
+        "shared_origin": true,
+        "volatile_continuity": true
+      }
+    },
+    "host_busy_pct": 14.86,
+    "available_drop_kib": 311324
+  },
+  {
+    "report": {
+      "build": "d9ad17fef3331ffd",
+      "inventory_empty": true,
+      "schema": "tomo.live.v1",
+      "sdk": "0.1.15",
+      "timings_ms": {
+        "A": 43,
+        "B": 42,
+        "D": 45,
+        "capture": 250,
+        "cleanup": 516,
+        "cold": 1083,
+        "parent": 2698,
+        "total": 7109
+      },
+      "verified": true,
+      "witness": {
+        "batch_size": 1609,
+        "branch_isolation": true,
+        "cold_distinct": true,
+        "expected_sum": 1295245,
+        "grades": {
+          "A": {
+            "observed": 1295246,
+            "reward": 0
+          },
+          "B": {
+            "observed": 1295245,
+            "reward": 1
+          }
+        },
+        "late_restore": true,
+        "shared_origin": true,
+        "volatile_continuity": true
+      }
+    },
+    "host_busy_pct": 14.84,
+    "available_drop_kib": 248720
+  },
+  {
+    "report": {
+      "build": "d9ad17fef3331ffd",
+      "inventory_empty": true,
+      "schema": "tomo.live.v1",
+      "sdk": "0.1.15",
+      "timings_ms": {
+        "A": 42,
+        "B": 53,
+        "D": 48,
+        "capture": 234,
+        "cleanup": 567,
+        "cold": 1100,
+        "parent": 2669,
+        "total": 6148
+      },
+      "verified": true,
+      "witness": {
+        "batch_size": 4126,
+        "branch_isolation": true,
+        "cold_distinct": true,
+        "expected_sum": 8514001,
+        "grades": {
+          "A": {
+            "observed": 8514002,
+            "reward": 0
+          },
+          "B": {
+            "observed": 8514001,
+            "reward": 1
+          }
+        },
+        "late_restore": true,
+        "shared_origin": true,
+        "volatile_continuity": true
+      }
+    },
+    "host_busy_pct": 17.34,
+    "available_drop_kib": 274932
+  },
+  {
+    "report": {
+      "build": "d9ad17fef3331ffd",
+      "inventory_empty": true,
+      "schema": "tomo.live.v1",
+      "sdk": "0.1.15",
+      "timings_ms": {
+        "A": 41,
+        "B": 40,
+        "D": 47,
+        "capture": 273,
+        "cleanup": 494,
+        "cold": 1086,
+        "parent": 2698,
+        "total": 7164
+      },
+      "verified": true,
+      "witness": {
+        "batch_size": 6182,
+        "branch_isolation": true,
+        "cold_distinct": true,
+        "expected_sum": 19111653,
+        "grades": {
+          "A": {
+            "observed": 19111654,
+            "reward": 0
+          },
+          "B": {
+            "observed": 19111653,
+            "reward": 1
+          }
+        },
+        "late_restore": true,
+        "shared_origin": true,
+        "volatile_continuity": true
+      }
+    },
+    "host_busy_pct": 14.74,
+    "available_drop_kib": 153568
+  },
+  {
+    "report": {
+      "build": "d9ad17fef3331ffd",
+      "inventory_empty": true,
+      "schema": "tomo.live.v1",
+      "sdk": "0.1.15",
+      "timings_ms": {
+        "A": 46,
+        "B": 47,
+        "D": 47,
+        "capture": 229,
+        "cleanup": 509,
+        "cold": 1084,
+        "parent": 2650,
+        "total": 7067
+      },
+      "verified": true,
+      "witness": {
+        "batch_size": 2274,
+        "branch_isolation": true,
+        "cold_distinct": true,
+        "expected_sum": 2586675,
+        "grades": {
+          "A": {
+            "observed": 2586676,
+            "reward": 0
+          },
+          "B": {
+            "observed": 2586675,
+            "reward": 1
+          }
+        },
+        "late_restore": true,
+        "shared_origin": true,
+        "volatile_continuity": true
+      }
+    },
+    "host_busy_pct": 15.12,
+    "available_drop_kib": 231760
+  },
+  {
+    "report": {
+      "build": "d9ad17fef3331ffd",
+      "inventory_empty": true,
+      "schema": "tomo.live.v1",
+      "sdk": "0.1.15",
+      "timings_ms": {
+        "A": 47,
+        "B": 44,
+        "D": 42,
+        "capture": 416,
+        "cleanup": 505,
+        "cold": 1097,
+        "parent": 2641,
+        "total": 7249
+      },
+      "verified": true,
+      "witness": {
+        "batch_size": 2220,
+        "branch_isolation": true,
+        "cold_distinct": true,
+        "expected_sum": 2465310,
+        "grades": {
+          "A": {
+            "observed": 2465311,
+            "reward": 0
+          },
+          "B": {
+            "observed": 2465310,
+            "reward": 1
+          }
+        },
+        "late_restore": true,
+        "shared_origin": true,
+        "volatile_continuity": true
+      }
+    },
+    "host_busy_pct": 14.9,
+    "available_drop_kib": 203752
+  },
+  {
+    "report": {
+      "build": "d9ad17fef3331ffd",
+      "inventory_empty": true,
+      "schema": "tomo.live.v1",
+      "sdk": "0.1.15",
+      "timings_ms": {
+        "A": 45,
+        "B": 41,
+        "D": 45,
+        "capture": 299,
+        "cleanup": 519,
+        "cold": 1086,
+        "parent": 2649,
+        "total": 7155
+      },
+      "verified": true,
+      "witness": {
+        "batch_size": 902,
+        "branch_isolation": true,
+        "cold_distinct": true,
+        "expected_sum": 407253,
+        "grades": {
+          "A": {
+            "observed": 407254,
+            "reward": 0
+          },
+          "B": {
+            "observed": 407253,
+            "reward": 1
+          }
+        },
+        "late_restore": true,
+        "shared_origin": true,
+        "volatile_continuity": true
+      }
+    },
+    "host_busy_pct": 15.25,
+    "available_drop_kib": 193112
+  },
+  {
+    "report": {
+      "build": "d9ad17fef3331ffd",
+      "inventory_empty": true,
+      "schema": "tomo.live.v1",
+      "sdk": "0.1.15",
+      "timings_ms": {
+        "A": 49,
+        "B": 49,
+        "D": 58,
+        "capture": 243,
+        "cleanup": 488,
+        "cold": 1091,
+        "parent": 2617,
+        "total": 7037
+      },
+      "verified": true,
+      "witness": {
+        "batch_size": 354,
+        "branch_isolation": true,
+        "cold_distinct": true,
+        "expected_sum": 62835,
+        "grades": {
+          "A": {
+            "observed": 62836,
+            "reward": 0
+          },
+          "B": {
+            "observed": 62835,
+            "reward": 1
+          }
+        },
+        "late_restore": true,
+        "shared_origin": true,
+        "volatile_continuity": true
+      }
+    },
+    "host_busy_pct": 15.27,
+    "available_drop_kib": 55708
+  },
+  {
+    "report": {
+      "build": "d9ad17fef3331ffd",
+      "inventory_empty": true,
+      "schema": "tomo.live.v1",
+      "sdk": "0.1.15",
+      "timings_ms": {
+        "A": 44,
+        "B": 45,
+        "D": 49,
+        "capture": 256,
+        "cleanup": 494,
+        "cold": 1086,
+        "parent": 2656,
+        "total": 7107
+      },
+      "verified": true,
+      "witness": {
+        "batch_size": 2912,
+        "branch_isolation": true,
+        "cold_distinct": true,
+        "expected_sum": 4241328,
+        "grades": {
+          "A": {
+            "observed": 4241329,
+            "reward": 0
+          },
+          "B": {
+            "observed": 4241328,
+            "reward": 1
+          }
+        },
+        "late_restore": true,
+        "shared_origin": true,
+        "volatile_continuity": true
+      }
+    },
+    "host_busy_pct": 15.68,
+    "available_drop_kib": 203732
+  },
+  {
+    "report": {
+      "build": "d9ad17fef3331ffd",
+      "inventory_empty": true,
+      "schema": "tomo.live.v1",
+      "sdk": "0.1.15",
+      "timings_ms": {
+        "A": 41,
+        "B": 46,
+        "D": 45,
+        "capture": 212,
+        "cleanup": 479,
+        "cold": 1084,
+        "parent": 2680,
+        "total": 6042
+      },
+      "verified": true,
+      "witness": {
+        "batch_size": 9472,
+        "branch_isolation": true,
+        "cold_distinct": true,
+        "expected_sum": 44864128,
+        "grades": {
+          "A": {
+            "observed": 44864129,
+            "reward": 0
+          },
+          "B": {
+            "observed": 44864128,
+            "reward": 1
+          }
+        },
+        "late_restore": true,
+        "shared_origin": true,
+        "volatile_continuity": true
+      }
+    },
+    "host_busy_pct": 17.3,
+    "available_drop_kib": 249508
+  },
+  {
+    "report": {
+      "build": "d9ad17fef3331ffd",
+      "inventory_empty": true,
+      "schema": "tomo.live.v1",
+      "sdk": "0.1.15",
+      "timings_ms": {
+        "A": 44,
+        "B": 40,
+        "D": 48,
+        "capture": 290,
+        "cleanup": 499,
+        "cold": 1083,
+        "parent": 2655,
+        "total": 7125
+      },
+      "verified": true,
+      "witness": {
+        "batch_size": 645,
+        "branch_isolation": true,
+        "cold_distinct": true,
+        "expected_sum": 208335,
+        "grades": {
+          "A": {
+            "observed": 208336,
+            "reward": 0
+          },
+          "B": {
+            "observed": 208335,
+            "reward": 1
+          }
+        },
+        "late_restore": true,
+        "shared_origin": true,
+        "volatile_continuity": true
+      }
+    },
+    "host_busy_pct": 15.24,
+    "available_drop_kib": 184420
+  },
+  {
+    "report": {
+      "build": "d9ad17fef3331ffd",
+      "inventory_empty": true,
+      "schema": "tomo.live.v1",
+      "sdk": "0.1.15",
+      "timings_ms": {
+        "A": 48,
+        "B": 44,
+        "D": 41,
+        "capture": 225,
+        "cleanup": 491,
+        "cold": 1090,
+        "parent": 2664,
+        "total": 7036
+      },
+      "verified": true,
+      "witness": {
+        "batch_size": 6557,
+        "branch_isolation": true,
+        "cold_distinct": true,
+        "expected_sum": 21500403,
+        "grades": {
+          "A": {
+            "observed": 21500404,
+            "reward": 0
+          },
+          "B": {
+            "observed": 21500403,
+            "reward": 1
+          }
+        },
+        "late_restore": true,
+        "shared_origin": true,
+        "volatile_continuity": true
+      }
+    },
+    "host_busy_pct": 14.82,
+    "available_drop_kib": 120572
+  }
+]

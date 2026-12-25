@@ -15,6 +15,26 @@ class Campaign(unittest.TestCase):
     def setUp(self):
         self.records = json.loads((NATIVE / "reports.json").read_text())
 
+    def test_recovery_campaign(self):
+        import random
+        from statistics import median
+        folder = NATIVE.parent / "recovery"
+        data = json.loads((folder / "samples.json").read_text())
+        reports = [r["report"] for r in data]
+        self.assertEqual([r["witness"]["batch_size"] for r in reports],
+                         random.Random(149).sample(range(2, 10001), 12))
+        self.assertEqual(generate(reports), (folder / "campaign.html").read_text())
+        restores = [r["timings_ms"][k] for r in reports for k in ("A", "B", "D")]
+        self.assertEqual(median(restores), 45)
+        self.assertEqual(median(r["host_busy_pct"] for r in data), 15.18)
+        drills = json.loads((folder / "drills.json").read_text())
+        self.assertEqual([d["generation"] for d in drills], [2, 3])
+        self.assertTrue(drills[1]["sentinel_checked"])
+        for d in drills:
+            self.assertEqual(d["launch_dispatches"], 1)
+            for key in ("sigkill", "reconciled", "inventory_empty", "replay_refused"):
+                self.assertIs(d[key], True)
+
     def test_reproducible_artifact_and_complete_campaign(self):
         page = generate(self.records)
         self.assertEqual(page, (NATIVE / "campaign.html").read_text(encoding="utf-8"))

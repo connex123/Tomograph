@@ -1,0 +1,21 @@
+[
+  {
+    "generation": 2,
+    "inventory_empty": true,
+    "launch_dispatches": 1,
+    "reconciled": true,
+    "schema": "tomo.parent-recovery.v1",
+    "sigkill": true,
+    "replay_refused": true
+  },
+  {
+    "generation": 3,
+    "inventory_empty": true,
+    "launch_dispatches": 1,
+    "reconciled": true,
+    "schema": "tomo.parent-recovery.v1",
+    "sigkill": true,
+    "replay_refused": true,
+    "sentinel_checked": true
+  }
+]

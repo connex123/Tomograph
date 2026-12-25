@@ -21,18 +21,31 @@ From this directory build as an unprivileged user without operator credentials.
 TOMO_LAB_IPV4="$PRIVATE_IP" cargo build --locked --bin live
 ```
 
-Install the reviewed binary in a trusted path. Use a single operator and the same lock file across runs. On the lab host supply VIRTAX_API_KEY privately at runtime, set LIVE to the installed binary's absolute path and run from a new private directory. Do not enable shell tracing.
+Install the reviewed binary in a trusted path. Use a single operator and the same lock file across runs. On the lab host supply VIRTAX_API_KEY privately at runtime, set LAB_ROOT to the private lab directory and LIVE to the installed binary's absolute path and run from a new private directory. Do not enable shell tracing.
 
 ```sh
 umask 077
 export VIRTAX_API="http://${PRIVATE_IP}:7400"
 run=$(mktemp -d)
 cd "$run" || exit 1
-flock -n /run/lock/tomograph-live "$LIVE" --live-disposable 17 >report.json
+flock -n "$LAB_ROOT/native.lock" "$LIVE" --live-disposable 17 >report.json
 ```
 
 Use a batch of 2 to 10,000. The parent computes a pending sum and keeps a random challenge in its running process. Two children restore from the same Point. A double-counts the retry, B deduplicates it. A third copy boots from disk alone. A late restore checks the original Point again after the writes. The host validates twelve observations, including the final states of the parent, A and B. Each command uses a separate nonterminal stream. Only a successful run with two empty inventory reads after cleanup emits a report.
 
-Treat a nonzero exit or a missing report as inconclusive. Preserve lab.jsonl privately. It contains IDs and synced mutation intents and receipts. Reconcile uncertain outcomes against the actual inventory before retrying. Never authorize cleanup by name or inherited label. The driver attempts cleanup of returned IDs even after an error. A process crash or an uncertain remote mutation can leave resources behind. This driver has no automated crash recovery.
+Treat a nonzero exit or a missing report as inconclusive. Preserve lab.jsonl privately. It contains IDs and synced mutation intents and receipts. Reconcile uncertain outcomes against the actual inventory before retrying. Never authorize cleanup by name or inherited label. The driver attempts cleanup of returned IDs even after an error. A process crash or an uncertain remote mutation can leave resources behind. The separate drill below covers one parent launch boundary only.
 
 Render a successful report offline from the repository root with `python3 scripts/live_report.py report.json report.html`. The aggregate report omits credentials, provider IDs and challenges. It checks a fixed trusted BusyBox fixture with a mutable 1.37 image tag. It cannot prove guest authenticity, hostile isolation or general correctness of candidate patches. The HTML reader checks the grade arithmetic and displays the driver's observations. It cannot authenticate its input.
+
+## Recovery drill for a disposable parent
+
+The separate crash harness tests a specific launch boundary. It requires a fresh run on the same isolated lab, an absolute path to the pinned live binary, a private working directory shared by all drill invocations, and the same environment as the live experiment. Ensure no other operator or tool can write to the lab. Use the same native.lock file for every caller. Run these commands from the private directory, with REPO set to an absolute path and vx on PATH.
+
+```sh
+python3 "$REPO/infra/test_live_crash.py" --live-disposable "$LIVE"
+python3 "$REPO/infra/test_live_crash.py" --live-disposable "$LIVE" --with-sentinel
+```
+
+Each run creates a directory holding sensitive IDs, a receipt log and a SQLite journal. After the parent reaches running state the harness kills the driver before the aggregate SQLite launch has been reconciled. Recovery compares two inventory snapshots with both returned IDs, the run token, role, build and boot relationship. It requires the expected machine and disk to be the only resources of the four inventoried kinds. A fresh generation records the reconciliation before dispatching cleanup once. The harness checks that another recovery attempt refuses to repeat it.
+
+The optional sentinel creates a separate 1 GiB disk. Recovery must refuse to touch anything while it is present. The harness then removes only its own returned sentinel ID before trying recovery again. If a check fails, inspect the private records and inventory before any further mutation. Recovery from an incomplete receipt, interrupted removal or partial multi-branch launch requires manual reconciliation. This drill cannot establish exactly-once behavior under arbitrary failures.
