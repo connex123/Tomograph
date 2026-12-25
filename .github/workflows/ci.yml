@@ -1,4 +1,4 @@
-name: Foundation
+name: Tomograph CI
 on: [push, pull_request]
 permissions:
   contents: read
@@ -7,7 +7,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - run: rustup show active-toolchain
@@ -15,6 +15,7 @@ jobs:
       - run: cargo build --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - run: python3 scripts/check_offline.py
       - run: python3 docs/implementation/next_tasks.py
       - run: |
           python3 -m venv "$RUNNER_TEMP/wire"
@@ -30,7 +31,7 @@ jobs:
       run:
         working-directory: adapters/virtax
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - run: rustup show active-toolchain

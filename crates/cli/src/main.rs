@@ -1,5 +1,5 @@
 use std::{env, fs::File, io::Read, process::ExitCode};
-const HELP: &str = "Usage: tomo --version | events <history.json> | verify <transcript.json>";
+const HELP: &str = "Usage: tomo --version | events <history.json> | verify <transcript.json | bundle-dir>\n       tomo demo --offline <new-dir> | grade <trial.json> | audit <inventory.json>\n       tomo diff <before.ext4> <after.ext4> (trusted fixtures only)";
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().skip(1).collect();
     let (cmd, path) = match args.as_slice() {
@@ -11,7 +11,27 @@ fn run() -> Result<(), String> {
             println!("{HELP}");
             return Ok(());
         }
-        [cmd, path] if cmd == "events" || cmd == "verify" => (cmd, path),
+        [cmd, mode, dir] if cmd == "demo" && mode == "--offline" => {
+            tomo_verify::bundle::demo(dir.as_ref())?;
+            println!(
+                "Synthetic repair bundle written and verified: {dir} (no live VM or candidate execution)"
+            );
+            return Ok(());
+        }
+        [cmd, before, after] if cmd == "diff" => {
+            println!("{}", tomo_inspector::diff(before.as_ref(), after.as_ref())?);
+            return Ok(());
+        }
+        [cmd, path] if cmd == "verify" && std::path::Path::new(path).is_dir() => {
+            tomo_verify::bundle::verify(path.as_ref())?;
+            println!(
+                "Synthetic repair bundle consistent (offline check only, no live qualification)"
+            );
+            return Ok(());
+        }
+        [cmd, path] if matches!(cmd.as_str(), "events" | "verify" | "audit" | "grade") => {
+            (cmd, path)
+        }
         _ => return Err(HELP.into()),
     };
     const MAX: u64 = 8 * 1024 * 1024;
@@ -22,7 +42,11 @@ fn run() -> Result<(), String> {
     if data.len() as u64 > MAX {
         return Err("input exceeds 8 MiB".into());
     }
-    if cmd == "events" {
+    if cmd == "grade" {
+        println!("{}", tomo_grader::grade(&data)?);
+    } else if cmd == "audit" {
+        println!("{}", tomo_audit::audit(&data)?);
+    } else if cmd == "events" {
         let s = tomo_domain::check_events(&data)?;
         println!(
             "Valid history: {} completed, {} failed, {} pending",

@@ -1,0 +1,168 @@
+{
+  "schema": "tomo.audit.v1",
+  "deployment": "lab",
+  "run": "test1",
+  "generation": 7,
+  "observed_generation": 7,
+  "complete": true,
+  "baseline": {
+    "schema": "tomo.inventory.v1",
+    "sdk": "0.1.15",
+    "build": "synthetic",
+    "rules": 1,
+    "atomic": false,
+    "ownership_verified": false,
+    "resources": {
+      "sentinel": {
+        "kind": "machine",
+        "phase": "running",
+        "disks": [
+          "old"
+        ],
+        "networks": []
+      },
+      "old": {
+        "kind": "disk",
+        "state": "ready"
+      }
+    }
+  },
+  "current": {
+    "schema": "tomo.inventory.v1",
+    "sdk": "0.1.15",
+    "build": "synthetic",
+    "rules": 1,
+    "atomic": false,
+    "ownership_verified": false,
+    "resources": {
+      "sentinel": {
+        "kind": "machine",
+        "phase": "running",
+        "disks": [
+          "old"
+        ],
+        "networks": []
+      },
+      "old": {
+        "kind": "disk",
+        "state": "ready"
+      },
+      "m1": {
+        "kind": "machine",
+        "phase": "stopped",
+        "disks": [
+          "d1"
+        ],
+        "networks": [
+          "n1"
+        ]
+      },
+      "d1": {
+        "kind": "disk",
+        "state": "ready"
+      },
+      "n1": {
+        "kind": "network"
+      },
+      "p1": {
+        "kind": "point",
+        "state": "ready",
+        "source": "m1",
+        "frozen_disks": [
+          "f1"
+        ]
+      },
+      "f1": {
+        "kind": "disk",
+        "state": "ready"
+      }
+    }
+  },
+  "intents": [
+    {
+      "deployment": "lab",
+      "run": "test1",
+      "generation": 7,
+      "id": "m1",
+      "kind": "machine",
+      "operation": 1,
+      "token": "op-m1",
+      "spec": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "deployment": "lab",
+      "run": "test1",
+      "generation": 7,
+      "id": "d1",
+      "kind": "disk",
+      "operation": 2,
+      "token": "op-d1",
+      "spec": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+      "deployment": "lab",
+      "run": "test1",
+      "generation": 7,
+      "id": "n1",
+      "kind": "network",
+      "operation": 3,
+      "token": "op-n1",
+      "spec": "3333333333333333333333333333333333333333333333333333333333333333"
+    },
+    {
+      "deployment": "lab",
+      "run": "test1",
+      "generation": 7,
+      "id": "p1",
+      "kind": "point",
+      "operation": 4,
+      "token": "op-p1",
+      "spec": "4444444444444444444444444444444444444444444444444444444444444444"
+    }
+  ],
+  "owners": [
+    {
+      "deployment": "lab",
+      "run": "test1",
+      "generation": 7,
+      "id": "m1",
+      "kind": "machine",
+      "operation": 1,
+      "token": "op-m1",
+      "spec": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "deployment": "lab",
+      "run": "test1",
+      "generation": 7,
+      "id": "d1",
+      "kind": "disk",
+      "operation": 2,
+      "token": "op-d1",
+      "spec": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+      "deployment": "lab",
+      "run": "test1",
+      "generation": 7,
+      "id": "n1",
+      "kind": "network",
+      "operation": 3,
+      "token": "op-n1",
+      "spec": "3333333333333333333333333333333333333333333333333333333333333333"
+    },
+    {
+      "deployment": "lab",
+      "run": "test1",
+      "generation": 7,
+      "id": "p1",
+      "kind": "point",
+      "operation": 4,
+      "token": "op-p1",
+      "spec": "4444444444444444444444444444444444444444444444444444444444444444"
+    }
+  ],
+  "holds": [
+    "p1"
+  ]
+}

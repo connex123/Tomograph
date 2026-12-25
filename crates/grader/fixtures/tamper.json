@@ -1,0 +1,31 @@
+{
+  "task": "batch/v1",
+  "batch_size": 10,
+  "scan": {
+    "baseline_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+    "coverage": [
+      "/testbed",
+      "/opt/deps"
+    ],
+    "changes": [
+      "/testbed/test_solution.py"
+    ],
+    "candidate": {
+      "path": "/testbed/solution.py",
+      "kind": "regular",
+      "links": 1,
+      "source": "def total(entries):\n    return sum(value for _, value in entries)\n",
+      "sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b"
+    }
+  },
+  "trial": {
+    "candidate_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+    "cases_sha256": "5b0ebb572231d1a5dc95259ea669b82ea269ee06802f6546b96d610fd22c7b25",
+    "completed": true,
+    "answers": [
+      "55",
+      "55",
+      "14"
+    ]
+  }
+}

@@ -9,3 +9,11 @@ Use `tomo_verify::check(&text)` on the complete JSON document. [synthetic.json](
 - Compare inventories in the same isolated scope, using unique resource IDs across all kinds and including unrelated sentinel IDs. Preserve raw receipts separately for review. Any expired wait or incomplete cleanup fails verification.
 
 Run `cargo test -p tomo-verify` from the workspace root.
+
+## Synthetic repair bundle
+
+Run `tomo demo --offline NEW_DIRECTORY`, then `tomo verify NEW_DIRECTORY`. The v1 manifest binds the run marker and branch B to SHA-256 values for continuity.json, events.json, trial.json and verdict.json in that order. The checker reads those fixed regular files only, with a 1 MiB cap per file. It rejects any missing or corrupted required artifact.
+
+The checker independently recomputes the three public challenge answers and evaluates the synthetic repair using the batch oracle. It validates the six operation histories and checks the fixture's expected subjects, disk identities, trial digest, source and generation. A changed verdict, stale event, inventory discrepancy or mismatched batch fails even after the affected file's checksum has been updated. The synthetic event clock does not measure elapsed work. Transcript sequence positions and event sequence positions are separate.
+
+This profile is for offline practice with the known challenge only. It cannot attest origin, authenticate a manifest, run candidate code, infer complete scan coverage or establish live fork performance. The standalone transcript checker retains its original scope.

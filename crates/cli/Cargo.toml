@@ -8,3 +8,6 @@ publish.workspace = true
 [dependencies]
 tomo-domain = { path = "../domain" }
 tomo-verify = { path = "../verify" }
+tomo-audit = { path = "../audit" }
+tomo-grader = { path = "../grader" }
+tomo-inspector = { path = "../inspector" }

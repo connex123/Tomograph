@@ -2,6 +2,7 @@
 //! The challenge is never exported. A successful check means that the recorded
 //! observations agree internally, not that a platform or a digest is authentic.
 
+pub mod bundle;
 use serde::Deserialize;
 use std::collections::HashSet;
 
@@ -16,8 +17,7 @@ enum Source {
 #[serde(deny_unknown_fields)]
 struct Transcript {
     schema: String,
-    #[serde(rename = "source")]
-    _source: Source,
+    source: Source,
     n: u64,
     marker: String,
     point: String,
@@ -84,6 +84,10 @@ fn is_hex32(s: &str) -> bool {
 
 /// Validate the P03 transcript. Both synthetic and recorded inputs are offline evidence.
 pub fn check(input: &str) -> Result<(), String> {
+    checked(input).map(|_| ())
+}
+
+fn checked(input: &str) -> Result<Transcript, String> {
     let t: Transcript = serde_json::from_str(input).map_err(|e| e.to_string())?;
     if t.expired_waits != 0 {
         return Err("expired wait in continuity experiment".into());
@@ -192,5 +196,16 @@ pub fn check(input: &str) -> Result<(), String> {
     {
         return Err("invalid external inventory or incomplete cleanup".into());
     }
-    Ok(())
+    let mut positions = HashSet::from([t.point_ready, t.write_a, t.write_b]);
+    for seq in t
+        .machines
+        .iter()
+        .flat_map(|m| [m.created, m.ready])
+        .chain(obs.iter().map(|o| o.seq))
+    {
+        if seq == 0 || !positions.insert(seq) {
+            return Err("duplicate or zero evidence sequence".into());
+        }
+    }
+    Ok(t)
 }
