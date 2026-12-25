@@ -208,6 +208,7 @@ fn cleanup(lab: &Lab, db: &mut Journal, run: &Run, cut: &str) {
 
 #[test]
 fn partial_fork_then_interrupted_removal() {
+    let _campaign = super::PROCESS_TEST.lock().unwrap();
     if let Ok(cut) = std::env::var(CUT) {
         let lab = Lab(PathBuf::from("."));
         let (mut db, run) = lab.open();
@@ -289,6 +290,7 @@ fn partial_fork_then_interrupted_removal() {
 
 #[test]
 fn ambiguous_fork_survives_restarts_without_mutation() {
+    let _campaign = super::PROCESS_TEST.lock().unwrap();
     if let Ok(cut) = std::env::var(CUT) {
         let lab = Lab(PathBuf::from("."));
         let (mut db, run) = lab.open();
@@ -332,6 +334,7 @@ fn ambiguous_fork_survives_restarts_without_mutation() {
 
 #[test]
 fn missing_receipt_after_dispatch_never_authorizes_retry() {
+    let _campaign = super::PROCESS_TEST.lock().unwrap();
     if let Ok(cut) = std::env::var(CUT) {
         let lab = Lab(PathBuf::from("."));
         let (mut db, run) = lab.open();

@@ -11,6 +11,10 @@ use tomo_journal::{
     recovery::{Candidate, Evidence, Plan, Status},
 };
 
+// A concurrent spawn can inherit another test’s flock until exec. Serialize
+// independent campaigns while preserving each parent/child lock contention check.
+static PROCESS_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn step() -> Plan {
     Plan {
         batch: "fork".into(),
@@ -24,6 +28,7 @@ fn step() -> Plan {
 
 #[test]
 fn crash_after_creation() {
+    let _campaign = PROCESS_TEST.lock().unwrap();
     if std::env::var_os("TOMO_TEST_CHILD").is_some() {
         let mut db = Journal::open("journal.sqlite").unwrap();
         let run = db.begin_run("local", "case", &[1; 32]).unwrap();
