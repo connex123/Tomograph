@@ -49,3 +49,21 @@ python3 "$REPO/infra/test_live_crash.py" --live-disposable "$LIVE" --with-sentin
 Each run creates a directory holding sensitive IDs, a receipt log and a SQLite journal. After the parent reaches running state the harness kills the driver before the aggregate SQLite launch has been reconciled. Recovery compares two inventory snapshots with both returned IDs, the run token, role, build and boot relationship. It requires the expected machine and disk to be the only resources of the four inventoried kinds. A fresh generation records the reconciliation before dispatching cleanup once. The harness checks that another recovery attempt refuses to repeat it.
 
 The optional sentinel creates a separate 1 GiB disk. Recovery must refuse to touch anything while it is present. The harness then removes only its own returned sentinel ID before trying recovery again. If a check fails, inspect the private records and inventory before any further mutation. Recovery from an incomplete receipt, interrupted removal or partial multi-branch launch requires manual reconciliation. This drill cannot establish exactly-once behavior under arbitrary failures.
+
+## Fork recovery and candidate grading
+
+Use the same pinned host, private environment, single operator and disposable lab as above. From LAB_ROOT, with no other experiment running, the fork harness acquires native.lock and runs three real SIGKILL drills.
+
+```sh
+python3 "$REPO/infra/test_fork_crash.py" --live-disposable "$LIVE"
+```
+
+A successful checkpoint stores the run token and exact receipt log in fork.sqlite. Each recovery first compares the log, then checks the live machine, disk, network and Point inventories twice. Any uncertainty requires private reconciliation. Do not discard the drill directory or rerun a failed mutation blindly.
+
+For candidate grading, enter a fresh private run directory and use the same shared lock.
+
+```sh
+flock -n "$LAB_ROOT/native.lock" "$LIVE" --live-candidates 17 >candidates.json
+```
+
+The two programs are compiled into the driver as reviewed source strings. The workload accepts a batch size from 2 through 10,000. See [observations and limitations](../../docs/runs/forks/).

@@ -1,0 +1,110 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tomograph · Control room</title>
+<style>
+*{box-sizing:border-box}body{background:#0c1922;color:#eff8fa;font:15px/1.5 system-ui,sans-serif;margin:0}
+main{max-width:1060px;margin:auto;padding:26px 4%}header,section,article{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+h1,h2,p{margin:0}h1{font-size:clamp(25px,5vw,42px);letter-spacing:-.045em}h2{font-size:18px}
+header{margin-bottom:28px}header b{font-size:19px;letter-spacing:-.5px}
+small,code,button,.state,.time{font:13px/1.5 ui-monospace,monospace}
+small{color:#9cbdc8;text-transform:uppercase;letter-spacing:1px;font-size:11px}
+p,footer{color:#a4bdc8;font-size:14px}.ok{color:#7ce6bd}.warn{color:#ffc587}
+section,.box{background:#142935;border:1px solid #264553;border-radius:16px;padding:20px;margin:16px 0}
+.metrics,.children{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.metrics div,.node{padding:14px;border:1px solid #2e4c59;border-radius:11px;background:#10222d}
+.metrics b{font-size:24px;display:block}
+.node{display:flex;gap:5px;flex-direction:column;position:relative}.node.ok{border-color:#2c8e7e}
+.state{color:#bad0d9;font-size:12px;overflow-wrap:anywhere}
+.origin{display:flex;align-items:center;justify-content:center;gap:14px;margin:16px 0 26px}
+.origin .node{width:220px}.children{position:relative;margin-top:36px}
+.children:before,.children .node:after{content:"";position:absolute;border-top:1px solid #56828f}
+.children:before{left:calc(12.5% - 4px);right:calc(12.5% - 4px);top:-18px}
+.children .node:after{border-left:1px solid #56828f;height:17px;top:-19px;left:50%}
+button{background:#1b3946;color:white;border:1px solid #4c717d;padding:6px 12px;border-radius:7px;cursor:pointer}
+#feed{max-height:310px;overflow:auto;margin-top:12px}
+.row{display:grid;grid-template-columns:1fr 1fr 1.5fr 1fr;gap:6px;border-top:1px solid #274351;padding:9px 0;font-size:14px}
+.time{color:#a4bdc8}
+footer{margin:20px 0}
+@media(max-width:660px){.metrics,.children{grid-template-columns:1fr 1fr}.children:before,.children .node:after{display:none}
+.children{margin-top:12px}.origin{margin-bottom:10px}.box,section{padding:12px}
+.row,.time{font-size:11px}.row{overflow-wrap:anywhere}.node{padding:10px}}
+</style></head><body><main>
+<header><b>◉ Tomograph</b><small>Recorded run · Batch 37</small></header>
+<section><div><small>Native lifecycle</small><h1 id="status" role="status">Recorded lifecycle</h1>
+<p id="note"></p></div><code id="clock"></code></section>
+
+<div class="box">
+<article><b id="position"></b><button id="play">Play</button></article>
+<input style="width:100%;accent-color:#80e2b8;margin-top:18px" type="range"
+ id="cursor" min="1" value="1" aria-label="Recorded event">
+<p>Drag to inspect the recorded lifecycle. Playback advances one event per step.</p>
+</div>
+<div class="metrics" id="metrics"></div>
+<div class="box"><article><h2>Checkpoint lineage</h2><small id="seen"></small></article>
+<div class="origin" id="origin"></div><div class="children" id="children"></div>
+<p style="margin-top:15px">A, B and D restore from the Point. C boots a disk copy. Green indicates a readiness observation in this journal.</p></div>
+<div class="box"><article><h2>Recent events</h2></article>
+<div id="feed"></div></div>
+<footer>Elapsed time starts at journal creation. An unmatched intent can be in flight or unresolved. Empty inventory reflects two driver reads. This view cannot verify the experiment verdict or authorize cleanup.</footer>
+</main><script>
+const get=id=>document.getElementById(id);
+const node=(tag,txt,cls='')=>{let e=document.createElement(tag);e.textContent=txt;e.className=cls;return e};
+let paused=false,busy=false;
+function draw(s){
+  const status=get('status');status.textContent=s.status;
+  status.className=s.status==='Final inventory empty'?'ok':s.status==='Observing'?'':'warn';
+  get('clock').textContent=(s.elapsed_ms/1000).toFixed(3)+' s · last event';
+  get('note').textContent=s.invalid?'Unreadable or inconsistent evidence':s.partial?'Waiting for the next complete record':s.final?'Two empty inventory reads recorded':'Polling locally every 500 ms';
+  const metrics=get('metrics');metrics.replaceChildren();
+  for(const [k,v] of Object.entries({Records:s.count,Receipts:s.receipts,Unmatched:s.pending,Failures:s.failures})){
+    const box=node('div','');box.append(node('small',k),node('b',v));metrics.append(box)
+  }
+  get('seen').textContent=s.seen.length+' / 6 ready milestones';
+  const origin=get('origin');origin.replaceChildren();get('children').replaceChildren();
+  for(const role of ['Parent','Point','Fork A','Fork B','Cold C','Restore D']){
+    const item=node('div','','node'+(s.seen.includes(role)?' ok':''));
+    item.append(node('b',role),node('span',s.nodes[role],'state'));
+    if(role==='Point')origin.append(node('span','→'));
+    (role==='Parent'||role==='Point'?origin:get('children')).append(item)
+  }
+  const feed=get('feed');feed.replaceChildren();
+  for(const [ms,role,label,stage] of s.events){
+    const row=node('div','','row');
+    row.append(node('span',ms+' ms','time'),node('b',role),node('span',label),node('code',stage,stage==='receipt'||stage==='observed'?'ok':'warn'));
+    feed.append(row)
+  }
+}
+const trace=[[0.01,"Inventory","Inventory","observed"],[1.73,"Parent","Import image","intent"],[6.54,"Parent","Import image","receipt"],[1698.56,"Parent","Disk ready","observed"],[1700.77,"Parent","Boot","intent"],[1707.88,"Parent","Boot","receipt"],[2751.8,"Parent","Running","observed"],[3772.28,"Point","Capture","intent"],[3778.34,"Point","Capture","receipt"],[4038.64,"Point","Point ready","observed"],[4133.64,"Fork A","Copy disk","intent"],[4139.1,"Fork A","Copy disk","receipt"],[4141.13,"Fork A","Disk ready","observed"],[4142.13,"Fork A","Restore","intent"],[4147.69,"Fork A","Restore","receipt"],[4182.95,"Fork A","Running","observed"],[4299.33,"Fork B","Copy disk","intent"],[4304.77,"Fork B","Copy disk","receipt"],[4307.36,"Fork B","Disk ready","observed"],[4308.68,"Fork B","Restore","intent"],[4314.64,"Fork B","Restore","receipt"],[4345.74,"Fork B","Running","observed"],[4473.89,"Cold C","Copy disk","intent"],[4480.15,"Cold C","Copy disk","receipt"],[4482.65,"Cold C","Disk ready","observed"],[4484.09,"Cold C","Boot","intent"],[4489.56,"Cold C","Boot","receipt"],[5647.62,"Cold C","Running","observed"],[6662.38,"Restore D","Copy disk","intent"],[6667.8,"Restore D","Copy disk","receipt"],[6671.68,"Restore D","Disk ready","observed"],[6673.04,"Restore D","Restore","intent"],[6678.9,"Restore D","Restore","receipt"],[6712.04,"Restore D","Running","observed"],[6857.48,"Restore D","Stop","intent"],[6937.97,"Restore D","Stop","receipt"],[6939.97,"Restore D","Remove machine","intent"],[6944.58,"Restore D","Remove machine","receipt"],[6947.59,"Cold C","Stop","intent"],[7039.59,"Cold C","Stop","receipt"],[7041.79,"Cold C","Remove machine","intent"],[7046.6,"Cold C","Remove machine","receipt"],[7049.6,"Fork B","Stop","intent"],[7131.47,"Fork B","Stop","receipt"],[7132.47,"Fork B","Remove machine","intent"],[7137.12,"Fork B","Remove machine","receipt"],[7139.38,"Fork A","Stop","intent"],[7215.12,"Fork A","Stop","receipt"],[7217,"Fork A","Remove machine","intent"],[7221.52,"Fork A","Remove machine","receipt"],[7223.76,"Parent","Stop","intent"],[7323.29,"Parent","Stop","receipt"],[7325.16,"Parent","Remove machine","intent"],[7330.31,"Parent","Remove machine","receipt"],[7331.5,"Restore D","Remove disk","intent"],[7336.25,"Restore D","Remove disk","receipt"],[7337.25,"Cold C","Remove disk","intent"],[7342.23,"Cold C","Remove disk","receipt"],[7343.82,"Fork B","Remove disk","intent"],[7348.5,"Fork B","Remove disk","receipt"],[7349.75,"Fork A","Remove disk","intent"],[7356.14,"Fork A","Remove disk","receipt"],[7356.98,"Parent","Remove disk","intent"],[7362.38,"Parent","Remove disk","receipt"],[7364.05,"Point","Remove point","intent"],[7369.4,"Point","Remove point","receipt"],[7376.82,"Inventory","Final inventory","observed"]];
+
+const cursor=get('cursor'), play=get('play');
+cursor.max=trace.length;
+let timer;
+function step(){
+ const count=Number(cursor.value), events=trace.slice(0,count);
+ const nodes=Object.fromEntries(['Parent','Point','Fork A','Fork B','Cold C','Restore D'].map(k=>[k,'Waiting']));
+ const seen=[];
+ let receipts=0, pending=0;
+ for(const [ms,role,action,stage] of events){
+   if(stage==='intent') pending++;
+   if(stage==='receipt'){pending--;receipts++}
+   if(Object.hasOwn(nodes,role)&&action!=='Remove disk')
+     nodes[role]=action+(stage==='observed'?'':' · '+stage);
+   if(action==='Running'||action==='Point ready') seen.push(role);
+ }
+ const final=count===trace.length;
+ draw({status:final?'Final inventory empty':'Recorded lifecycle',nodes,seen,events:events.reverse(),
+       count,receipts,pending,failures:0,elapsed_ms:trace[count-1][0],final});
+ get('position').textContent='Event '+count+' of '+trace.length;
+ get('note').textContent=final?'Two empty inventory reads recorded':'Offline replay · Original event timestamps';
+ if(final)stop();
+}
+function stop(){clearInterval(timer);timer=null;play.textContent='Play'}
+cursor.oninput=()=>{stop();step()};
+play.onclick=()=>{
+ if(timer){stop();return}
+ if(+cursor.value===trace.length){cursor.value=1;step()}
+ play.textContent='Pause';
+ timer=setInterval(()=>{cursor.stepUp();step()},200)
+};
+step();
+</script></body></html>

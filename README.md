@@ -2,6 +2,8 @@
 
 Tomograph tests what survives when a running machine branches on Virtax. The [native Rust experiment](adapters/virtax/) compares restored workers against a disk-only boot, grades a retry bug and its repair, and checks a late restore. The local controller runs separately. It compares ext4 images, enforces file-change policy, executes fixed Python fixtures and records decisions in SQLite.
 
+[Replay a recorded run](docs/runs/forks/replay.html) · [Fork recovery and candidate results](docs/runs/forks/) · [Control room](scripts/control_room.md)
+
 [Live recovery results](docs/runs/recovery/) · [Interactive campaign explorer](docs/runs/recovery/campaign.html) · [Six live runs and timing data](docs/runs/native/) · [Native driver guide](adapters/virtax/)
 
 ## Run the local experiment
@@ -50,12 +52,12 @@ Try `target/debug/tomo events fixtures/contracts/v1/invalid.json` to see a dupli
 | [Batch worker](fixtures/worker/README.md) | Long-running Rust process and Unix socket client, durable sequence and marker, transient challenge and accumulator. Restart and reset are negative controls. |
 | [Fork verifier](crates/verify/) | Five machine roles, independent sum, observed digest comparisons, disk lineage, two observation rounds and before/after inventory checks |
 | [Operation evidence](proto/v1/README.md) | Typed event validation, protobuf contract and independent Python wire check |
-| [Command journal](crates/journal/) | Single local SQLite writer, durable command intents, generation checks, idempotent request keys, ordered outbox and restart tests. Caller supplies the canonical request digest. Local recovery handles delayed provider listings, ambiguous ownership and retry budgets. The live provider is pending. |
+| [Command journal](crates/journal/) | Single local SQLite writer, durable command intents, generation checks, idempotent request keys, ordered outbox and restart tests. Caller supplies the canonical request digest. Local recovery handles delayed provider listings, ambiguous ownership and retry budgets. The live drill uses the same SQLite journal. |
 | [Virtax tools](adapters/virtax/) | Read-only inventory plus an explicitly gated, disposable live experiment on a separate Rust toolchain |
 | [Guest lifecycle](crates/guest/) | Session fencing, bounded messages and trusted subprocess probes with deadlines and output caps |
 | [Scheduler](crates/scheduler/) | Deterministic replay with fair admission, memory reservations and delayed hibernation outcomes |
 
-The live driver is a standalone experiment. SQLite reconciliation covers an interrupted parent launch. Recovery across a full fork campaign and per-VM telemetry remain open. Use the dedicated empty lab only for live runs.
+The live driver is a standalone experiment. SQLite reconciliation covers an interrupted parent launch and three fork cleanup checkpoints. Recovery across a full fork campaign and per-VM telemetry remain open. Use the dedicated empty lab only for live runs.
 
 ## Development
 

@@ -1,0 +1,535 @@
+{
+  "drills": [
+    {
+      "cleanup_dispatches": 1,
+      "cut": "copy",
+      "generation": 2,
+      "inventory_empty": true,
+      "schema": "tomo.fork-recovery.v1",
+      "setup_dispatches": 1,
+      "sigkill": true,
+      "paired": true,
+      "replay_refused": true,
+      "altered_log_refused": true
+    },
+    {
+      "cleanup_dispatches": 1,
+      "cut": "running",
+      "generation": 2,
+      "inventory_empty": true,
+      "schema": "tomo.fork-recovery.v1",
+      "setup_dispatches": 1,
+      "sigkill": true,
+      "paired": true,
+      "replay_refused": true,
+      "altered_log_refused": true
+    },
+    {
+      "cleanup_dispatches": 1,
+      "cut": "removed",
+      "generation": 2,
+      "inventory_empty": true,
+      "schema": "tomo.fork-recovery.v1",
+      "setup_dispatches": 1,
+      "sigkill": true,
+      "paired": true,
+      "replay_refused": true,
+      "altered_log_refused": true
+    }
+  ],
+  "candidates": [
+    {
+      "batch_size": 17,
+      "branch_isolation": true,
+      "build": "d9ad17fef3331ffd",
+      "cases": 4,
+      "cases_sha256": "580894bfe0d955a6f05d983836ea51f8c81765683b7ac9c2e01f498d9c6a9921",
+      "expected": [
+        153,
+        153,
+        14,
+        81
+      ],
+      "grades": {
+        "A": {
+          "candidate_sha256": "3aedf68ceeb4d40dd0ec2934f6cc3de5bb9eec6c10b2c240ad36e9d5af912da3",
+          "observed": [
+            153,
+            154,
+            28,
+            162
+          ],
+          "reward": 0
+        },
+        "B": {
+          "candidate_sha256": "a9a5327783f34890322563e8c416a95f690027fd5a17a8ff1b506b69ee3fbbdc",
+          "observed": [
+            153,
+            153,
+            14,
+            81
+          ],
+          "reward": 1
+        }
+      },
+      "inventory_empty": true,
+      "schema": "tomo.live.candidates.v1",
+      "sdk": "0.1.15",
+      "verified": true
+    },
+    {
+      "batch_size": 10000,
+      "branch_isolation": true,
+      "build": "d9ad17fef3331ffd",
+      "cases": 4,
+      "cases_sha256": "ef26293ede5c79165b1f8c2d6236c908a92b20d25d08fbcdd94822cf58c5d823",
+      "expected": [
+        50005000,
+        50005000,
+        14,
+        25005000
+      ],
+      "grades": {
+        "A": {
+          "candidate_sha256": "3aedf68ceeb4d40dd0ec2934f6cc3de5bb9eec6c10b2c240ad36e9d5af912da3",
+          "observed": [
+            50005000,
+            50005001,
+            28,
+            50010000
+          ],
+          "reward": 0
+        },
+        "B": {
+          "candidate_sha256": "a9a5327783f34890322563e8c416a95f690027fd5a17a8ff1b506b69ee3fbbdc",
+          "observed": [
+            50005000,
+            50005000,
+            14,
+            25005000
+          ],
+          "reward": 1
+        }
+      },
+      "inventory_empty": true,
+      "schema": "tomo.live.candidates.v1",
+      "sdk": "0.1.15",
+      "verified": true
+    }
+  ],
+  "viewer": {
+    "statuses": [
+      "Waiting for journal",
+      "Observing",
+      "Final inventory empty"
+    ],
+    "records": 67,
+    "receipts": 27,
+    "pending": 0,
+    "driver_exit": 0
+  },
+  "events": [
+    [
+      0.01,
+      "Inventory",
+      "Inventory",
+      "observed"
+    ],
+    [
+      1.73,
+      "Parent",
+      "Import image",
+      "intent"
+    ],
+    [
+      6.54,
+      "Parent",
+      "Import image",
+      "receipt"
+    ],
+    [
+      1698.56,
+      "Parent",
+      "Disk ready",
+      "observed"
+    ],
+    [
+      1700.77,
+      "Parent",
+      "Boot",
+      "intent"
+    ],
+    [
+      1707.88,
+      "Parent",
+      "Boot",
+      "receipt"
+    ],
+    [
+      2751.8,
+      "Parent",
+      "Running",
+      "observed"
+    ],
+    [
+      3772.28,
+      "Point",
+      "Capture",
+      "intent"
+    ],
+    [
+      3778.34,
+      "Point",
+      "Capture",
+      "receipt"
+    ],
+    [
+      4038.64,
+      "Point",
+      "Point ready",
+      "observed"
+    ],
+    [
+      4133.64,
+      "Fork A",
+      "Copy disk",
+      "intent"
+    ],
+    [
+      4139.1,
+      "Fork A",
+      "Copy disk",
+      "receipt"
+    ],
+    [
+      4141.13,
+      "Fork A",
+      "Disk ready",
+      "observed"
+    ],
+    [
+      4142.13,
+      "Fork A",
+      "Restore",
+      "intent"
+    ],
+    [
+      4147.69,
+      "Fork A",
+      "Restore",
+      "receipt"
+    ],
+    [
+      4182.95,
+      "Fork A",
+      "Running",
+      "observed"
+    ],
+    [
+      4299.33,
+      "Fork B",
+      "Copy disk",
+      "intent"
+    ],
+    [
+      4304.77,
+      "Fork B",
+      "Copy disk",
+      "receipt"
+    ],
+    [
+      4307.36,
+      "Fork B",
+      "Disk ready",
+      "observed"
+    ],
+    [
+      4308.68,
+      "Fork B",
+      "Restore",
+      "intent"
+    ],
+    [
+      4314.64,
+      "Fork B",
+      "Restore",
+      "receipt"
+    ],
+    [
+      4345.74,
+      "Fork B",
+      "Running",
+      "observed"
+    ],
+    [
+      4473.89,
+      "Cold C",
+      "Copy disk",
+      "intent"
+    ],
+    [
+      4480.15,
+      "Cold C",
+      "Copy disk",
+      "receipt"
+    ],
+    [
+      4482.65,
+      "Cold C",
+      "Disk ready",
+      "observed"
+    ],
+    [
+      4484.09,
+      "Cold C",
+      "Boot",
+      "intent"
+    ],
+    [
+      4489.56,
+      "Cold C",
+      "Boot",
+      "receipt"
+    ],
+    [
+      5647.62,
+      "Cold C",
+      "Running",
+      "observed"
+    ],
+    [
+      6662.38,
+      "Restore D",
+      "Copy disk",
+      "intent"
+    ],
+    [
+      6667.8,
+      "Restore D",
+      "Copy disk",
+      "receipt"
+    ],
+    [
+      6671.68,
+      "Restore D",
+      "Disk ready",
+      "observed"
+    ],
+    [
+      6673.04,
+      "Restore D",
+      "Restore",
+      "intent"
+    ],
+    [
+      6678.9,
+      "Restore D",
+      "Restore",
+      "receipt"
+    ],
+    [
+      6712.04,
+      "Restore D",
+      "Running",
+      "observed"
+    ],
+    [
+      6857.48,
+      "Restore D",
+      "Stop",
+      "intent"
+    ],
+    [
+      6937.97,
+      "Restore D",
+      "Stop",
+      "receipt"
+    ],
+    [
+      6939.97,
+      "Restore D",
+      "Remove machine",
+      "intent"
+    ],
+    [
+      6944.58,
+      "Restore D",
+      "Remove machine",
+      "receipt"
+    ],
+    [
+      6947.59,
+      "Cold C",
+      "Stop",
+      "intent"
+    ],
+    [
+      7039.59,
+      "Cold C",
+      "Stop",
+      "receipt"
+    ],
+    [
+      7041.79,
+      "Cold C",
+      "Remove machine",
+      "intent"
+    ],
+    [
+      7046.6,
+      "Cold C",
+      "Remove machine",
+      "receipt"
+    ],
+    [
+      7049.6,
+      "Fork B",
+      "Stop",
+      "intent"
+    ],
+    [
+      7131.47,
+      "Fork B",
+      "Stop",
+      "receipt"
+    ],
+    [
+      7132.47,
+      "Fork B",
+      "Remove machine",
+      "intent"
+    ],
+    [
+      7137.12,
+      "Fork B",
+      "Remove machine",
+      "receipt"
+    ],
+    [
+      7139.38,
+      "Fork A",
+      "Stop",
+      "intent"
+    ],
+    [
+      7215.12,
+      "Fork A",
+      "Stop",
+      "receipt"
+    ],
+    [
+      7217,
+      "Fork A",
+      "Remove machine",
+      "intent"
+    ],
+    [
+      7221.52,
+      "Fork A",
+      "Remove machine",
+      "receipt"
+    ],
+    [
+      7223.76,
+      "Parent",
+      "Stop",
+      "intent"
+    ],
+    [
+      7323.29,
+      "Parent",
+      "Stop",
+      "receipt"
+    ],
+    [
+      7325.16,
+      "Parent",
+      "Remove machine",
+      "intent"
+    ],
+    [
+      7330.31,
+      "Parent",
+      "Remove machine",
+      "receipt"
+    ],
+    [
+      7331.5,
+      "Restore D",
+      "Remove disk",
+      "intent"
+    ],
+    [
+      7336.25,
+      "Restore D",
+      "Remove disk",
+      "receipt"
+    ],
+    [
+      7337.25,
+      "Cold C",
+      "Remove disk",
+      "intent"
+    ],
+    [
+      7342.23,
+      "Cold C",
+      "Remove disk",
+      "receipt"
+    ],
+    [
+      7343.82,
+      "Fork B",
+      "Remove disk",
+      "intent"
+    ],
+    [
+      7348.5,
+      "Fork B",
+      "Remove disk",
+      "receipt"
+    ],
+    [
+      7349.75,
+      "Fork A",
+      "Remove disk",
+      "intent"
+    ],
+    [
+      7356.14,
+      "Fork A",
+      "Remove disk",
+      "receipt"
+    ],
+    [
+      7356.98,
+      "Parent",
+      "Remove disk",
+      "intent"
+    ],
+    [
+      7362.38,
+      "Parent",
+      "Remove disk",
+      "receipt"
+    ],
+    [
+      7364.05,
+      "Point",
+      "Remove point",
+      "intent"
+    ],
+    [
+      7369.4,
+      "Point",
+      "Remove point",
+      "receipt"
+    ],
+    [
+      7376.82,
+      "Inventory",
+      "Final inventory",
+      "observed"
+    ]
+  ]
+}
