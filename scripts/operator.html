@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Tomograph · Live branch lab</title>
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:#f4f5ef;color:#112d32;font:16px/1.5 system-ui,sans-serif;--green:#08664e;--line:#d4ddd5;--deep:#102f36;--lime:#c4fa87}
+main{width:min(1160px,93%);margin:auto;padding:24px 0}
+header,.flex,.row,.session,footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{margin-bottom:24px}.brand{font-size:23px;font-weight:780;letter-spacing:-1px}
+small,.num,.badge,code{font:600 12px/1.45 ui-monospace,monospace}
+small,.badge{text-transform:uppercase;letter-spacing:.09em}
+.badge{color:#30604e;border:1px solid #c0d2c6;border-radius:26px;padding:6px 12px;background:#e5efe6}
+h1,h2,p{margin:0}h1{font-size:clamp(32px,4vw,50px);letter-spacing:-.055em;line-height:1.1}
+h2{font-size:21px;letter-spacing:-.04em}p,footer{color:#496165;font-size:14px}
+input,button,select{padding:11px 14px;max-width:100%;border-radius:9px;border:1px solid var(--line);background:white;font:inherit;color:inherit}
+button,select{cursor:pointer}button{font-weight:650;font-size:14px}
+button:disabled{opacity:.45;cursor:not-allowed}
+button:not(:disabled):hover{border-color:#098568;box-shadow:0 2px 6px #143d3315}
+:focus-visible{outline:3px solid #e19c3a;outline-offset:2px}
+.primary{color:white;background:var(--green)}.primary:enabled:hover{background:#104d42}
+.panel,.board{border:1px solid var(--line);background:white;border-radius:16px;padding:22px;min-width:0}
+.session{margin:18px 0;padding:15px 20px}.session input{flex:1;min-width:140px}
+.session p{width:100%}
+.grid{display:grid;grid-template-columns:300px 1fr;gap:16px;margin-bottom:16px}
+label{font-weight:600;font-size:14px}select,#batch,#run{width:100%}
+#settings label{display:block;margin:16px 0 6px}
+#hint{min-height:52px;margin:8px 0}#run{margin:17px 0 9px}
+.board{color:white;border:none;background:radial-gradient(#315158 .8px,transparent .9px) 0 0/19px 19px,var(--deep)}
+.board p,.board small{color:#bddbd8}
+.board .badge{background:#23484e;border-color:#527579;color:var(--lime)}
+.board .warn{color:#ffd293}
+.origin,.branches{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.origin{margin:23px auto 0;max-width:440px;gap:26px;position:relative}
+.origin:before{content:"→";position:absolute;left:50%;transform:translateX(-50%);top:28%;color:var(--lime)}
+.branches{position:relative;margin:35px 0 20px;grid-template-columns:repeat(var(--count),minmax(0,1fr))}
+.node{border-radius:12px;padding:13px;background:#173d44;border:1px solid #517278;position:relative}
+.node p{margin-top:6px;overflow-wrap:anywhere;font-size:13px}
+.ready{border-color:#a4d677;color:var(--lime);background:#245449}
+.branches:before,.branches .node:before,.origin .node:last-child:after{content:"";position:absolute;border-top:1px solid #76a399}
+.branches:before{inset:-18px calc(50% / var(--count) - 4px) auto}
+.branches .node:before,.origin .node:last-child:after{top:-19px;height:17px;left:50%;border-left:1px solid #76a399}
+.origin .node:last-child:after{top:100%}
+.counters{margin:10px 0;padding:17px 0 8px;border-top:1px solid #45666b}
+.counters b{display:block;font:22px ui-monospace,monospace}
+.bottom{grid-template-columns:1fr 1fr}
+.row{border-bottom:1px solid #e0e7e3;padding:11px 0;font-size:14px}
+.row:last-child{border:0}.num{font-size:14px}
+#feed{max-height:340px;overflow:auto}#feed .row{display:grid;grid-template-columns:78px 1fr auto;gap:7px;font-size:13px}
+#feed code{font-weight:500}
+#result>p,#feed>p{margin-top:14px}
+.score{font-size:31px;font-weight:720;letter-spacing:-1px;margin:10px 0}
+.ok{color:var(--green)}.warn{color:#a44225}
+footer{font-size:13px}
+@media(max-width:940px){.grid{grid-template-columns:1fr}#hint{min-height:0}.session label{width:100%}}
+@media(max-width:690px){.branches{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:12px}
+.branches:before,.branches .node:before,.origin .node:last-child:after{display:none}
+.panel,.board{padding:16px}.session input{width:100%;flex-basis:100%}.node{padding:10px}.counters small{font-size:10px}.counters{gap:8px}}
+</style>
+</head>
+<body><main>
+<header><div class="brand">◉ Tomograph</div><span class="badge" id="link">Disconnected</span></header>
+<h1>Live branch lab</h1>
+<div class="session panel">
+<label for="token">Operator token</label>
+<input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="Paste token to connect">
+<button id="connect">Connect</button>
+<p id="message" role="status">The token stays in this tab’s memory. Connecting only reads the current lab status.</p>
+</div>
+<div class="grid">
+<section class="panel" id="settings">
+<h2>New experiment</h2>
+<label for="mode">Workload</label>
+<select id="mode"><option value="continuity">Checkpoint continuity</option><option value="correct">First event per ID</option><option value="buggy">Count every event</option><option value="value">First event per value</option></select>
+<p id="hint"></p>
+<label for="batch">Batch size · 2–10,000</label><input type="number" min="2" max="10000" step="1" required id="batch" value="17">
+<button class="primary" disabled id="run">Run live experiment</button>
+<p>Creates and removes real machines in the dedicated lab. Closing this tab does not stop an active run.</p>
+</section>
+<section class="board">
+<div class="flex"><small>Checkpoint lineage</small><span class="badge" id="state">Offline</span></div>
+<h2 id="current">Waiting for connection</h2>
+<div id="origin" class="origin"></div>
+<div id="branches" class="branches"></div>
+<div class="flex counters" id="counters"></div>
+<p id="note">Highlighted nodes reached readiness. Removal receipts remain visible after cleanup.</p>
+</section>
+</div>
+<div class="grid bottom">
+<section class="panel">
+<div class="flex"><h2>Run evidence</h2><button id="download" disabled>Save redacted JSON</button></div>
+<div id="result"><p>Results appear after completion.</p></div>
+</section>
+<section class="panel">
+<div class="flex"><h2>Lifecycle events</h2><small>Latest first</small></div>
+<div id="feed"><p>No journal connected.</p></div>
+</section>
+</div>
+<footer>Operator view · Only redacted observations are shown.<span id="updated"></span></footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+function node(tag,text,cls=''){const el=document.createElement(tag);el.className=cls;el.textContent=text;return el}
+const hints={
+ continuity:'Restore three workers from a Point and compare them with a cold disk boot.',
+ correct:'Ignore retried event IDs. Distinct IDs with equal values still count.',
+ buggy:'Count retries twice. This negative control should fail duplicate handling.',
+ value:'Deduplicate by value. This should undercount distinct IDs with equal values.'
+};
+function message(text,error=false){$('message').textContent=text;$('message').className=error?'warn':''}
+const fmt=x=>Number.isFinite(x)?x.toLocaleString('en-US'):'—';
+let token='',epoch=0,active=null,posting=false,online=false,waiting=false,report=null,timer=null,uncertain=false;
+function controls(){
+ $('token').hidden=!!token;$('connect').textContent=token?'Disconnect':'Connect';
+ $('run').disabled=!online||posting||uncertain||!['idle','complete'].includes(active?.state)||!$('batch').validity.valid;
+ $('download').disabled=!report;
+ $('link').textContent=online?'Connected':token?'Reconnecting':'Disconnected';
+}
+function lineage(mode,p){
+ const cold=mode==='continuity',roles=cold?['Fork A','Fork B','Cold C','Restore D']:['Fork A','Fork B'];
+ function tile(role){
+  const el=node('div','','node'+(p?.seen?.includes(role)?' ready':''));
+  el.append(node('b',role),node('p',p?.nodes?.[role]??'Waiting'));return el
+ }
+ $('origin').replaceChildren(tile('Parent'),tile('Point'));
+ $('branches').style.setProperty('--count',roles.length);
+ $('branches').replaceChildren(...roles.map(tile));
+ $('counters').replaceChildren();
+ for(const [k,v] of Object.entries({Records:p?.count,Receipts:p?.receipts,Unmatched:p?.pending,Failures:p?.failures})){
+  const el=node('div','');el.append(node('small',k),node('b',fmt(v)));$('counters').append(el)
+ }
+ const feed=$('feed');feed.replaceChildren();
+ for(const [ms,role,label,stage] of p?.events??[]){
+  const el=node('div','','row');
+  el.append(node('code',fmt(ms)+' ms'),node('span',role+' · '+label),node('code',stage,['intent','observed','receipt'].includes(stage)?'ok':'warn'));feed.append(el)
+ }
+ if(!feed.childElementCount)feed.append(node('p','Waiting for the first journal record.'));
+ $('note').textContent=p?.invalid?'Journal inconsistent. Review the lab before proceeding.':p?.pending?'An unmatched intent may be in flight or unresolved.':p?.final?'Driver observed two empty inventory reads. Consult the run verdict separately.':'Highlighted nodes reached readiness. Times come from the lifecycle journal.'
+}
+function evidence(r,state){
+ const out=$('result');out.replaceChildren();
+ if(!r){out.append(node('p',state==='blocked'?'Lab blocked. Check the private driver log and reconcile inventory before retrying.':state==='running'?'Collecting observations. Wait for the final verdict.':'No completed report available.'));return}
+ function row(label,value,cls=''){const el=node('div','','row');el.append(node('span',label),node('b',value,'num '+cls));out.append(el)}
+ const ok=r.inventory_empty===true;
+ if(r.schema==='tomo.live.v1'){
+  const w=r.witness??{},t=r.timings_ms??{};
+  const checks={shared_origin:'Shared disk origin',volatile_continuity:'Process continuity',cold_distinct:'Cold boot control',branch_isolation:'Independent writes',late_restore:'Late restore'};
+  const pass=r.verified===true&&ok&&Object.keys(checks).every(k=>w[k]===true);
+  out.append(node('div',pass?'Continuity verified':'Review required','score '+(pass?'ok':'warn')));
+  for(const [k,v] of Object.entries(checks))row(v,w[k]===true?'Passed':'Unconfirmed',w[k]===true?'ok':'warn');
+  row('Capture / cold boot',fmt(t.capture)+' / '+fmt(t.cold)+' ms');
+  row('Restore A / B / D',[t.A,t.B,t.D].map(fmt).join(' / ')+' ms');
+  row('Total elapsed',fmt(t.total)+' ms');
+ }else if(r.schema==='tomo.submission.v1'){
+  out.append(node('div',fmt(r.passed)+' / '+fmt(r.expected?.length)+' cases passed','score'));
+  row('Reward',fmt(r.reward),r.reward===1?'ok':'warn');
+  out.append(node('p','Observed / expected'));
+  ['Unique events','First event retried','Equal values, different IDs','Reversed subset repeated'].forEach((label,i)=>{
+   const a=r.observed?.[i],b=r.expected?.[i];row(label,fmt(a)+' / '+fmt(b),Number.isFinite(a)&&a===b?'ok':'warn')
+  });
+  row('Child execution',r.execution_mode??'Unreported');
+  row('Trial window overlap',fmt(r.overlap_us)+' µs');
+  row('Guest CPU ticks · baseline / trial',[r.guest_counters?.baseline?.cpu_busy_ticks,r.guest_counters?.submission?.cpu_busy_ticks].map(fmt).join(' / '));
+  out.append(node('p','Ticks include background guest work. Overlap measures driver observation windows.'));
+ }else out.append(node('p','Unrecognized result format.','warn'));
+ row('Final inventory',ok?'Empty':'Unconfirmed',ok?'ok':'warn')
+}
+function draw(s){
+ active=s;
+ const mode=s?.mode??$('mode').value;
+ $('state').textContent=s?.state??'Offline';
+ $('state').classList.toggle('warn',s?.state==='blocked');
+ $('current').textContent=!s?'Waiting for connection':s.state==='idle'?'Ready for a run':($('mode').querySelector('option[value="'+(Object.hasOwn(hints,mode)?mode:'continuity')+'"]').textContent+' · '+fmt(s.batch)+' items');
+ lineage(mode,s?.progress);
+ report=s?.result??null;
+ evidence(report,s?.state);controls()
+}
+function disconnect(){
+ epoch++;clearTimeout(timer);token='';online=false;posting=false;waiting=false;uncertain=false;
+ $('token').value='';$('updated').textContent='';draw(null);message('Disconnected. Any active run continues in the lab.')
+}
+async function request(path,body){
+ return fetch(path,{method:body?'POST':'GET',credentials:'omit',cache:'no-store',redirect:'error',
+ signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},
+ body:body?JSON.stringify(body):undefined});
+}
+async function poll(){
+ if(!token||waiting||posting)return;
+ const id=epoch;waiting=true;
+ try{
+  const res=await request('/api/status');
+  if(id!==epoch)return;
+  if([401,403].includes(res.status)){disconnect();message('Token rejected. Enter a valid operator token.',true);return}
+  if(!res.ok)throw Error();
+  const s=await res.json();
+  if(id!==epoch)return;
+  if(!['idle','running','complete','blocked'].includes(s.state))throw Error();
+  if(!online&&!uncertain)message('Connected. Select a workload and explicitly start the run.');
+  online=true;draw(s);$('updated').textContent='Last update '+new Date().toLocaleTimeString()
+ }catch{if(id===epoch){online=false;message('Status unavailable. Displayed evidence may be stale. Retrying status only.',true)}}
+ finally{if(id===epoch){waiting=false;controls();timer=setTimeout(poll,active?.state==='running'?500:1500)}}
+}
+$('connect').onclick=()=>{
+ if(token){disconnect();return}
+ token=$('token').value.trim();$('token').value='';
+ if(!token){message('Enter the operator token first.',true);return}
+ message('Checking lab status…');controls();poll()
+};
+$('mode').onchange=()=>{$('hint').textContent=hints[$('mode').value];if(!active||active.state==='idle')lineage($('mode').value,null)};
+$('batch').oninput=controls;
+$('run').onclick=async()=>{
+ if($('run').disabled||!$('batch').reportValidity())return;
+ const id=++epoch;clearTimeout(timer);waiting=false;posting=true;online=false;
+ const body={mode:$('mode').value,batch:$('batch').valueAsNumber,request_id:Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')};
+ draw(null);message('Submitting one request…');
+ try{
+  const res=await request('/api/run',body);
+  if(id!==epoch)return;
+  if([401,403].includes(res.status)){disconnect();message('Token rejected. Reconnect before running.',true);return}
+  if(res.status===202)message('Request accepted. Watching the lab.');
+  else if(res.status===409)message('Lab busy or request already seen. Checking current status.',true);
+  else throw Error();
+  online=true
+ }catch{if(id===epoch){uncertain=true;message('Submission outcome unknown. Check the status, then reconnect before another run.',true)}}
+ finally{if(id===epoch){posting=false;controls();poll()}}
+};
+$('download').onclick=()=>{
+ if(!report)return;
+ const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)+'\n'],{type:'application/json'}));
+ const link=node('a','');link.download='tomograph-result.json';link.href=url;link.click();setTimeout(()=>URL.revokeObjectURL(url),2000)
+};
+$('mode').onchange();draw(null);
+</script></body></html>

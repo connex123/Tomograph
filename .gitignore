@@ -17,3 +17,7 @@ cluster.toml
 .virtax-state/
 
 lab.jsonl
+
+operator.token
+job-*/
+driver.log

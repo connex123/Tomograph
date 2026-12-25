@@ -23,9 +23,11 @@ def unique(pairs):
     return record
 
 
-def summarize(raw, age=0):
+def summarize(raw, age=0, *, submission=False):
     """Only constants, counters and elapsed times leave this boundary."""
     nodes = {name: "Waiting" for name in [ROLES["parent"], "Point", *list(ROLES.values())[1:]]}
+    if submission:
+        nodes = {key: nodes[key] for key in ("Parent", "Point", "Fork A", "Fork B")}
     owners, pending, events, seen, removed = {}, {}, [], set(), set()
     failures = receipts = elapsed = 0
     final = invalid = baseline = False
@@ -121,7 +123,7 @@ def summarize(raw, age=0):
                 invalid=invalid, final=final, partial=tail, elapsed_ms=round(elapsed/1000, 2))
 
 
-def snapshot(path):
+def snapshot(path, *, submission=False):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         with os.fdopen(fd, "rb") as file:
@@ -131,11 +133,11 @@ def snapshot(path):
             raw = file.read(LIMIT + 1)
             if len(raw) > LIMIT:
                 raise ValueError
-            return summarize(raw, time.time() - meta.st_mtime)
+            return summarize(raw, time.time() - meta.st_mtime, submission=submission)
     except FileNotFoundError:
-        return summarize(b"")
+        return summarize(b"", submission=submission)
     except (OSError, ValueError):
-        return {**summarize(b""), "status": "Journal unavailable", "invalid": True}
+        return {**summarize(b"", submission=submission), "status": "Journal unavailable", "invalid": True}
 
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
