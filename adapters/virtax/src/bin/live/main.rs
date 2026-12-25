@@ -1,0 +1,233 @@
+//! Operator-only smoke experiment on a disposable, exclusive Virtax lab.
+mod platform;
+mod witness;
+
+use platform::Lab;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    process::ExitCode,
+    time::{Duration, Instant},
+};
+use tokio::time::timeout;
+use tokio_stream::{Stream, StreamExt};
+use virtax::{Client, Ended, Exec, Typed, Written};
+
+type Result<T> = std::result::Result<T, String>;
+type Metrics = BTreeMap<&'static str, u128>;
+const LIMIT: usize = 4096;
+
+async fn collect<E>(
+    mut events: impl Stream<Item = std::result::Result<Written, E>> + Unpin,
+) -> Result<Vec<u8>> {
+    let mut output = Vec::new();
+    let mut errors = 0;
+    while let Some(item) = events.next().await {
+        match item.map_err(|_| "guest stream failed")? {
+            Written::Output(bytes) => {
+                if bytes.len() > LIMIT - output.len() {
+                    return Err("guest stdout limit".into());
+                }
+                output.extend(bytes);
+            }
+            Written::Errors(bytes) => {
+                if bytes.len() > LIMIT - errors {
+                    return Err("guest stderr limit".into());
+                }
+                errors += bytes.len();
+            }
+            Written::Exited(Ended::Code(0)) if errors == 0 => return Ok(output),
+            _ => return Err("guest command failed or produced diagnostics".into()),
+        }
+    }
+    Err("missing guest exit".into())
+}
+
+async fn exec(client: &Client, id: &str, command: Exec, input: Vec<u8>) -> Result<Vec<u8>> {
+    timeout(Duration::from_secs(25), async {
+        let typed = tokio_stream::iter([Typed::Chunk(input), Typed::End]);
+        let events = client
+            .machine(id)
+            .exec(command.timeout(Duration::from_secs(20)), typed)
+            .await
+            .map_err(|_| "guest command rejected")?;
+        collect(events).await
+    })
+    .await
+    .map_err(|_| "guest deadline exceeded")?
+}
+
+async fn sample(
+    lab: &Lab,
+    id: &str,
+    action: &str,
+    key: &str,
+    samples: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    let script = witness::request(action);
+    let bytes = exec(&lab.client, id, Exec::new(["sh", "-ec", &script]), vec![])
+        .await
+        .map_err(|e| format!("{key}: {e}"))?;
+    let response = String::from_utf8(bytes).map_err(|_| "invalid witness encoding")?;
+    if samples.insert(key.into(), response).is_some() {
+        return Err("duplicate sample".into());
+    }
+    Ok(())
+}
+
+async fn timed<T>(
+    metrics: &mut Metrics,
+    name: &'static str,
+    task: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let start = Instant::now();
+    let v = task.await.map_err(|e| format!("{name}: {e}"))?;
+    metrics.insert(name, start.elapsed().as_millis());
+    Ok(v)
+}
+
+async fn experiment(lab: &mut Lab, batch: u32, times: &mut Metrics) -> Result<Value> {
+    let worker = witness::WORKER.replacen("batch=10", &format!("batch={batch}"), 1);
+    let mut samples = BTreeMap::new();
+    let parent = timed(times, "parent", lab.parent(&worker)).await?;
+    let echo = b"tomo\x00probe\xff\n";
+    if exec(&lab.client, &parent, Exec::new(["cat"]), echo.to_vec()).await? != echo {
+        return Err("binary echo mismatch".into());
+    }
+    sample(lab, &parent, "read", "parent_before", &mut samples).await?;
+    timed(times, "capture", lab.capture(&parent)).await?;
+    sample(lab, &parent, "parent", "parent_after", &mut samples).await?;
+    let mut machines = BTreeMap::from([("parent", parent)]);
+    for role in ["A", "B", "cold", "D"] {
+        let id = timed(times, role, lab.child(role, role != "cold", &worker)).await?;
+        if machines.values().any(|v| v == &id) {
+            return Err("duplicate machine identity".into());
+        }
+        if role == "cold" {
+            sample(lab, &id, "read", "cold", &mut samples).await?;
+        } else {
+            sample(lab, &id, "read", &format!("{role}_before"), &mut samples).await?;
+            sample(lab, &id, role, &format!("{role}_after"), &mut samples).await?;
+        }
+        machines.insert(role, id);
+    }
+    for role in ["parent", "A", "B"] {
+        sample(
+            lab,
+            &machines[role],
+            "read",
+            &format!("{role}_final"),
+            &mut samples,
+        )
+        .await?;
+    }
+    let verdict = witness::verify(&samples)?;
+    if verdict["batch_size"] != batch {
+        return Err("unexpected fixture batch".into());
+    }
+    Ok(verdict)
+}
+
+async fn run(batch: u32) -> Result<Value> {
+    let start = Instant::now();
+    let mut times = Metrics::new();
+    let mut lab = timeout(Duration::from_secs(30), Lab::connect())
+        .await
+        .map_err(|_| "connection deadline")??;
+    let outcome = timeout(
+        Duration::from_secs(420),
+        experiment(&mut lab, batch, &mut times),
+    )
+    .await
+    .unwrap_or_else(|_| Err("experiment deadline".into()));
+    // Only reconcile IDs for which the provider returned receipts. Never repeat a timed-out mutation.
+    if let Err(ref msg) = outcome {
+        eprintln!("experiment: {msg}");
+    }
+    timeout(
+        Duration::from_secs(240),
+        timed(&mut times, "cleanup", lab.cleanup()),
+    )
+    .await
+    .map_err(|_| "cleanup deadline, reconcile private journal")??;
+    let witness = outcome?;
+    times.insert("total", start.elapsed().as_millis());
+    Ok(
+        json!({"schema":"tomo.live.v1","build":"d9ad17fef3331ffd","sdk":"0.1.15",
+        "timings_ms":times,"inventory_empty":true,"verified":true,"witness":witness}),
+    )
+}
+
+fn batch(args: &[String]) -> Option<u32> {
+    let [flag, n] = args else { return None };
+    if flag != "--live-disposable" || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    n.parse().ok().filter(|v| (2..=10000).contains(v))
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    let Some(n) = batch(&std::env::args().skip(1).collect::<Vec<_>>()) else {
+        eprintln!("Usage: live --live-disposable BATCH (2..10000)");
+        return ExitCode::FAILURE;
+    };
+    match run(n).await {
+        Ok(value) => {
+            println!("{value}");
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("live: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn ok() -> Written {
+        Written::Exited(Ended::Code(0))
+    }
+    async fn read(events: Vec<Written>) -> Result<Vec<u8>> {
+        collect(tokio_stream::iter(events.into_iter().map(Ok::<_, ()>))).await
+    }
+    #[tokio::test]
+    async fn binary_chunks_and_exit() {
+        assert_eq!(
+            read(vec![
+                Written::Output(vec![0]),
+                Written::Output(vec![255]),
+                ok()
+            ])
+            .await
+            .unwrap(),
+            [0, 255]
+        );
+        for events in [
+            vec![],
+            vec![Written::Taken],
+            vec![Written::Errors(vec![1]), ok()],
+            vec![Written::Exited(Ended::Code(1))],
+            vec![Written::Exited(Ended::Signal("TERM".into()))],
+            vec![
+                Written::Output(vec![0; LIMIT]),
+                Written::Output(vec![1]),
+                ok(),
+            ],
+            vec![Written::Errors(vec![0; LIMIT + 1]), ok()],
+        ] {
+            assert!(read(events).await.is_err());
+        }
+        assert!(collect(tokio_stream::iter([Err(())])).await.is_err());
+    }
+    #[test]
+    fn strict_gate() {
+        for n in ["", "1", "10001", "+2", "2;echo", "-3", "9999999999999"] {
+            assert_eq!(batch(&["--live-disposable".into(), n.into()]), None);
+        }
+        assert_eq!(batch(&["--live-disposable".into(), "17".into()]), Some(17));
+        assert_eq!(batch(&["--read-only".into(), "17".into()]), None);
+    }
+}

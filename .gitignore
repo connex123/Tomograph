@@ -15,3 +15,5 @@ cluster.toml
 /results-local/
 
 .virtax-state/
+
+lab.jsonl
