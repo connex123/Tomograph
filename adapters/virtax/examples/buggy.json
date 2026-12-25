@@ -1,0 +1,5 @@
+{
+  "aggregation": "sum",
+  "dedup_key": "none",
+  "handling": "all"
+}

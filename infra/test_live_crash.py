@@ -47,10 +47,10 @@ def sentinel_check(work, recover):
     require(initial == inventory(), "unexpected inventory after sentinel removal")
 
 
-def campaign(live, root, with_sentinel):
+def campaign(live, root, with_sentinel, lost):
     work = Path(tempfile.mkdtemp(prefix="recovery-", dir=root))
     print(f"Private state in {work}", flush=True)
-    child = subprocess.Popen([live, "--arm-disposable-crash"], cwd=work)
+    child = subprocess.Popen([live, "--arm-lost-receipt" if lost else "--arm-disposable-crash"], cwd=work)
     try:
         deadline = time.monotonic() + 150
         while not (work / "ready-for-kill").exists():
@@ -69,12 +69,18 @@ def campaign(live, root, with_sentinel):
             return db.execute("SELECT state FROM commands ORDER BY id").fetchall()
 
     require(states() == [("dispatching",)], "unexpected state at interruption")
-    recover = [live, "--recover-disposable-parent"]
+    if lost:
+        rows = [json.loads(line) for line in (work / "lab.jsonl").read_bytes().splitlines()]
+        require(len(rows) == 5 and rows[-1]["stage"] == "intent"
+                and rows[-1]["action"] == "boot"
+                and all("machine" not in row["details"] for row in rows),
+                "unexpected persisted machine receipt")
+    recover = [live, "--recover-lost-receipt" if lost else "--recover-disposable-parent"]
     if with_sentinel:
         sentinel_check(work, recover)
     result = subprocess.run(recover, cwd=work, check=True, stdout=subprocess.PIPE, timeout=320)
     report = json.loads(result.stdout)
-    require(report == {"schema": "tomo.parent-recovery.v1", "generation": 3 if with_sentinel else 2,
+    require(report == {"schema": "tomo.lost-receipt.v1" if lost else "tomo.parent-recovery.v1", "generation": 3 if with_sentinel else 2,
                        "launch_dispatches": 1, "inventory_empty": True,
                        "reconciled": True}, "incomplete recovery")
     log = work / "lab.jsonl"
@@ -91,10 +97,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live-disposable", required=True, type=Path, metavar="BINARY")
     parser.add_argument("--with-sentinel", action="store_true")
+    parser.add_argument("--lost-receipt", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     root = Path.cwd()
     require(not root.stat().st_mode & 0o077, "private working directory required")
     with (root / "native.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        campaign(args.live_disposable.resolve(strict=True), root, args.with_sentinel)
+        campaign(args.live_disposable.resolve(strict=True), root, args.with_sentinel, args.lost_receipt)

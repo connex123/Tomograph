@@ -68,22 +68,63 @@ fn receipts(log: &str) -> Result<(String, String)> {
     Ok((machine.into(), disk.into()))
 }
 
-pub async fn drive(arm: bool) -> Result<Value> {
+fn pending_disk(raw: &str) -> Result<String> {
+    if raw.len() > 16384 || !raw.ends_with('\n') {
+        return Err("incomplete boot log".into());
+    }
+    let rows = raw
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(storage)?;
+    let stages = [
+        ("observed", "inventory"),
+        ("intent", "import_image"),
+        ("receipt", "import_image"),
+        ("observed", "disk_ready"),
+        ("intent", "boot"),
+    ];
+    if rows.len() != 5
+        || rows
+            .iter()
+            .zip(stages)
+            .any(|(row, (stage, action))| row["stage"] != stage || row["action"] != action)
+    {
+        return Err("ambiguous receipt history".into());
+    }
+    let d = |n: usize| &rows[n]["details"];
+    let disk = d(2)["disk"]
+        .as_str()
+        .filter(|x| !x.is_empty())
+        .ok_or("missing disk receipt")?;
+    if d(0)["build"] != BUILD
+        || d(0)["empty_reads"] != 2
+        || d(1)["source"] != IMAGE
+        || (1..5).any(|n| d(n)["role"] != "parent")
+        || d(3)["disk"] != disk
+        || d(4)["disk"] != disk
+        || d(4)["restore"] != false
+        || d(4).get("point") != Some(&Value::Null)
+        || d(4).get("machine").is_some()
+    {
+        return Err("conflicting pending launch".into());
+    }
+    Ok(disk.to_string())
+}
+
+pub async fn drive(arm: bool, lost: bool) -> Result<Value> {
     if fs::metadata(".").map_err(storage)?.permissions().mode() & 0o077 != 0 {
         return Err("recovery directory must be private".into());
     }
     let endpoint = std::env::var("VIRTAX_API").map_err(storage)?;
+    let scope = if lost {
+        "lost-receipt-v1"
+    } else {
+        "parent-crash-v1"
+    };
     let spec: [u8; 32] = Sha256::digest(
-        serde_json::to_vec(&json!([
-            "parent-crash-v1",
-            endpoint,
-            BUILD,
-            IMAGE,
-            WORKER,
-            1,
-            512
-        ]))
-        .map_err(storage)?,
+        serde_json::to_vec(&json!([scope, endpoint, BUILD, IMAGE, WORKER, 1, 512]))
+            .map_err(storage)?,
     )
     .into();
     if arm {
@@ -98,7 +139,7 @@ pub async fn drive(arm: bool) -> Result<Value> {
     }
     let mut db = Journal::open(DB).map_err(storage)?;
     let run = db
-        .begin_run("tomograph-lab", "parent-crash-v1", &spec)
+        .begin_run("tomograph-lab", scope, &spec)
         .map_err(storage)?;
     let plan = Plan {
         batch: "parent".into(),
@@ -112,6 +153,7 @@ pub async fn drive(arm: bool) -> Result<Value> {
         let mut lab = Lab::connect().await?;
         let effect = db.plan_effect(&run, &plan, 1).map_err(storage)?;
         lab.token = effect.owner.token;
+        lab.drop_boot_receipt = lost;
         db.dispatch_effect(&run, effect.owner.operation, |_| lab.parent(WORKER))
             .map_err(storage)?
             .await?;
@@ -136,7 +178,15 @@ pub async fn drive(arm: bool) -> Result<Value> {
         return Err("not an eligible parent launch".into());
     }
     let log = fs::read_to_string("lab.jsonl").map_err(storage)?;
-    let (machine, disk) = receipts(&log)?;
+    let (machine, disk) = if lost {
+        let disk = pending_disk(&log)?;
+        (
+            Lab::discover_parent(&disk, &effect.owner.token).await?,
+            disk,
+        )
+    } else {
+        receipts(&log)?
+    };
     let mut lab = Lab::resume(&machine, &disk, &effect.owner.token).await?;
     let candidate = Candidate {
         id: machine.clone(),
@@ -180,7 +230,7 @@ pub async fn drive(arm: bool) -> Result<Value> {
         return Err("launch dispatch count mismatch".into());
     }
     Ok(
-        json!({"schema":"tomo.parent-recovery.v1","generation":run.generation(),"launch_dispatches":dispatches,"inventory_empty":true,"reconciled":true}),
+        json!({"schema":if lost{"tomo.lost-receipt.v1"}else{"tomo.parent-recovery.v1"},"generation":run.generation(),"launch_dispatches":dispatches,"inventory_empty":true,"reconciled":true}),
     )
 }
 

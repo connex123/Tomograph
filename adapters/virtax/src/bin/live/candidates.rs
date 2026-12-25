@@ -183,6 +183,72 @@ pub async fn run(batch: u32) -> Result<Value, String> {
     Ok(report)
 }
 
+async fn measured(
+    lab: &Lab,
+    id: &str,
+    events: &[Batch],
+    clock: std::time::Instant,
+) -> Result<(Vec<u64>, Value, u128, u128), String> {
+    let before = super::meter::sample(&lab.client, id).await?;
+    let start = clock.elapsed().as_micros();
+    let answers = trial(lab, id, events).await?;
+    let end = clock.elapsed().as_micros();
+    let after = super::meter::sample(&lab.client, id).await?;
+    Ok((answers, super::meter::delta(&before, &after)?, start, end))
+}
+
+async fn evaluate(lab: &mut Lab, n: u32, source: &str) -> Result<Value, String> {
+    let parent = lab.parent(WORKER).await?;
+    absent(lab, &parent).await?;
+    lab.capture(&parent).await?;
+    let start = std::time::Instant::now();
+    let (a, b) = lab.pair().await?;
+    let ready_us = start.elapsed().as_micros();
+    let (left, right) = tokio::join!(install(lab, &a, BUG), install(lab, &b, source));
+    left?;
+    right?;
+    let inputs = cases(n);
+    let expected: Vec<_> = inputs.iter().map(reference).collect();
+    let clock = std::time::Instant::now();
+    let (left, right) = tokio::join!(
+        measured(lab, &a, &inputs, clock),
+        measured(lab, &b, &inputs, clock)
+    );
+    let (baseline, ma, sa, ea) = left?;
+    let (actual, mb, sb, eb) = right?;
+    let naive: Vec<u64> = inputs
+        .iter()
+        .map(|c| c.iter().map(|e| u64::from(e.1)).sum())
+        .collect();
+    if baseline != naive || baseline == expected {
+        return Err("baseline control failed".into());
+    }
+    check_source(lab, &a, BUG).await?;
+    check_source(lab, &b, source).await?;
+    absent(lab, &parent).await?;
+    let passed = actual.iter().zip(&expected).filter(|(a, b)| a == b).count();
+    Ok(
+        json!({"schema":"tomo.submission.v1","build":BUILD,"batch_size":n,
+ "source_sha256":digest(source.as_bytes()),"baseline":baseline,"expected":expected,"observed":actual,
+ "passed":passed,"reward":u8::from(actual==expected),"pair_ready_us":ready_us,
+ "trial_windows_us":{"baseline":[sa,ea],"submission":[sb,eb]},
+ "overlap_us":ea.min(eb).saturating_sub(sa.max(sb)),"guest_counters":{"baseline":ma,"submission":mb}}),
+    )
+}
+
+pub async fn submit(n: u32, source: &str) -> Result<Value, String> {
+    let mut lab = timeout(Duration::from_secs(30), Lab::connect())
+        .await
+        .map_err(|_| "connection deadline")??;
+    let outcome = timeout(Duration::from_secs(420), evaluate(&mut lab, n, source)).await;
+    timeout(Duration::from_secs(240), lab.cleanup())
+        .await
+        .map_err(|_| "cleanup deadline")??;
+    let mut result = outcome.map_err(|_| "submission deadline")??;
+    result["inventory_empty"] = json!(true);
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

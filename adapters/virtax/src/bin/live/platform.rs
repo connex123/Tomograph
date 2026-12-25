@@ -26,6 +26,7 @@ pub struct Lab {
     frozen: Option<String>,
     closed: bool,
     pub token: String,
+    pub drop_boot_receipt: bool,
 }
 
 fn endpoint(pin: Option<&str>, supplied: &str) -> R<Api> {
@@ -125,6 +126,7 @@ impl Lab {
             point: None,
             frozen: None,
             closed: false,
+            drop_boot_receipt: false,
             token: token.into(),
         })
     }
@@ -149,6 +151,7 @@ impl Lab {
             point: None,
             frozen: None,
             closed: false,
+            drop_boot_receipt: false,
             token: "experiment".into(),
         };
         lab.record(
@@ -270,6 +273,17 @@ impl Lab {
             )
             .await?
         };
+        if self.drop_boot_receipt && role == "parent" {
+            // Test-only failure boundary. The SDK has returned, but the controller
+            // has neither the provider ID nor a persisted machine receipt.
+            drop(machine);
+            std::fs::File::create_new("ready-for-kill")
+                .map_err(|_| "marker failed")?
+                .sync_all()
+                .map_err(|_| "marker sync failed")?;
+            tokio::time::sleep(Duration::from_secs(90)).await;
+            return Err("missed lost receipt interruption".into());
+        }
         let id = machine.id.to_string();
         if id.is_empty() || self.machines.contains(&id) {
             return Err("invalid machine receipt".into());
@@ -301,6 +315,86 @@ impl Lab {
             json!({"role":role,"machine":id,"disk":boot,"nics":0}),
         )?;
         Ok(id)
+    }
+
+    pub async fn pair(&mut self) -> R<(String, String)> {
+        if self.closed || self.machines.len() != 1 || self.frozen.is_none() || self.disks.len() != 1
+        {
+            return Err("expected one parent and ready Point".into());
+        }
+        let point = self.point.clone().ok_or("missing Point")?;
+        // Reserve each disk serially. Both restore intents must be durable
+        // before either future may execute.
+        let a = self.prepare_disk("a").await?;
+        let b = self.prepare_disk("b").await?;
+        for (role, disk) in [("a", &a), ("b", &b)] {
+            self.record(
+                "intent",
+                "restore",
+                json!({"role":role,"disk":disk.id.to_string(),"point":point,"restore":true}),
+            )?;
+        }
+        let client = self.client.clone();
+        let token = self.token.clone();
+        let create = |role: &'static str, disk: virtax::Disk| {
+            let command = client
+                .machines()
+                .create_from_point(point.as_str(), &disk.id)
+                .name(format!("tomo-{role}"))
+                .label("tomo", role)
+                .label("tomo-run", token.as_str());
+            async move { sdk("restore", command).await }
+        };
+        let mut fa = std::pin::pin!(create("a", a.clone()));
+        let mut fb = std::pin::pin!(create("b", b.clone()));
+        let mut accept =
+            |role: &str, disk: &virtax::Disk, result: R<virtax::Machine>| -> R<String> {
+                let id = result?.id.to_string();
+                if id.is_empty() || self.machines.contains(&id) {
+                    return Err("ambiguous restore receipt".into());
+                }
+                self.machines.push(id.clone());
+                self.record(
+                    "receipt",
+                    "restore",
+                    json!({"role":role,"disk":disk.id.to_string(),"machine":id}),
+                )?;
+                Ok(id)
+            };
+        // Drain the sibling even on failure so cleanup keeps every known ID.
+        let (left, right) = tokio::select! {
+            r=&mut fa => (accept("a",&a,r),accept("b",&b,fb.await)),
+            r=&mut fb => {let right=accept("b",&b,r);(accept("a",&a,fa.await),right)}
+        };
+        let (left, right) = (left?, right?);
+        let ha = client.machine(left.as_str());
+        let hb = client.machine(right.as_str());
+        let (ma, mb) = tokio::join!(
+            sdk("ready A", ha.until(Phase::Running)),
+            sdk("ready B", hb.until(Phase::Running))
+        );
+        for (role, id, disk, m) in [("a", &left, a, ma?), ("b", &right, b, mb?)] {
+            if m.id.as_str() != id
+                || m.shape.devices.len() != 1
+                || !m
+                    .shape
+                    .blocks()
+                    .any(|block| block.is_boot() && block.disk == disk.id)
+            {
+                return Err("restored machine mismatch".into());
+            }
+            self.record(
+                "observed",
+                "running",
+                json!({"role":role,"machine":id,"disk":disk.id.to_string(),"nics":0}),
+            )?;
+        }
+        Ok((left, right))
+    }
+
+    pub async fn discover_parent(disk: &str, token: &str) -> R<String> {
+        let (client, _) = Self::session().await?;
+        super::lost::discover(&client, disk, token).await
     }
 
     async fn prepare_disk(&mut self, role: &str) -> R<virtax::Disk> {
@@ -404,6 +498,7 @@ impl Lab {
             point: Some(state.point.clone()),
             frozen: Some(state.frozen.clone()),
             closed: false,
+            drop_boot_receipt: false,
             token: token.into(),
         })
     }

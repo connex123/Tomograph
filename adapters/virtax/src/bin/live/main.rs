@@ -3,8 +3,11 @@ mod candidates;
 mod fork;
 mod fork_inspect;
 mod inspect;
+mod lost;
+mod meter;
 mod platform;
 mod recovery;
+mod submission;
 mod witness;
 
 use platform::Lab;
@@ -176,6 +179,16 @@ async fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let result = if let Some(n) = batch(&args) {
         run(n).await
+    } else if let [flag, value, path] = args.as_slice()
+        && flag == "--live-submit"
+    {
+        let Some(n) = batch(&["--live-disposable".into(), value.clone()]) else {
+            return ExitCode::FAILURE;
+        };
+        match submission::load(path) {
+            Ok(source) => candidates::submit(n, &source).await,
+            Err(e) => Err(e),
+        }
     } else if let [flag, value] = args.as_slice()
         && flag == "--live-candidates"
     {
@@ -195,12 +208,15 @@ async fn main() -> ExitCode {
     } else if let [mode] = args.as_slice()
         && matches!(
             mode.as_str(),
-            "--arm-disposable-crash" | "--recover-disposable-parent"
+            "--arm-disposable-crash"
+                | "--recover-disposable-parent"
+                | "--arm-lost-receipt"
+                | "--recover-lost-receipt"
         )
     {
         timeout(
             Duration::from_secs(300),
-            recovery::drive(mode == "--arm-disposable-crash"),
+            recovery::drive(mode.starts_with("--arm-"), mode.ends_with("lost-receipt")),
         )
         .await
         .unwrap_or_else(|_| Err("recovery deadline, inspect private state".into()))
