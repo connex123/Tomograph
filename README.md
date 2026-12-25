@@ -1,14 +1,26 @@
 # Tomograph
 
-Rust tools for testing continuity and isolation when branching a running machine on Virtax. The first milestone supplies a real volatile worker, an offline transcript verifier and a transactional command journal. A separate read-only Virtax inventory client compiles against the native SDK. Live VM continuity remains unverified.
+Rust tools for testing continuity and isolation when branching a running machine on Virtax. The local controller now compares real ext4 test images, enforces a file-change policy, executes two built-in Python fixtures and records each decision in SQLite. A separate read-only Virtax inventory client compiles against the native SDK. Live VM continuity remains unverified.
 
-## Try the offline checks
+## Run the local experiment
 
-Use x86-64 Linux with rustup, a C compiler, Python 3, e2fsprogs (mkfs.ext4) and a writable temporary directory supporting Unix sockets. The first build downloads Rust 1.88 and locked dependencies. No cluster or API keys are needed.
+Use x86-64 Linux with rustup, a C compiler, Python 3.10+ including `/usr/bin/python3`, e2fsprogs (mkfs.ext4) and a writable temporary directory supporting Unix sockets. The first build downloads Rust 1.88 and locked dependencies. No cluster or API keys are needed.
 
 ```sh
 cargo build --workspace --locked
 cargo test --workspace --locked
+target/debug/tomo doctor
+target/debug/tomo self-test
+target/debug/tomo experiment --local results-local 17
+target/debug/tomo replay results-local/report.json
+python3 scripts/check_controller.py
+```
+
+The experiment expects a new output directory and about 150 MiB of disk headroom. For batch size 17, the retry makes the original implementation return 154. The repair returns 153. A test-only change is rejected before Python starts. Only fixed, trusted fixtures run. The scheduler uses a simulated capacity limit. Execution happens on the local host and requires no VM. [Experiment details](crates/controller/README.md)
+
+## Replay synthetic controls
+
+```sh
 target/debug/tomo demo --offline results-demo
 target/debug/tomo verify results-demo
 target/debug/tomo grade crates/grader/fixtures/tamper.json
@@ -28,6 +40,8 @@ Try `target/debug/tomo events fixtures/contracts/v1/invalid.json` to see a dupli
 
 | Component | What runs today |
 |---|---|
+| [Controller](crates/controller/) | Local admission, journaled dispatch, fixed fixture execution, oracle and evidence replay |
+| [Collector](crates/collector/) | Read-only host and cgroup snapshot plus CPU budget evaluation on validated synthetic samples |
 | [Inspector](crates/inspector/) | Bounded userspace comparison of clean test images. Hard-link topology, ACLs, xattrs, timestamps and volatile state are excluded. |
 | [Grader](crates/grader/) | Fixed-path policy, independent numeric oracle, candidate digest and case binding for offline transcripts |
 | [Inventory audit](crates/audit/) | Compare inventory snapshots and ownership records, protect retained dependencies and suppress unsafe cleanup plans |
@@ -36,10 +50,10 @@ Try `target/debug/tomo events fixtures/contracts/v1/invalid.json` to see a dupli
 | [Operation evidence](proto/v1/README.md) | Typed event validation, protobuf contract and independent Python wire check |
 | [Command journal](crates/journal/) | Single local SQLite writer, durable command intents, generation checks, idempotent request keys, ordered outbox and restart tests. Caller supplies the canonical request digest. Local recovery handles delayed provider listings, ambiguous ownership and retry budgets. The live provider is pending. |
 | [Virtax inventory](adapters/virtax/) | Read-only Rust SDK client with a separate pinned toolchain and fail-closed inventory checks |
-| [Guest lifecycle](crates/guest/) | Local socket harness with incarnation fencing and bounded messages |
+| [Guest lifecycle](crates/guest/) | Session fencing, bounded messages and trusted subprocess probes with deadlines and output caps |
 | [Scheduler](crates/scheduler/) | Deterministic replay with fair admission, memory reservations and delayed hibernation outcomes |
 
-No live orchestrator, remote provider mutations, guest grading, host telemetry or performance measurements are included yet. The components have separate tests. The journal and event archive still require a controller adapter. Use disposable local fixture data only.
+No live orchestrator, remote provider mutations, VM-isolated grading, per-VM telemetry or performance claims are included yet. The controller integrates the local checks. The journal and event archive still require a controller adapter. Use disposable local fixture data only.
 
 ## Development
 
@@ -47,7 +61,7 @@ Run `cargo fmt --all --check` and `cargo clippy --workspace --all-targets --lock
 
 ### Reproduce the crash boundary
 
-Run `cargo test --locked -p tomo-journal --test process_crash`. A disposable child creates a local provider receipt and pauses before returning. The parent kills only that child, reopens SQLite, verifies the uncertain outcome, reconciles the existing receipt, rejects another dispatch and checks an unrelated sentinel. This exercises a real process crash with a simulated provider. It does not certify live recovery.
+Run `cargo test --locked -p tomo-journal --test process_crash` for the [four-scenario crash campaign](crates/journal/README.md#process-crash-campaign). A disposable child creates a local provider receipt and pauses before returning. The parent kills only that child, reopens SQLite, verifies the uncertain outcome, reconciles the existing receipt, rejects another dispatch and checks an unrelated sentinel. This exercises a real process crash with a simulated provider. It does not certify live recovery.
 
 Next, verify version compatibility and inventory visibility on a qualified Virtax installation, then run an owned disposable boot probe and native fork matrix (P04–P06). Keep credentials and raw evidence outside the repository.
 

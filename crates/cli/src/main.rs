@@ -1,5 +1,5 @@
 use std::{env, fs::File, io::Read, process::ExitCode};
-const HELP: &str = "Usage: tomo --version | events <history.json> | verify <transcript.json | bundle-dir>\n       tomo demo --offline <new-dir> | grade <trial.json> | audit <inventory.json>\n       tomo diff <before.ext4> <after.ext4> (trusted fixtures only)";
+const HELP: &str = "Usage: tomo --version | doctor | self-test\n       tomo experiment --local <new-dir> <batch-size> | replay <report.json>\n       tomo events <history.json> | verify <transcript.json | bundle-dir>\n       tomo demo --offline <new-dir> | grade <trial.json> | audit <inventory.json>\n       tomo diff <before.ext4> <after.ext4> (trusted fixtures only)";
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().skip(1).collect();
     let (cmd, path) = match args.as_slice() {
@@ -9,6 +9,22 @@ fn run() -> Result<(), String> {
         }
         [opt] if opt == "--help" => {
             println!("{HELP}");
+            return Ok(());
+        }
+        [cmd] if cmd == "doctor" => {
+            println!("{}", tomo_collector::doctor()?);
+            return Ok(());
+        }
+        [cmd] if cmd == "self-test" => {
+            println!("{}", tomo_guest::self_test()?);
+            return Ok(());
+        }
+        [cmd, mode, dir, n] if cmd == "experiment" && mode == "--local" => {
+            let n = n.parse().map_err(|_| "expected a numeric batch size")?;
+            println!(
+                "{}",
+                tomo_controller::experiment(dir.as_ref(), n).map_err(|e| e.to_string())?
+            );
             return Ok(());
         }
         [cmd, mode, dir] if cmd == "demo" && mode == "--offline" => {
@@ -29,7 +45,12 @@ fn run() -> Result<(), String> {
             );
             return Ok(());
         }
-        [cmd, path] if matches!(cmd.as_str(), "events" | "verify" | "audit" | "grade") => {
+        [cmd, path]
+            if matches!(
+                cmd.as_str(),
+                "events" | "verify" | "audit" | "grade" | "replay"
+            ) =>
+        {
             (cmd, path)
         }
         _ => return Err(HELP.into()),
@@ -42,7 +63,12 @@ fn run() -> Result<(), String> {
     if data.len() as u64 > MAX {
         return Err("input exceeds 8 MiB".into());
     }
-    if cmd == "grade" {
+    if cmd == "replay" {
+        println!(
+            "{}",
+            tomo_controller::verify(&data).map_err(|e| e.to_string())?
+        );
+    } else if cmd == "grade" {
         println!("{}", tomo_grader::grade(&data)?);
     } else if cmd == "audit" {
         println!("{}", tomo_audit::audit(&data)?);

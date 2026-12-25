@@ -173,8 +173,43 @@ struct Report<'a> {
 }
 
 pub fn diff(before: &Path, after: &Path) -> Result<String, String> {
+    compare(before, after, None)
+}
+
+/// For controlled fixture images, verify the exact candidate bytes even if
+/// unchanged. This does not infer hard-link topology or authenticate the builder.
+pub fn diff_batch_fixture(
+    before: &Path,
+    after: &Path,
+    original: &[u8],
+    candidate: &[u8],
+) -> Result<String, String> {
+    compare(before, after, Some((original, candidate)))
+}
+
+fn compare(before: &Path, after: &Path, fixture: Option<(&[u8], &[u8])>) -> Result<String, String> {
     let (left, a) = scan(before).map_err(|e| format!("before scan failed: {e}"))?;
     let (right, b) = scan(after).map_err(|e| format!("after scan failed: {e}"))?;
+    if let Some((original, candidate)) = fixture {
+        for (tree, expected) in [(&left, original), (&right, candidate)] {
+            for root in ["/testbed", "/opt/deps"] {
+                if tree
+                    .get(root.as_bytes())
+                    .is_none_or(|e| e.kind != "directory")
+                {
+                    return Err(format!("missing protected directory {root}"));
+                }
+            }
+            let entry = tree
+                .get(b"/testbed/solution.py".as_slice())
+                .ok_or("missing solution")?;
+            let digest = format!("{:x}", Sha256::digest(expected));
+            if entry.kind != "file" || entry.sha256.as_ref() != Some(&digest) || entry.mode != 0o644
+            {
+                return Err("unexpected fixture file content, type or permissions".into());
+            }
+        }
+    }
     let mut changes = Vec::new();
     for path in left.keys().chain(right.keys()).collect::<BTreeSet<_>>() {
         let before = left.get(path);

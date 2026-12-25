@@ -90,3 +90,6 @@ fn crash_after_creation() {
     drop(db);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[path = "process_crash/campaign.rs"]
+mod campaign;

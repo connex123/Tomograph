@@ -12,3 +12,4 @@ __pycache__/
 cluster.toml
 /adapters/virtax/target/
 /results-demo/
+/results-local/

@@ -11,3 +11,6 @@ tomo-verify = { path = "../verify" }
 tomo-audit = { path = "../audit" }
 tomo-grader = { path = "../grader" }
 tomo-inspector = { path = "../inspector" }
+tomo-collector = { path = "../collector" }
+tomo-controller = { path = "../controller" }
+tomo-guest = { path = "../guest" }

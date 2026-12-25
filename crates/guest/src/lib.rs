@@ -144,3 +144,6 @@ fn remaining(deadline: Instant) -> io::Result<Duration> {
     }
     Ok(left)
 }
+
+mod execution;
+pub use execution::{run_trusted_python, self_test};

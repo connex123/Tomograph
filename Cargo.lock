@@ -379,8 +379,11 @@ name = "tomo"
 version = "0.1.0"
 dependencies = [
  "tomo-audit",
+ "tomo-collector",
+ "tomo-controller",
  "tomo-domain",
  "tomo-grader",
+ "tomo-guest",
  "tomo-inspector",
  "tomo-verify",
 ]
@@ -391,6 +394,26 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "tomo-collector"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "tomo-controller"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sha2",
+ "tomo-grader",
+ "tomo-guest",
+ "tomo-inspector",
+ "tomo-journal",
+ "tomo-scheduler",
 ]
 
 [[package]]
@@ -414,6 +437,7 @@ dependencies = [
 name = "tomo-guest"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
 ]

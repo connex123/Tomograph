@@ -1,0 +1,13 @@
+# Local batch experiment
+
+Run `tomo experiment --local results-local 17` on a trusted Linux host with mkfs.ext4 on PATH and /usr/bin/python3. The directory must be new. Sizes 2 through 1000 are accepted. Each experiment keeps four sparse 32 MiB ext4 images, their source trees, a SQLite journal, three individual grading records and report.json. Reserve at least 150 MiB. The output stays on the local host. The experiment creates no external resources.
+
+1. Enqueue three grade jobs in a deterministic scheduler replay. A simulated 128 MiB workload ceiling permits one at a time. Advance on completion. The capacity input is synthetic and the reservation is logical.
+2. Commit each intent and dispatch to SQLite. Populate a clean test filesystem from the fixed fixtures and compare it with the baseline using the userspace scanner. Check expected directory types, file content, mode and the source tree's link count. Link topology on arbitrary guest images remains unknown.
+3. Run the grading policy before starting Python. With the changed visible test, require rejection and omit the trial. For the other two jobs execute the compiled-in fixture corresponding to the checked bytes under the trusted local subprocess harness. Only the batch size is configurable. The controller never passes image or report bytes as code.
+4. Score all returned answers against the independent Rust oracle. Commit the response under the active generation and replay the same request key to check the stored reply. Failures interrupt the experiment. An incomplete directory is diagnostic evidence only. Start a new run in another directory.
+5. Recheck the recorded claims before writing report.json. The original program must double-count the first ID on retry. The repair must keep the sum unchanged. A separate case checks distinct IDs with equal values.
+
+Use `tomo replay results-local/report.json` to validate these specific controls, the simulated reservation sequence, the nine journal event records, reported change paths, changed file digests and recomputed grades. Replay reads only that JSON. It cannot authenticate origin or prove an arbitrary reported program ran. It does not reread disk images or SQLite. The independent Python integration test compares the actual SQLite replies and outbox to the exported report at both size boundaries.
+
+The local process limits do not constitute a VM sandbox. Keep PATH, working directories and fixture sources trusted. This experiment has no live forks, CPU enforcement, hidden test guarantee, user-provided execution or automated resumption of interrupted trials. The journal crash tests exercise separate file-backed provider fixtures.

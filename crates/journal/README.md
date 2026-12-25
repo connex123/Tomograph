@@ -25,3 +25,16 @@ The adapter must independently establish the authenticated cluster namespace and
 Terminal outcomes are stable replay records. Later drift requires a separate inventory audit. Stale-generation replies are rejected and the active controller must obtain fresh observations. The journal does not guarantee exactly-once external execution, authorize deletion, or probe Virtax. The offline fake models a dropped reply, delayed visibility and duplicate observations. Live ownership coverage and controller crash trials require the platform adapter and an isolated runner.
 
 Run `cargo test --locked --offline -p tomo-journal` with cached dependencies.
+
+## Process crash campaign
+
+Run `cargo test --locked --offline -p tomo-journal --test process_crash` on Linux. The parent controls disposable child processes by handle and waits for explicit boundary markers. Every crash is an actual SIGKILL. Separate provider files model remote resources and an unrelated sentinel. The tests compare an independently enumerated directory against the journal after restart.
+
+| Scenario | Required result |
+|---|---|
+| Single disk created before local acknowledgment | Adopt the existing receipt and refuse duplicate creation. |
+| Two children with two disk copies and one machine each | Kill at child two's first intent, after its provider write, while awaiting readiness and after a removal before acknowledgment. Recover across all four restarts. Verify six creation histories, six removal histories, contiguous outbox sequence numbers, no replay mutations and only the sentinel left. |
+| Provider creates two objects for the same intent | Keep both IDs quarantined across restarts. Leave all provider files untouched and block the dependent machine. |
+| Dispatch committed before the first provider write | A blank or incomplete listing leaves the outcome unknown across restarts. Do not redispatch. |
+
+The test-only cleanup driver uses ordinary journal commands. Its directory listing can establish definitive absence after a removal. A live adapter must independently qualify that guarantee before using this strategy. These tests exercise OS process death with a local fake, without simulating disk power loss, Virtax propagation delays or the behavior of a live control plane. Unknown and quarantined runs remain unresolved. Disposable test teardown does not count as successful cleanup.
