@@ -1,0 +1,13 @@
+[workspace]
+
+[package]
+name = "tomo-inventory"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+virtax = "=0.1.15"
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+serde_json = "1"

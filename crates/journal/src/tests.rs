@@ -136,6 +136,8 @@ fn failed_outbox_write_prevents_dispatch() {
 #[test]
 fn newer_schema_is_rejected() {
     let f = Fixture::new();
-    f.open().db.execute_batch("PRAGMA user_version=2").unwrap();
-    assert!(matches!(Journal::open(&f.0), Err(Error::Schema(2))));
+    f.open().db.execute_batch("PRAGMA user_version=3").unwrap();
+    assert!(matches!(Journal::open(&f.0), Err(Error::Schema(3))));
 }
+
+mod recovery_cases;

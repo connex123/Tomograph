@@ -366,12 +366,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "tomo-guest"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "tomo-journal"
 version = "0.1.0"
 dependencies = [
  "fs2",
  "rusqlite",
 ]
+
+[[package]]
+name = "tomo-scheduler"
+version = "0.1.0"
 
 [[package]]
 name = "tomo-verify"

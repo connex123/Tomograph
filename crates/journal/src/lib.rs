@@ -1,6 +1,8 @@
 //! Local, single-writer command journal. A dispatching command without a reply
 //! has an unknown external outcome. Only reconciliation can resolve it.
 //! Request digests must cover canonical semantic inputs, excluding retry metadata.
+pub mod recovery;
+
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::{fs::File, path::Path, sync::Arc};
 
@@ -72,7 +74,7 @@ impl Journal {
         fs2::FileExt::try_lock_exclusive(&lock).map_err(Error::Io)?;
         let db = Connection::open(path)?;
         let version = db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
-        if !matches!(version, 0 | 1) {
+        if !(0..=2).contains(&version) {
             return Err(Error::Schema(version));
         }
         let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
@@ -82,6 +84,9 @@ impl Journal {
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
         if version == 0 {
             db.execute_batch(include_str!("schema.sql"))?;
+        }
+        if version < 2 {
+            db.execute_batch(include_str!("effects.sql"))?;
         }
         Ok(Self {
             db,
@@ -125,6 +130,9 @@ impl Journal {
     }
 
     pub fn submit(&mut self, run: &Run, request: &str, digest: &[u8; 32]) -> Result<Command> {
+        if request.starts_with(recovery::PREFIX) {
+            return Err(Error::Conflict);
+        }
         let tx = self.transaction(run)?;
         let inserted = tx.execute(
             "INSERT INTO commands(run,request,digest,state) VALUES (?1,?2,?3,'pending')
@@ -162,7 +170,8 @@ impl Journal {
         let tx = self.transaction(run)?;
         if tx.execute(
             "UPDATE commands SET state='dispatching'
-                       WHERE run=?1 AND id=?2 AND state='pending'",
+                       WHERE run=?1 AND id=?2 AND state='pending'
+                       AND NOT EXISTS (SELECT 1 FROM effects WHERE operation=?2)",
             params![run.id, operation],
         )? != 1
         {
@@ -177,7 +186,8 @@ impl Journal {
         let tx = self.transaction(run)?;
         if tx.execute(
             "UPDATE commands SET state='completed',reply=?3
-                       WHERE run=?1 AND id=?2 AND state='dispatching'",
+                       WHERE run=?1 AND id=?2 AND state='dispatching'
+                       AND NOT EXISTS (SELECT 1 FROM effects WHERE operation=?2)",
             params![run.id, operation, reply],
         )? != 1
         {

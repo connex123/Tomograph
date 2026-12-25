@@ -1,6 +1,6 @@
 # Tomograph
 
-Rust tools for testing continuity and isolation when branching a running machine on Virtax. The first milestone supplies a real volatile worker, an offline transcript verifier and a transactional command journal. A live Virtax driver is still required to establish VM continuity.
+Rust tools for testing continuity and isolation when branching a running machine on Virtax. The first milestone supplies a real volatile worker, an offline transcript verifier and a transactional command journal. A separate read-only Virtax inventory client compiles against the native SDK. Live VM continuity remains unverified.
 
 ## Try the offline checks
 
@@ -23,15 +23,22 @@ Try `target/debug/tomo events fixtures/contracts/v1/invalid.json` to see a dupli
 | [Batch worker](fixtures/worker/README.md) | Long-running Rust process and Unix socket client, durable sequence and marker, transient challenge and accumulator. Restart and reset are negative controls. |
 | [Fork verifier](crates/verify/) | Five machine roles, independent sum, observed digest comparisons, disk lineage, two observation rounds and before/after inventory checks |
 | [Operation evidence](proto/v1/README.md) | Typed event validation, protobuf contract and independent Python wire check |
-| [Command journal](crates/journal/) | Single local SQLite writer, durable command intents, generation checks, idempotent request keys, ordered outbox and restart tests. Caller supplies the canonical request digest. Remote reconciliation is pending. |
+| [Command journal](crates/journal/) | Single local SQLite writer, durable command intents, generation checks, idempotent request keys, ordered outbox and restart tests. Caller supplies the canonical request digest. Local recovery handles delayed provider listings, ambiguous ownership and retry budgets. The live provider is pending. |
+| [Virtax inventory](adapters/virtax/) | Read-only Rust SDK client with a separate pinned toolchain and fail-closed inventory checks |
+| [Guest lifecycle](crates/guest/) | Local socket harness with incarnation fencing and bounded messages |
+| [Scheduler](crates/scheduler/) | Deterministic replay with fair admission, memory reservations and delayed hibernation outcomes |
 
-No orchestrator, remote provider mutations, guest grading, host telemetry or performance measurements are included yet. The components have separate tests. The journal and event archive still require a controller adapter. Use disposable local fixture data only.
+No live orchestrator, remote provider mutations, guest grading, host telemetry or performance measurements are included yet. The components have separate tests. The journal and event archive still require a controller adapter. Use disposable local fixture data only.
 
 ## Development
 
 Run `cargo fmt --all --check` and `cargo clippy --workspace --all-targets --locked -- -D warnings`. The [CI workflow](.github/workflows/ci.yml) includes protobuf and static musl checks. See the [implementation roadmap](docs/implementation/roadmap.md), [ticket graph](docs/implementation/backlog.csv) and [master design](docs/master-plan.md). The queue takes accepted IDs explicitly. It does not infer live qualification from a successful local test.
 
-Next, qualify a real Virtax release and read-only inventory (P01), then run an owned disposable boot probe and native fork matrix (P04–P06). Develop recovery against delayed and duplicated fake provider responses independently (R2). Keep credentials and raw evidence outside the repository.
+### Reproduce the crash boundary
+
+Run `cargo test --locked -p tomo-journal --test process_crash`. A disposable child creates a local provider receipt and pauses before returning. The parent kills only that child, reopens SQLite, verifies the uncertain outcome, reconciles the existing receipt, rejects another dispatch and checks an unrelated sentinel. This exercises a real process crash with a simulated provider. It does not certify live recovery.
+
+Next, verify version compatibility and inventory visibility on a qualified Virtax installation, then run an owned disposable boot probe and native fork matrix (P04–P06). Keep credentials and raw evidence outside the repository.
 
 ## Provenance
 
