@@ -34,6 +34,26 @@ class OperatorReport(unittest.TestCase):
         for row in SCHEDULED:
             self.assertEqual(sanitize(row, "correct", 10000), row)
 
+    def test_both_live_builds_and_optional_report_rules(self):
+        for row, mode, batch in [(NATIVE[0], "continuity", 17), (SCHEDULED[0], "correct", 10000),
+                                 (SCHEDULED[1], "correct", 10000)]:
+            for build, rules in [("d9ad17fef3331ffd", 9), ("8c7846ee18fee6db", 10)]:
+                valid = dict(row, build=build)
+                if mode == "continuity":
+                    if rules == 10:
+                        with self.assertRaises(ValueError):
+                            sanitize(valid, mode, batch)
+                    valid["sdk"] = "0.1.21"
+                    self.reject(valid, mode, batch, [(["sdk"], "0.1.22")])
+                self.assertEqual(sanitize(valid, mode, batch), valid)
+                valid["rules"] = rules
+                self.assertEqual(sanitize(valid, mode, batch), valid)
+                self.reject(valid, mode, batch, [
+                    (["rules"], 19-rules), (["rules"], float(rules)),
+                    (["rules"], None), (["rules"], str(rules)), (["build"], build.upper()),
+                    (["build"], "unknown"), (["build"], []),
+                ])
+
     def test_unseen_odd_batch_and_all_policies(self):
         for mode, observed, hits in (("correct", [15, 15, 14, 9], 4),
                                      ("buggy", [15, 16, 28, 18], 1),

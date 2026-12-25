@@ -9,9 +9,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 if __package__:
-    from .verify_showcase import BUILD, trace_shape
+    from .verify_showcase import trace_shape
 else:
-    from verify_showcase import BUILD, trace_shape
+    from verify_showcase import trace_shape
+
+# Qualified live builds only. The offline showcase pins its historical evidence
+# independently. A compatible rule level alone cannot identify a release.
+LIVE_RULES = {
+    "d9ad17fef3331ffd": 9,   # Virtax 0.1.20
+    "8c7846ee18fee6db": 10,  # Virtax 0.1.21
+}
+
+
+def compatible(build, rules):
+    return type(build) is str and type(rules) is int and LIVE_RULES.get(build) == rules
+
 
 ROLES = {"parent": "Parent", "a": "Fork A", "b": "Fork B", "cold": "Cold C", "d": "Restore D"}
 CREATES = {"import_image": "disk", "copy_disk": "disk", "boot": "machine",
@@ -35,7 +47,7 @@ def summarize(raw, age=0, *, submission=False):
         nodes = {key: nodes[key] for key in ("Parent", "Point", "Fork A", "Fork B")}
     owners, pending, events, seen, removed = {}, {}, [], set(), set()
     bindings = {}
-    frozen = rules = schedule = None
+    frozen = build = rules = schedule = None
     failures = receipts = elapsed = 0
     final = invalid = baseline = False
     tail = bool(raw and not raw.endswith(b"\n"))
@@ -60,16 +72,15 @@ def summarize(raw, age=0, *, submission=False):
             if action in ("inventory", "final_inventory"):
                 role = "Inventory"
                 if (type(d["empty_reads"]) is not int or d["empty_reads"] != 2
-                        or d["build"] != BUILD or type(d["rules"]) is not int
-                        or not 0 <= d["rules"] < 2**32):
+                        or not compatible(d["build"], d["rules"])):
                     raise ValueError
                 if action == "inventory":
                     if events:
                         raise ValueError
                     baseline = True
-                    rules = d["rules"]
+                    build, rules = d["build"], d["rules"]
                 else:
-                    if rules != d["rules"]:
+                    if (build, rules) != (d["build"], d["rules"]):
                         raise ValueError
                     final = True
             elif action in CLEANUP:
@@ -157,7 +168,8 @@ def summarize(raw, age=0, *, submission=False):
         status = "Waiting for journal"
     else:
         status = "Observing"
-    return dict(status=status, schedule=schedule, nodes=nodes, seen=sorted(seen), events=events[-80:][::-1],
+    return dict(status=status, schedule=schedule, build=build, rules=rules,
+                nodes=nodes, seen=sorted(seen), events=events[-80:][::-1],
                 count=len(events), receipts=receipts, pending=len(pending), failures=failures,
                 invalid=invalid, final=final, partial=tail, elapsed_ms=round(elapsed/1000, 2))
 

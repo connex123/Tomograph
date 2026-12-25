@@ -4,7 +4,7 @@ This standalone experiment runs trusted code on a private disposable Virtax lab.
 
 ## Build
 
-Use the [native lab setup](README.md) on the dedicated x86-64 Linux host with the Rust toolchains pinned in the repository. The adapter embeds the control host's private IPv4 address at build time. From the checkout root, build in the default Cargo target directories.
+Use the [native lab setup](README.md) on the dedicated x86-64 Linux host with the Rust toolchains pinned in the repository. The adapter embeds the control host's private IPv4 address at build time. The commands below target the original 0.1.20 runtime. For rules 10 add `--features virtax-021` to the adapter build only. From the checkout root, build in the default Cargo target directories.
 
 ```sh
 rustup target add x86_64-unknown-linux-musl

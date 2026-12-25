@@ -5,9 +5,11 @@ Unknown metadata is discarded. No operator-provided text is copied into output.
 """
 
 if __package__:
-    from .verify_showcase import BUILD, SOURCES, oracle
+    from .control_room import LIVE_RULES, compatible
+    from .verify_showcase import SOURCES, oracle
 else:
-    from verify_showcase import BUILD, SOURCES, oracle
+    from control_room import LIVE_RULES, compatible
+    from verify_showcase import SOURCES, oracle
 
 ARMS = ("baseline", "submission")
 MAX_US = 420_000_000
@@ -42,6 +44,8 @@ def _match(row, template):
 
 
 def _continuity(data, n):
+    sdk = data["sdk"]
+    _check(sdk == "0.1.21" or (sdk == "0.1.15" and LIVE_RULES[data["build"]] == 9))
     timing = {k: _number(data["timings_ms"][k], 1, 690_000)
               for k in ("parent", "capture", "A", "B", "cold", "D", "cleanup")}
     timing["total"] = _number(data["timings_ms"]["total"], sum(timing.values()), 690_000)
@@ -50,7 +54,7 @@ def _continuity(data, n):
                    volatile_continuity=True, cold_distinct=True, branch_isolation=True,
                    late_restore=True, grades={"A": dict(observed=total+1, reward=0),
                                               "B": dict(observed=total, reward=1)})
-    return dict(schema="tomo.live.v1", build=BUILD, sdk="0.1.15", inventory_empty=True,
+    return dict(schema="tomo.live.v1", build=data["build"], sdk=sdk, inventory_empty=True,
                 verified=True, timings_ms=timing, witness=witness)
 
 
@@ -110,7 +114,7 @@ def _submission(data, mode, batch):
     scores, _ = oracle(batch)
     observed, expected = scores[mode], scores["correct"]
     hits = sum(x == y for x, y in zip(observed, expected))
-    return dict(schema="tomo.submission.v1", build=BUILD, inventory_empty=True,
+    return dict(schema="tomo.submission.v1", build=data["build"], inventory_empty=True,
                 batch_size=batch, source_sha256=SOURCES[mode], baseline=scores["buggy"],
                 expected=expected, observed=observed, passed=hits, reward=int(hits == 4),
                 execution_mode="parallel" if parallel else "serial", admission=admission,
@@ -125,8 +129,16 @@ def sanitize(data: dict, mode: str, batch: int) -> dict:
     _check(type(data) is dict and type(mode) is str)
     _check(mode == "continuity" or mode in SOURCES)
     try:
+        build = data["build"]
+        _check(type(build) is str and build in LIVE_RULES)
+        # Existing v1 reports carry a build; rules are mandatory on the
+        # inventory records. If a report includes rules they must agree too.
+        if "rules" in data:
+            _check(compatible(build, data["rules"]))
         template = (_continuity(data, batch) if mode == "continuity"
                     else _submission(data, mode, batch))
+        if "rules" in data:
+            template["rules"] = LIVE_RULES[build]
         return _match(data, template)
     except (KeyError, IndexError, TypeError):
         raise ValueError("malformed operator result") from None

@@ -123,7 +123,7 @@ pub fn audit(input: &str) -> Result<String, String> {
         if base.schema != "tomo.inventory.v1"
             || base.schema != now.schema
             || base.sdk != now.sdk
-            || base.sdk != "0.1.15"
+            || !matches!(base.sdk.as_str(), "0.1.15" | "0.1.21")
             || base.build.trim().is_empty()
             || base.build != now.build
             || base.rules != now.rules

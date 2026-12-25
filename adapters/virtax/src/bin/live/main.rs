@@ -170,7 +170,7 @@ async fn run(batch: u32) -> Result<Value> {
     let witness = outcome?;
     times.insert("total", start.elapsed().as_millis());
     Ok(
-        json!({"schema":"tomo.live.v1","build":"d9ad17fef3331ffd","sdk":"0.1.15",
+        json!({"schema":"tomo.live.v1","build":platform::BUILD,"sdk":tomo_inventory::SDK,
         "timings_ms":times,"inventory_empty":true,"verified":true,"witness":witness}),
     )
 }

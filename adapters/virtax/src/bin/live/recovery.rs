@@ -53,8 +53,7 @@ fn receipts(log: &str) -> Result<(String, String)> {
     let disk = d(2)["disk"].as_str().ok_or("missing disk")?;
     if machine.is_empty()
         || disk.is_empty()
-        || d(0)["build"] != BUILD
-        || d(0)["empty_reads"] != 2
+        || !tomo_inventory::matches_inventory(d(0))
         || d(1)["source"] != IMAGE
         || (1..7).any(|i| d(i)["role"] != "parent")
         || (2..7).any(|i| d(i)["disk"] != disk)
@@ -97,8 +96,7 @@ fn pending_disk(raw: &str) -> Result<String> {
         .as_str()
         .filter(|x| !x.is_empty())
         .ok_or("missing disk receipt")?;
-    if d(0)["build"] != BUILD
-        || d(0)["empty_reads"] != 2
+    if !tomo_inventory::matches_inventory(d(0))
         || d(1)["source"] != IMAGE
         || (1..5).any(|n| d(n)["role"] != "parent")
         || d(3)["disk"] != disk
@@ -241,7 +239,7 @@ mod tests {
     #[test]
     fn pending_boot_requires_an_exact_disk_chain() {
         let mut rows = vec![
-            json!({"stage":"observed","action":"inventory","details":{"build":BUILD,"empty_reads":2}}),
+            json!({"stage":"observed","action":"inventory","details":{"build":BUILD,"rules":tomo_inventory::RULES,"empty_reads":2}}),
             json!({"stage":"intent","action":"import_image","details":{"role":"parent","source":IMAGE}}),
             json!({"stage":"receipt","action":"import_image","details":{"role":"parent","disk":"d1"}}),
             json!({"stage":"observed","action":"disk_ready","details":{"role":"parent","disk":"d1"}}),
@@ -278,7 +276,7 @@ mod tests {
             ("receipt", "boot"),
             ("observed", "running"),
         ] {
-            rows.push(json!({"stage":stage,"action":action,"details":{"build":BUILD,"empty_reads":2,"role":"parent","source":IMAGE,"disk":"disk1","machine":"machine1","point":null,"restore":false,"nics":0}}).to_string());
+            rows.push(json!({"stage":stage,"action":action,"details":{"build":BUILD,"rules":tomo_inventory::RULES,"empty_reads":2,"role":"parent","source":IMAGE,"disk":"disk1","machine":"machine1","point":null,"restore":false,"nics":0}}).to_string());
         }
         let log = rows.join("\n") + "\n";
         assert!(receipts(&log).is_ok());

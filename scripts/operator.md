@@ -2,6 +2,8 @@
 
 One trusted operator can launch real experiments on the dedicated disposable Virtax lab. Use the [offline walkthrough](../docs/demo/) for public demos. The console runs on Linux with Python 3.10+ and SQLite 3.37+.
 
+The operator accepts Virtax 0.1.20 (build `d9ad17fef3331ffd`, rules 9) and 0.1.21 (build `8c7846ee18fee6db`, rules 10). Both inventory observations must agree on the exact pair. The driver report must match that build at completion and on replay. If it supplies a rules number, that must match too. Historical showcase evidence retains its original release pins.
+
 ## Connect privately
 
 Follow the [native driver setup](../adapters/virtax/) first. Confirm the lab is exclusive and empty. Keep the pinned binary, scripts and lab directory under trusted ownership. Set LIVE to the binary's absolute path and LAB_ROOT to the existing private directory shared with the native driver and recovery tools. It must be owned by the operator with mode 0700. Set VIRTAX_API and VIRTAX_API_KEY privately on the host. Run from the repository root.

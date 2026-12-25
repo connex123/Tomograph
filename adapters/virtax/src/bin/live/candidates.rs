@@ -176,7 +176,7 @@ pub async fn run(batch: u32) -> Result<Value, String> {
     let mut report = outcome?;
     report["schema"] = json!("tomo.live.candidates.v1");
     report["build"] = json!(BUILD);
-    report["sdk"] = json!("0.1.15");
+    report["sdk"] = json!(tomo_inventory::SDK);
     report["batch_size"] = json!(batch);
     report["branch_isolation"] = json!(true);
     report["inventory_empty"] = json!(true);

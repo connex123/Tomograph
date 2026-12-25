@@ -30,6 +30,12 @@ fn unique<'a>(rows: &[Candidate<'a>], disk: &str, token: &str) -> Result<&'a str
 
 pub async fn discover(client: &Client, disk: &str, token: &str) -> Result<String, String> {
     tokio::time::timeout(Duration::from_secs(60), async {
+        tomo_inventory::require_runtime(
+            &client
+                .version()
+                .await
+                .map_err(|_| "lost receipt version unavailable")?,
+        )?;
         let machines = client
             .machines()
             .list()

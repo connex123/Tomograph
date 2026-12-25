@@ -12,7 +12,7 @@ use std::{
 use tokio::time::timeout;
 use virtax::{Api, ApiKey, Arrival, Bytes, Client, DiskState, Phase, PointState, Size};
 
-pub const BUILD: &str = "d9ad17fef3331ffd";
+pub use tomo_inventory::BUILD;
 // BusyBox 1.37, Linux amd64 OCI manifest. Verify with scripts/verify_image.py.
 pub const IMAGE: &str = "docker.io/library/busybox@sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a";
 type R<T> = Result<T, String>;
@@ -98,7 +98,7 @@ fn endpoint(pin: Option<&str>, supplied: &str) -> R<Api> {
     if !ip.is_private() || supplied != format!("http://{ip}:7400") {
         return Err("explicit pinned private lab endpoint required".into());
     }
-    // Api::Own takes an IP only and the 0.1.15 client supplies port 7400.
+    // Api::Own takes an IP only and the pinned client supplies port 7400.
     ip.to_string()
         .parse()
         .map_err(|_| "invalid Virtax IP".into())
@@ -117,9 +117,7 @@ async fn sdk<T>(action: &str, op: impl IntoFuture<Output = Result<T, virtax::Err
 
 async fn empty(client: &Client) -> R<u32> {
     let version = sdk("version", client.version()).await?;
-    if version.build != BUILD || !version.differing.is_empty() || version.raise.is_some() {
-        return Err("unexpected, mixed or changing Virtax build".into());
-    }
+    tomo_inventory::require_runtime(&version)?;
     let counts = [
         sdk("list machines", client.machines().list()).await?.len(),
         sdk("list disks", client.disks().list()).await?.len(),
@@ -661,6 +659,7 @@ impl Lab {
         if self.closed {
             return Err("cleanup already attempted".into());
         }
+        tomo_inventory::require_runtime(&sdk("pre-cleanup version", self.client.version()).await?)?;
         self.closed = true;
         ordered_cleanup(
             self.machines.clone(),

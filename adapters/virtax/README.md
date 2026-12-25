@@ -2,10 +2,11 @@
 
 [Run the Rust worker continuity proof and reset control](PROOF.md)
 
-This independent Rust workspace pins the official virtax crate to 0.1.15, the version used in the initial API review. Its minimum Rust version is 1.100. The primary workspace remains on Rust 1.88. Enter this directory before running Cargo so rustup selects the adapter toolchain.
+This independent Rust workspace pins the official virtax crate to 0.1.21. Its minimum Rust version is 1.100. The primary workspace remains on Rust 1.88. Enter this directory before running Cargo so rustup selects the adapter toolchain.
 
 ```sh
 cargo test --locked
+cargo test --locked --features virtax-021
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
@@ -13,9 +14,15 @@ The tests require no cluster. For an authorized live inventory, inject VIRTAX_AP
 
 The reader checks the control version and lists machines, disks, networks and Points twice within one 30-second budget. It reports a stable ID-sorted view with dependency IDs, phase or storage state where applicable, build and rules. Changed reads, duplicate IDs or mixed builds fail. Two identical observations cannot establish that every resource is visible, that the view is atomic or that a resource belongs to this controller. This report must never authorize deletion or adoption. Verify cluster identity, release compatibility, label round-trip, permission scope and inventory visibility in G0 before wiring a trusted provider into recovery.
 
+## Runtime selection
+
+The default target remains Virtax 0.1.20 (d9ad17fef3331ffd, rules 9). For 0.1.21 (8c7846ee18fee6db, rules 10) append `--features virtax-021` to Cargo build commands and insert it before the argument separator on Cargo run. The SDK is 0.1.21 for both targets. Historical 0.1.15 recordings retain their original SDK metadata.
+
+Check `vx cluster version` before starting. A mixed cluster, pending raise or mismatched pair blocks inventory, live admission and recovery. Finish recovery before upgrading. Never edit the original journal to make it match the target. The [release notes](https://github.com/boxd-sh/virtax/releases/tag/v0.1.21) describe the irreversible rules change and storage fixes. Preserve a stopped, consistent backup of the entire isolated deployment before migration. Validate the new platform separately from the original recordings.
+
 ## Live experiment
 
-The separate `live` binary creates and removes real resources. Use an exclusive, empty, disposable [single-host lab](../../infra/) only. Build on the control host with TOMO_LAB_IPV4 set to its private address. An unpinned build refuses to connect. Verify the exact build identifier in platform.rs before deployment. The adapter uses the private HTTP API on port 7400, without transport encryption. Keep the endpoint on the same host and inaccessible from external clients. A pinned IP and matching software build do not authenticate a cluster.
+The separate `live` binary creates and removes real resources. Use an exclusive, empty, disposable [single-host lab](../../infra/) only. Build on the control host with TOMO_LAB_IPV4 set to its private address. An unpinned build refuses to connect. Verify the exact build and rules in src/lib.rs before deployment. The adapter uses the private HTTP API on port 7400, without transport encryption. Keep the endpoint on the same host and inaccessible from external clients. A pinned IP and matching software build do not authenticate a cluster.
 
 From this directory build as an unprivileged user without operator credentials.
 

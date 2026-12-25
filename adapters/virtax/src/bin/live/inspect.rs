@@ -19,12 +19,7 @@ async fn snapshot(
         .version()
         .await
         .map_err(|_| "recovery version unavailable")?;
-    if version.build != "d9ad17fef3331ffd"
-        || !version.differing.is_empty()
-        || version.raise.is_some()
-    {
-        return Err("unexpected cluster version during recovery".into());
-    }
+    tomo_inventory::require_runtime(&version)?;
     let machines = client
         .machines()
         .list()

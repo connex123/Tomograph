@@ -85,7 +85,7 @@ fn parse(raw: &str, cut: &str) -> Result<Checkpoint> {
     let point = id(8, "point")?;
     let frozen = id(9, "frozen_boot")?;
     let copy = id(11, "disk")?;
-    if d(0)["build"] != BUILD
+    if !tomo_inventory::matches_inventory(d(0))
         || d(1)["source"] != IMAGE
         || d(6)["machine"] != parent
         || (2..=6).any(|i| d(i)["disk"] != boot)

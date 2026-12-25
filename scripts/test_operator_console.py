@@ -24,14 +24,17 @@ class Console(unittest.TestCase):
         self.install()
         self.manager = Manager(self.root, self.driver)
 
-    def install(self, body=None):
+    def install(self, body=None, *, report_build="d9ad17fef3331ffd", receipts=None):
         if body is None:
             report = json.loads((Path(__file__).parents[1] / "docs/runs/native/reports.json").read_text())[0]
             report["private"] = "private-key"
+            report["build"] = report_build
+            report["sdk"] = "0.1.21"
+            receipts = journal() if receipts is None else receipts
             body = f"""
 import time, sys
 assert sys.argv[1:] == ["--live-disposable", "17"]
-open("lab.jsonl", "wb").write({b''.join(journal())!r})
+open("lab.jsonl", "wb").write({b''.join(receipts)!r})
 time.sleep(.3)
 print({json.dumps(report)!r})
 """
@@ -60,6 +63,30 @@ print({json.dumps(report)!r})
         (self.root / ("job-" + key) / "lab.jsonl").unlink()
         self.assertEqual(restart.status()["state"], "blocked")
         self.assertFalse(restart.start("continuity", 17, "b"*32))
+
+    def test_current_build_and_journal_replacement(self):
+        new = "8c7846ee18fee6db"
+        self.install(report_build=new, receipts=journal(build=new, rules=10))
+        key = "c"*32
+        self.assertTrue(self.manager.start("continuity", 17, key))
+        status = self.finish()
+        self.assertEqual(status["state"], "complete")
+        self.assertEqual(status["result"]["build"], new)
+        self.assertEqual(status["progress"]["rules"], 10)
+        # A valid historical journal is still wrong for the current report.
+        (self.root / ("job-" + key) / "lab.jsonl").write_bytes(b"".join(journal()))
+        restart = Manager(self.root, self.driver)
+        self.assertEqual(restart.status()["state"], "blocked")
+        self.assertIsNone(restart.status()["result"])
+        self.assertFalse(restart.start("continuity", 17, "d"*32))
+
+    def test_mismatched_report_blocked_before_persistence(self):
+        self.install(receipts=journal(build="8c7846ee18fee6db", rules=10))
+        self.assertTrue(self.manager.start("continuity", 17, "e"*32))
+        status = self.finish()
+        self.assertEqual(status["state"], "blocked")
+        self.assertIsNone(status["result"])
+        self.assertEqual(Manager(self.root, self.driver).status()["state"], "blocked")
 
     def test_failure_persists(self):
         self.install("raise SystemExit('private-error')")

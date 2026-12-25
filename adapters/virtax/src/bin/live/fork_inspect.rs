@@ -82,12 +82,7 @@ impl Expected<'_> {
 
     async fn snapshot(&self, c: &Client) -> Result<(u32, Vec<Machine>, Vec<Disk>, Point), String> {
         let version = c.version().await.map_err(|_| "fork version unavailable")?;
-        if version.build != "d9ad17fef3331ffd"
-            || !version.differing.is_empty()
-            || version.raise.is_some()
-        {
-            return Err("unexpected fork recovery build".into());
-        }
+        tomo_inventory::require_runtime(&version)?;
         let mut machines = c
             .machines()
             .list()

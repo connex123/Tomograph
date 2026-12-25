@@ -12,7 +12,7 @@ else:
     from control_room import summarize, server, snapshot
 
 
-def journal(schedule="continuity", reverse=False):
+def journal(schedule="continuity", reverse=False, *, build="d9ad17fef3331ffd", rules=9):
     lines = []
 
     def log(stage, action, **details):
@@ -49,7 +49,7 @@ def journal(schedule="continuity", reverse=False):
         pair("stop", machine="private-m-"+role)
         pair("remove_machine", machine="private-m-"+role)
 
-    inventory = dict(build="d9ad17fef3331ffd", rules=5, empty_reads=2)
+    inventory = dict(build=build, rules=rules, empty_reads=2)
     log("observed", "inventory", **inventory)
     launch("parent")
     log("intent", "capture", parent="private-m-parent")
@@ -82,6 +82,23 @@ def journal(schedule="continuity", reverse=False):
 
 
 class Room(unittest.TestCase):
+    def test_exact_live_releases_and_matching_boundaries(self):
+        old, new = "d9ad17fef3331ffd", "8c7846ee18fee6db"
+        for build, rules in [(old, 9), (new, 10)]:
+            for schedule in ["continuity", "serial", "parallel"]:
+                raw = b"".join(journal(schedule, build=build, rules=rules))
+                result = summarize(raw, submission=schedule != "continuity")
+                self.assertEqual(result["status"], "Final inventory empty")
+                self.assertEqual((result["build"], result["rules"]), (build, rules))
+        for build, rules in [(old, 10), (new, 9), ("private", 9), (old, 9.0),
+                             (new, "10"), (None, 10), (new, True), (old, None)]:
+            result = summarize(b"".join(journal(build=build, rules=rules)))
+            self.assertTrue(result["invalid"])
+            self.assertIsNone(result["build"])
+            self.assertNotIn("private", json.dumps(result))
+        mixed = journal()[:-1] + journal(build=new, rules=10)[-1:]
+        self.assertTrue(summarize(b"".join(mixed))["invalid"])
+
     def test_submission_modes(self):
         for mode, reverse in (("serial", False), ("parallel", True), ("parallel", False)):
             raw = b"".join(journal(mode, reverse))
@@ -99,7 +116,7 @@ class Room(unittest.TestCase):
                         raw.replace(b"remove_point", b"remove_disk"),
                         raw.replace(b'private-m-parent', b'private-d-parent', 1),
                         raw.replace(b'private-f', b'other', 1),
-                        raw.replace(b'"rules": 5', b'"rules": 6', 1),
+                        raw.replace(b'"rules": 9', b'"rules": 10', 1),
                         raw.replace(b'private-d-a', b'private-d-b', 1)):
             self.assertNotEqual(changed, raw)
             self.assertNotEqual(summarize(changed)["status"], "Final inventory empty")

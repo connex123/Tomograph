@@ -13,11 +13,11 @@ import threading
 from contextlib import closing
 
 if __package__:
-    from .control_room import snapshot, unique
+    from .control_room import compatible, snapshot, unique
     from .operator_http import server
     from .operator_result import sanitize
 else:
-    from control_room import snapshot, unique
+    from control_room import compatible, snapshot, unique
     from operator_http import server
     from operator_result import sanitize
 
@@ -25,6 +25,17 @@ else:
 POLICIES = {"buggy": ("none", "all"), "correct": ("event_id", "first"),
             "value": ("value", "first")}
 MODES = (*POLICIES, "continuity")
+
+
+def checked_result(raw, mode, batch, progress):
+    """Recheck the same receipt and driver binding on completion and replay."""
+    result = sanitize(json.loads(raw, object_pairs_hook=unique), mode, batch)
+    if (progress["status"] != "Final inventory empty"
+            or result["build"] != progress["build"]
+            or not compatible(result["build"], progress["rules"])
+            or result.get("execution_mode", "continuity") != progress["schedule"]):
+        raise ValueError("Driver report disagrees with journal")
+    return result
 
 
 def private_file(path):
@@ -112,15 +123,11 @@ class Manager:
                 subprocess.run(command, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=out,
                                stderr=err, check=True, timeout=780, pass_fds=(lock.fileno(),))
             progress = snapshot(work / "lab.jsonl", submission=mode != "continuity")
-            if progress["status"] != "Final inventory empty":
-                raise ValueError("Cleanup unconfirmed")
             with (work / "result.json").open("rb") as f:
                 raw = f.read(65537)
             if len(raw) > 65536:
                 raise ValueError("Oversized result")
-            result = sanitize(json.loads(raw, object_pairs_hook=unique), mode, batch)
-            if result.get("execution_mode", "continuity") != progress["schedule"]:
-                raise ValueError("Schedule disagrees with journal")
+            result = checked_result(raw, mode, batch, progress)
         except Exception:
             # Never expose subprocess errors, paths or private receipts to HTTP.
             result = None
@@ -149,10 +156,7 @@ class Manager:
             result = None
             if state == "complete":
                 try:
-                    result = sanitize(json.loads(output, object_pairs_hook=unique), mode, batch)
-                    if (progress["status"] != "Final inventory empty"
-                            or result.get("execution_mode", "continuity") != progress["schedule"]):
-                        state, result = "blocked", None
+                    result = checked_result(output, mode, batch, progress)
                 except (ValueError, TypeError, KeyError):
                     state = "blocked"
             return dict(state=state, mode=mode, batch=batch, progress=progress, result=result)

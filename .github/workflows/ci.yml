@@ -51,3 +51,5 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets --features virtax-021 -- -D warnings
+      - run: cargo test --locked --features virtax-021

@@ -19,9 +19,7 @@ async fn collect(client: &Client) -> Result<Value> {
         .version()
         .await
         .map_err(|_| "cluster version unavailable")?;
-    if version.build.is_empty() || !version.differing.is_empty() {
-        return Err("missing or mixed cluster builds");
-    }
+    tomo_inventory::require_runtime(&version)?;
     let mut rows = Records::new();
     for m in client
         .machines()
@@ -81,7 +79,7 @@ async fn collect(client: &Client) -> Result<Value> {
         )?;
     }
     Ok(
-        json!({"schema":"tomo.inventory.v1","sdk":"0.1.15","build":version.build,"rules":version.rules,"resources":rows,"atomic":false,"ownership_verified":false}),
+        json!({"schema":"tomo.inventory.v1","sdk":tomo_inventory::SDK,"build":version.build,"rules":version.rules,"resources":rows,"atomic":false,"ownership_verified":false}),
     )
 }
 
