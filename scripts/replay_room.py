@@ -4,18 +4,15 @@ from pathlib import Path
 
 if __package__:
     from .control_room import PAGE
+    from .verify_showcase import forks, unique
 else:
     from control_room import PAGE
+    from verify_showcase import forks, unique
 
 
 def render(data):
+    forks(data)
     events = data["events"]
-    if not events or len(events) != data["viewer"]["records"]:
-        raise ValueError("Incomplete trace")
-    if (events[-1][1:] != ["Inventory", "Final inventory", "observed"]
-            or data["viewer"]["statuses"][-1] != "Final inventory empty"
-            or data["viewer"]["pending"] or data["viewer"]["driver_exit"]):
-        raise ValueError("Missing final inventory evidence")
     source = PAGE.decode().split("async function update()")[0]
     source = source.replace("Control room · Read only", "Recorded run · Batch 37")
     source = source.replace("Connecting", "Recorded lifecycle")
@@ -65,5 +62,5 @@ step();
 
 if __name__ == "__main__":
     folder = Path(__file__).resolve().parents[1] / "docs/runs/forks"
-    data = json.loads((folder / "observations.json").read_text())
+    data = json.loads((folder / "observations.json").read_text(), object_pairs_hook=unique)
     (folder / "replay.html").write_text(render(data), encoding="utf-8")

@@ -68,26 +68,62 @@ def parent_drill(generation, schema="tomo.parent-recovery.v1"):
     return drill
 
 
-def trace_shape():
-    def step(role, action):
-        return [[role, action, stage] for stage in ("intent", "receipt")]
-
-    roles = ["Parent", "Fork A", "Fork B", "Cold C", "Restore D"]
+def trace_shape(schedule="continuity", *, first="Fork A", stopped=None):
+    """Expected transitions of one successful native driver execution."""
     shape = [["Inventory", "Inventory", "observed"]]
-    for role in roles:
-        shape.extend(step(role, "Import image" if role == "Parent" else "Copy disk"))
+
+    def step(role, action):
+        shape.extend([[role, action, stage] for stage in ("intent", "receipt")])
+
+    def prepare(role):
+        step(role, "Import image" if role == "Parent" else "Copy disk")
         shape.append([role, "Disk ready", "observed"])
-        shape.extend(step(role, "Boot" if role in ("Parent", "Cold C") else "Restore"))
+
+    def launch(role):
+        prepare(role)
+        step(role, "Boot" if role in ("Parent", "Cold C") else "Restore")
         shape.append([role, "Running", "observed"])
-        if role == "Parent":
-            shape.extend(step("Point", "Capture"))
-            shape.append(["Point", "Point ready", "observed"])
-    for role in reversed(roles):
-        shape.extend(step(role, "Stop"))
-        shape.extend(step(role, "Remove machine"))
-    for role in reversed(roles):
-        shape.extend(step(role, "Remove disk"))
-    shape.extend(step("Point", "Remove point"))
+
+    def remove(role):
+        # The driver skips stop if the provider already reports Stopped.
+        if stopped is None or role in stopped:
+            step(role, "Stop")
+        step(role, "Remove machine")
+
+    launch("Parent")
+    step("Point", "Capture")
+    shape.append(["Point", "Point ready", "observed"])
+    children = ["Fork A", "Fork B"]
+    if schedule == "continuity":
+        children.extend(["Cold C", "Restore D"])
+        for role in children:
+            launch(role)
+    elif schedule == "serial":
+        launch("Fork A")
+        remove("Fork A")
+        step("Fork A", "Remove disk")
+        children.remove("Fork A")
+        launch("Fork B")
+    elif schedule == "parallel":
+        for role in children:
+            prepare(role)
+        for role in children:
+            shape.append([role, "Restore", "intent"])
+        receipt_order = sorted(children, key=lambda role: role != first)
+        for role in receipt_order:
+            shape.append([role, "Restore", "receipt"])
+        for role in children:
+            shape.append([role, "Running", "observed"])
+    else:
+        raise ValueError("unknown lifecycle")
+
+    # Machines are pushed in receipt order. Disks retain preparation order.
+    machines = receipt_order if schedule == "parallel" else children
+    for role in reversed(["Parent", *machines]):
+        remove(role)
+    for role in reversed(["Parent", *children]):
+        step(role, "Remove disk")
+    step("Point", "Remove point")
     shape.append(["Inventory", "Final inventory", "observed"])
     return shape
 

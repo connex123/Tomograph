@@ -59,6 +59,14 @@ class Campaign(unittest.TestCase):
         self.assertIn("&lt;script&gt;", page)
         self.assertIn("left:50.000%", page)
 
+    def test_simulated_or_impossible_timing_rejected(self):
+        row = self.records[0]
+        for candidate in (dict(row, simulated=True),
+                          dict(row, witness=dict(row["witness"], source="simulated")),
+                          dict(row, timings_ms=dict(row["timings_ms"], total=1))):
+            with self.assertRaises(ValueError):
+                generate([candidate])
+
     def test_incomplete_or_mixed_campaign_rejected(self):
         for key, value in [("inventory_empty", False), ("verified", False),
                            ("source", "synthetic"), ("build", "other")]:

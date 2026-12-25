@@ -6,9 +6,9 @@ from pathlib import Path
 from statistics import median
 
 if __package__:
-    from .live_report import decode_witness, render, unique_object
+    from .live_report import decode_witness, marked_fixture, plausible_times, render, unique_object
 else:
-    from live_report import decode_witness, render, unique_object
+    from live_report import decode_witness, marked_fixture, plausible_times, render, unique_object
 
 
 STYLE = """
@@ -127,7 +127,7 @@ def generate(records):
         render(report)  # Reuse the single-run schema, numeric and timing guards.
         w = report["witness"]
         if (not report["verified"] or not report["inventory_empty"]
-                or "synthetic" in (report.get("source"), w.get("source"))
+                or marked_fixture(report) or not plausible_times(report)
                 or not (decode_witness(w) or (0, False))[1]):
             raise ValueError(f"Run {i} is incomplete, synthetic or inconsistent")
         if any(report[k] != records[0][k] for k in ("sdk", "build")):

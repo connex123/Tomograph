@@ -83,6 +83,19 @@ def format_ms(number):
     return f"{number:,} ms"
 
 
+def marked_fixture(value):
+    if isinstance(value, dict):
+        return (any(key in value for key in ("synthetic", "simulated"))
+                or value.get("source") in ("synthetic", "simulated")
+                or any(marked_fixture(v) for v in value.values()))
+    return isinstance(value, list) and any(marked_fixture(v) for v in value)
+
+
+def plausible_times(data):
+    times = data["timings_ms"]
+    return times["total"] >= sum(times[k] for k in PHASES) and all(times[k] > 0 for k in PHASES)
+
+
 def render(data):
     if not isinstance(data, dict) or data.get("schema") != "tomo.live.v1":
         raise ValueError("Expected tomo.live.v1")
@@ -103,9 +116,9 @@ def render(data):
     if not isinstance(witness, dict):
         raise ValueError("Expected witness object")
     decoded = decode_witness(witness)
-    synthetic = "synthetic" in (data.get("source"), witness.get("source"))
+    synthetic = marked_fixture(data)
     matched = decoded and decoded[1]
-    verified = matched and data["verified"] and data["inventory_empty"] and not synthetic
+    verified = matched and data["verified"] and data["inventory_empty"] and not synthetic and plausible_times(data)
     status = "Synthetic fixture" if synthetic else "Reported verified" if verified else "Review required"
     if matched:
         original = decoded[0]

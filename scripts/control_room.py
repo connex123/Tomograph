@@ -8,6 +8,11 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+if __package__:
+    from .verify_showcase import BUILD, trace_shape
+else:
+    from verify_showcase import BUILD, trace_shape
+
 ROLES = {"parent": "Parent", "a": "Fork A", "b": "Fork B", "cold": "Cold C", "d": "Restore D"}
 CREATES = {"import_image": "disk", "copy_disk": "disk", "boot": "machine",
            "restore": "machine", "capture": "point"}
@@ -29,6 +34,8 @@ def summarize(raw, age=0, *, submission=False):
     if submission:
         nodes = {key: nodes[key] for key in ("Parent", "Point", "Fork A", "Fork B")}
     owners, pending, events, seen, removed = {}, {}, [], set(), set()
+    bindings = {}
+    frozen = rules = schedule = None
     failures = receipts = elapsed = 0
     final = invalid = baseline = False
     tail = bool(raw and not raw.endswith(b"\n"))
@@ -52,24 +59,42 @@ def summarize(raw, age=0, *, submission=False):
             target = None
             if action in ("inventory", "final_inventory"):
                 role = "Inventory"
-                if d["empty_reads"] != 2:
+                if (type(d["empty_reads"]) is not int or d["empty_reads"] != 2
+                        or d["build"] != BUILD or type(d["rules"]) is not int
+                        or not 0 <= d["rules"] < 2**32):
                     raise ValueError
                 if action == "inventory":
                     if events:
                         raise ValueError
                     baseline = True
+                    rules = d["rules"]
                 else:
+                    if rules != d["rules"]:
+                        raise ValueError
                     final = True
             elif action in CLEANUP:
                 target = d[CLEANUP[action]]
                 role = owners[target]
+                kind = "machine" if action == "stop" else action.removeprefix("remove_")
+                if target != bindings[role, kind]:
+                    raise ValueError
             elif action in ("capture", "point_ready"):
                 role = "Point"
-                if action == "capture" and owners[d["parent"]] != "Parent":
+                if action == "capture" and d["parent"] != bindings["Parent", "machine"]:
                     raise ValueError
             else:
                 role = ROLES[d["role"]]
 
+            if action == "copy_disk" and stage == "intent":
+                if not frozen or d["source"] != frozen:
+                    raise ValueError
+            if action in ("boot", "restore"):
+                if d["disk"] != bindings[role, "disk"]:
+                    raise ValueError
+                if stage == "intent":
+                    expected = None if role == "Parent" else bindings["Point", "point"]
+                    if d["restore"] is not (action == "restore") or d["point"] != expected:
+                        raise ValueError
             key = (action, role)
             if stage == "intent":
                 if key in pending:
@@ -82,6 +107,9 @@ def summarize(raw, age=0, *, submission=False):
                     rid = d[CREATES[action]]
                     if not isinstance(rid, str) or not rid or rid in owners:
                         raise ValueError
+                    if rid == frozen or (role, CREATES[action]) in bindings:
+                        raise ValueError
+                    bindings[role, CREATES[action]] = rid
                     owners[rid] = role
                 elif action != "stop":
                     removed.add(target)
@@ -91,13 +119,17 @@ def summarize(raw, age=0, *, submission=False):
                 failures += 1
             elif action in ("disk_ready", "point_ready", "running"):
                 field = {"disk_ready": "disk", "point_ready": "point", "running": "machine"}[action]
-                if owners[d[field]] != role:
+                if bindings[role, field] != d[field]:
                     raise ValueError
                 if action == "running":
-                    if owners[d["disk"]] != role or d["nics"] != 0:
+                    if (bindings[role, "disk"] != d["disk"] or type(d["nics"]) is not int
+                            or d["nics"] != 0):
                         raise ValueError
                     seen.add(role)
                 elif action == "point_ready":
+                    frozen = d["frozen_boot"]
+                    if not isinstance(frozen, str) or not frozen or frozen in owners:
+                        raise ValueError
                     seen.add(role)
             label = action.replace("_", " ").capitalize()
             if role in nodes and action != "remove_disk":
@@ -111,14 +143,21 @@ def summarize(raw, age=0, *, submission=False):
     elif final and (tail or pending or not baseline or removed != set(owners) or seen != set(nodes)):
         status = "Incomplete lifecycle"
     elif final:
-        status = "Final inventory empty"
+        transitions = [event[1:] for event in events]
+        stopped = {role for role, action, _ in transitions if action == "Stop"}
+        modes = ("serial", "parallel") if submission else ("continuity",)
+        for mode in modes:
+            for first in (("Fork A", "Fork B") if mode == "parallel" else ("Fork A",)):
+                if transitions == trace_shape(mode, first=first, stopped=stopped):
+                    schedule = mode
+        status = "Final inventory empty" if schedule else "Incomplete lifecycle"
     elif raw and age >= 15:
         status = "Quiet · outcome unknown"
     elif not events:
         status = "Waiting for journal"
     else:
         status = "Observing"
-    return dict(status=status, nodes=nodes, seen=sorted(seen), events=events[-80:][::-1],
+    return dict(status=status, schedule=schedule, nodes=nodes, seen=sorted(seen), events=events[-80:][::-1],
                 count=len(events), receipts=receipts, pending=len(pending), failures=failures,
                 invalid=invalid, final=final, partial=tail, elapsed_ms=round(elapsed/1000, 2))
 

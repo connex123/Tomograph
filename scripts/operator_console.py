@@ -119,6 +119,8 @@ class Manager:
             if len(raw) > 65536:
                 raise ValueError("Oversized result")
             result = sanitize(json.loads(raw, object_pairs_hook=unique), mode, batch)
+            if result.get("execution_mode", "continuity") != progress["schedule"]:
+                raise ValueError("Schedule disagrees with journal")
         except Exception:
             # Never expose subprocess errors, paths or private receipts to HTTP.
             result = None
@@ -148,7 +150,8 @@ class Manager:
             if state == "complete":
                 try:
                     result = sanitize(json.loads(output, object_pairs_hook=unique), mode, batch)
-                    if progress["status"] != "Final inventory empty":
+                    if (progress["status"] != "Final inventory empty"
+                            or result.get("execution_mode", "continuity") != progress["schedule"]):
                         state, result = "blocked", None
                 except (ValueError, TypeError, KeyError):
                     state = "blocked"

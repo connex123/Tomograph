@@ -12,8 +12,9 @@ else:
     from control_room import summarize, server, snapshot
 
 
-def journal():
+def journal(schedule="continuity", reverse=False):
     lines = []
+
     def log(stage, action, **details):
         event = dict(elapsed_us=len(lines)*1000, stage=stage, action=action, details=details)
         lines.append(json.dumps(event).encode()+b"\n")
@@ -22,29 +23,87 @@ def journal():
         for stage in ("intent", "receipt"):
             log(stage, action, **details)
 
-    log("observed", "inventory", empty_reads=2)
-    roles = ("parent", "a", "b", "cold", "d")
-    for role in roles:
-        m = "private-m-" + role
-        d = "private-d-" + role
-        pair("import_image" if role == "parent" else "copy_disk", role=role, disk=d)
-        log("observed", "disk_ready", role=role, disk=d)
-        pair("boot" if role in ("parent", "cold") else "restore", role=role, machine=m, disk=d)
-        log("observed", "running", role=role, machine=m, disk=d, nics=0)
-        if role == "parent":
-            pair("capture", parent=m, point="private-p")
-            log("observed", "point_ready", point="private-p", frozen_boot="private-f")
-    for role in reversed(roles):
+    def disk(role):
+        action = "import_image" if role == "parent" else "copy_disk"
+        log("intent", action, role=role, source="image" if role == "parent" else "private-f")
+        log("receipt", action, role=role, disk="private-d-"+role)
+        log("observed", "disk_ready", role=role, disk="private-d-"+role)
+
+    def machine(role, stage):
+        restore = role not in ("parent", "cold")
+        action = "restore" if restore else "boot"
+        data = dict(role=role, disk="private-d-"+role)
+        if stage == "intent":
+            log(stage, action, **data, point=None if role == "parent" else "private-p", restore=restore)
+        elif stage == "receipt":
+            log(stage, action, **data, machine="private-m-"+role)
+        else:
+            log(stage, "running", **data, machine="private-m-"+role, nics=0)
+
+    def launch(role):
+        disk(role)
+        for stage in ("intent", "receipt", "observed"):
+            machine(role, stage)
+
+    def remove(role):
         pair("stop", machine="private-m-"+role)
         pair("remove_machine", machine="private-m-"+role)
-    for role in reversed(roles):
+
+    inventory = dict(build="d9ad17fef3331ffd", rules=5, empty_reads=2)
+    log("observed", "inventory", **inventory)
+    launch("parent")
+    log("intent", "capture", parent="private-m-parent")
+    log("receipt", "capture", parent="private-m-parent", point="private-p")
+    log("observed", "point_ready", point="private-p", frozen_boot="private-f")
+    if schedule == "parallel":
+        roles = ["a", "b"]
+        for role in roles:
+            disk(role)
+        for stage in ("intent", "receipt", "observed"):
+            for role in (roles[::-1] if reverse and stage == "receipt" else roles):
+                machine(role, stage)
+    elif schedule == "serial":
+        launch("a")
+        remove("a")
+        pair("remove_disk", id="private-d-a")
+        launch("b")
+        roles = ["b"]
+    else:
+        roles = ["a", "b", "cold", "d"]
+        for role in roles:
+            launch(role)
+    for role in reversed(["parent", *(roles[::-1] if reverse else roles)]):
+        remove(role)
+    for role in reversed(["parent", *roles]):
         pair("remove_disk", id="private-d-"+role)
     pair("remove_point", id="private-p")
-    log("observed", "final_inventory", empty_reads=2)
+    log("observed", "final_inventory", **inventory)
     return lines
 
 
 class Room(unittest.TestCase):
+    def test_submission_modes(self):
+        for mode, reverse in (("serial", False), ("parallel", True), ("parallel", False)):
+            raw = b"".join(journal(mode, reverse))
+            result = summarize(raw, submission=True)
+            self.assertEqual(result["status"], "Final inventory empty")
+            self.assertEqual(result["schedule"], mode)
+            self.assertNotEqual(summarize(raw)["status"], "Final inventory empty")
+
+    def test_inconsistent_lifecycle_never_completes(self):
+        lines = journal()
+        raw = b"".join(lines)
+        for changed in (b"".join(x for x in lines if b"disk_ready" not in x),
+                        raw.replace(b'"restore"', b'"boot"'),
+                        raw.replace(lines[6], lines[6]*2),
+                        raw.replace(b"remove_point", b"remove_disk"),
+                        raw.replace(b'private-m-parent', b'private-d-parent', 1),
+                        raw.replace(b'private-f', b'other', 1),
+                        raw.replace(b'"rules": 5', b'"rules": 6', 1),
+                        raw.replace(b'private-d-a', b'private-d-b', 1)):
+            self.assertNotEqual(changed, raw)
+            self.assertNotEqual(summarize(changed)["status"], "Final inventory empty")
+
     def test_redaction_and_complete_trace(self):
         result = summarize(b"".join(journal()))
         self.assertEqual(result["status"], "Final inventory empty")
