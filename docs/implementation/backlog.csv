@@ -1,0 +1,36 @@
+id,owner,requires,runner,deliverable
+F01,integration,,local,Lock build layout and CI with minimal CLI
+F02,integration,F01,local,Version contracts and validate golden event fixtures
+P01,platform,F02,cluster,Pin SDK and read-only inventory
+P02,fixture,F02,local,Worker and transient client with cold restart test
+P03,evidence,F02,local,Independent continuity checker and corrupted controls
+P04,platform,P01 P02 P03,kvm,Qualify host and bounded probe with cleanup
+P05,platform,P04 P03,kvm,Native five-machine matrix twice
+P06,evidence,P05,kvm,Independent replay and deliberate reset
+R1,controller,F02,local,Journal durability and idempotency properties
+R2,controller,R1,local,Reconcile delayed and duplicate provider effects in fake
+R3,controller,R2 P01,local,Independent inventory diff and safe GC planner
+R4,controller,R3 P06,kvm,Crash campaign and sentinel verification
+G3-01,guest,F02,local,Native guest socket harness
+G3-02,guest,G3-01 R1,local,Generation fencing and wake protocol
+G3-03,guest,G3-02,local,Command bounds and cleanup fallback
+G3-04,guest,G3-03 R4,kvm,Live guest suite including checkpoint barrier and fork
+G4-01,inspection,R4,kvm,Prove expendable copies and device behavior
+G4-02,inspection,F02,local,Independent manifests and bounded scanner tests
+G4-03,inspection,G4-01 G4-02 G3-04,kvm,Extract exact bytes and run E3
+G5-01,grading,F02 P02,local,Policy and independently tested numeric oracle
+G5-02,grading,G5-01 G4-03,kvm,Isolated grading and transfer validation
+G5-03,grading,G5-02,kvm,Complete E4 controls and repeatability
+H61,host,R4,kvm,Qualify sibling attribution on real host
+H62,host,H61,kvm,Counters and optional probes with fault tests
+H63,host,H62 G3-04,kvm,Shadow policy then confirmed containment and E5
+H71,scheduler,F02,local,Trace-driven deterministic admission simulator
+H72,scheduler,H71 H62 G3-04,kvm,Reversible hibernation and E7
+H73,scheduler,H72 H63 G5-03,kvm,Controlled isolation and E6
+V01,evidence,P03 R1,local,Offline verifier and mutation suite
+V02,integration,V01 G5-03 H63,kvm,Governed proof and crash replay including E1 and E2
+V03,evidence,V02 H73,kvm,Freeze and rerun E1 through E8 on release candidate
+L01,research,V01 G5-01,local,Search and intervention test harness
+L02,research,L01 V02,kvm,Paired live history intervention experiment
+V04,release,V03,second-host,Independent offline reproduction and bundle review
+V05,release,V04,local,Prepare release and hand-in materials for review

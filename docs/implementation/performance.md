@@ -1,0 +1,44 @@
+# G6–G7 | Resource accounting, containment and scheduling
+
+**Goal.** Keep interactive work responsive while completing useful grading work under the same host limits. Give each budget decision a measurement source, a known uncertainty and a reversible deployment path.
+
+**Ownership.** The host team owns the collector, optional Aya probes, policy library and E5–E7 workloads. The controller team owns all Virtax mutations, generation checks, journal writes and resource retention. The evidence team owns stable event schemas and independent report generation. Start recorded-trace tests once schemas agree. Real enforcement requires G0 host capabilities, G1 independent forks, G2 crash recovery and G3 command identity. Run E6 with the real G5 grading path.
+
+## Integration contract
+
+| Record | Required fields | Consumer behavior |
+|---|---|---|
+| Binding | worker, boot ID, machine ID, generation, cgroup ID, PID and start time, thread roles, validity interval | Invalidate on replacement, migration or membership drift |
+| Sample | binding, monotonic interval, sequence, source, counter name, units, cumulative value, coverage, dropped count | A gap, reset or unknown source invalidates the affected delta |
+| Decision | policy version, machine generation, triggering sample IDs, threshold, action, reason, deadline, request ID | Controller checks current ownership, state and generation under its writer lock |
+| Outcome | request ID, acceptance, observed phase and time, error, evidence references | Complete only on observed phase. Reconcile uncertain outcomes through G2 |
+
+Compare timestamps only within the same clock domain. Capture controller-side monotonic receipt times for remote observations. Store thresholds and configuration in the run manifest. Keep the privileged loader separate from policy evaluation. Expose a read-only stream to the CLI.
+
+## G6 | Prove attribution before acting
+
+**H61 — Build the host capability probe.** Extend the doctor report with cgroup v2 effective controllers, delegated scope, PSI, CPU topology, tracepoint formats, BTF, worker process membership and storage device mapping. Run two sibling VMs through quiet, A-only, B-only and simultaneous phases with bounded CPU and file workloads. Compare CPU deltas with independent process accounting over the same window. Require a stable exclusive boundary, correct active branch and quantified residuals. Predeclare tolerances from an idle calibration and independent timer resolution before scored runs. Shared backend writes stay host-level. No per-VM enforcement from unvalidated attribution.
+
+**H62 — Ship counters first.** Export CPU time, memory, pressure and controller outcomes without BPF. Add KVM exit counts and scheduler latency separately behind capabilities. Track wakeups and runnable preemption across CPUs. Aggregate in bounded maps and emit transitions only. Inject PID reuse, out-of-order samples, dropped notifications, missing probes and counter resets. Verify no stale decision reaches a replacement VM. Recheck cumulative counters on a timer even when events disappear. Preserve wall deadlines during telemetry loss. Exclude TAP filters, scheduler replacement and external guest memory write protection.
+
+**H63 — Implement the budget circuit breaker.** Start with explicit CPU-time and elapsed-time budgets on finite workloads. Shadow mode records decisions without acting. Enforced mode sends one durable pause intent per machine generation and breach, confirms pause, requests a bounded forensic capture, then stops under the retention policy. A failed pause triggers bounded stop. A failed capture leaves an evidence gap. Neither case may claim a completed capture. Test duplicate notifications, a controller restart during pause, an unavailable collector and an under-budget sibling. Require confirmed containment, zero wrong-target actions, independent sibling progress and no duplicate captures. A stalled guest response alone cannot confirm a pause.
+
+**E5 — Measure each cost.** Pair native Virtax, Tomograph without collection, counters, incremental probe sets and full policy on identical work. Measure monitoring overhead against Tomograph without collection using host CPU seconds per fixed completed job. Publish the native comparison separately. For polling, bracket threshold crossing between the last below-budget and first over-budget sample. Report the conservative upper bound from the earlier sample to confirmed pause, CPU overshoot, misses, false stops, capture readiness and cleanup separately. Engineering targets are below 100 ms p99 containment and below 2% monitoring CPU overhead. Suppress either headline when sample support or uncertainty is inadequate.
+
+## G7 | Improve admission and residency
+
+**H71 — Implement a deterministic policy simulator.** Replay timestamped arrivals, completions, memory observations and delayed lifecycle outcomes. Begin with bounded admission, a fair grading queue and reserved capacity for the controller and Inspector. Record the exact policy version and every decision. With incomplete memory data, reduce admission. Test that a busy, pinned, capturing or grading machine is never evicted, simultaneous admission cannot double-spend a reservation, and grading progresses under sustained interactive load.
+
+**H72 — Add reversible hibernation.** Compare idle LRU against predicted reclaimed bytes per wake cost. Estimate savings from measured host memory change after stabilization during isolated trials. Treat private dirty pages as a predictor. Require sustained pressure, separate recovery threshold, cooldown, pool-space reserve and bounded in-flight operations. Reserve capacity before wake and verify the G1 volatile witness plus G3 fresh session before dispatch. Exercise failed wake, insufficient pool space, oscillating pressure and cancellation. Reject any policy that loses a branch or repeatedly cycles a machine during cooldown.
+
+**H73 — Test isolation incrementally.** Compare default scheduling, bounded grading alone, then supported CPU partitioning. Confirm effective masks, sibling-core placement and worker responsiveness. Add I/O throttling only where a controlled test demonstrates the intended tier alone is constrained. Keep shared storage helpers untouched. Restore prior settings on teardown and verify effective state after interruption.
+
+**E6 — Interactive load.** Replay identical scheduled arrivals, including overload and recovery. Time from intended arrival through completion. Keep failures, queue depths, unfinished work and grading throughput visible. Require lower interactive p99 with at least 95% of baseline grading throughput and no increased failure rate for a performance claim. A growing backlog invalidates a sustainable-throughput claim.
+
+**E7 — Memory pressure.** Compare resident-only admission, LRU and measured-reclaim policies at identical RAM and pool limits. Sweep branch counts until the declared safe admission limit. Report correct completed turns/minute, retained versus runnable counts, wake latency, queue delay, PSI, memory and pool use. Do not count suspended state as running capacity. Retain the simpler policy if improvements are inconclusive.
+
+## Review package and release decision
+
+Freeze workload seeds, offered load, host fingerprint, warmup, sample size, thresholds and analysis after a separate pilot. Pair randomized arms within host runs. Aim for at least 10,000 turns per arm for E6 tail estimates, with multiple independent runs. Bootstrap paired differences across independent runs. Publish individual observations for sparse lifecycle operations. Include raw samples, missing-data reasons, policy traces, independent inventory deltas, generated tables and a deterministic replay test.
+
+Release only validated capabilities. Any branch corruption, stale action, unrelated cleanup or fabricated attribution blocks the affected path. A missed speed target removes that claim. Default to the simplest verified configuration, with one switch per optional feature and a tested return to baseline.
