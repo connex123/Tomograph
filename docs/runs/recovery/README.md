@@ -1,5 +1,24 @@
 # Live recovery and randomized branch tests
 
+## Parallel restores with protected resources
+
+[Driver fbecdbf](https://github.com/connex123/Tomograph/commit/fbecdbfa00926a10ab7ac9135da50e2cad089514) · [Redacted records](pair-021.json) · [Run the drill](../../../adapters/virtax/README.md#interrupted-parallel-restores-with-a-protected-vm-and-point)
+
+The experiment dispatched both restores from one Point on Virtax 0.1.21. Both SDK requests succeeded. The driver deliberately omitted one receipt before sealing the checkpoint. The harness killed the driver after 19 events, then ran a command on the sibling whose receipt was saved. Each trial finished with two restore dispatches and 44 private native events. The CLI harness recorded its separate resource lifecycle outside those totals.
+
+| Missing receipt | Sibling answered after SIGKILL | Reconciled operation | Protected VM retained memory | Retained Point restored a child | Replay |
+|---|---|---|---|---|---|
+| A | B | 17 | Yes | Yes | Refused |
+| B | A | 18 | Yes | Yes | Refused |
+
+After each crash, the CLI harness created a separate disposable VM and captured its Point. It recorded the machine, its boot disk, the Point and its frozen disk in a private file. The recovering driver checked two matching inventories, identified the missing sibling by the run, role, machine shape and assigned boot disk, and completed its original operation. Cleanup removed the experiment's resources, including both siblings. Two more driver observations confirmed that the four protected IDs remained.
+
+The CLI independently checked the surviving inventory. The protected VM answered a fresh question with its original in-memory marker. A new child restored from its Point returned the same marker. Only then did the harness remove its own resources and check for an empty lab twice.
+
+The same driver also passed the twelve earlier crash scenarios again. The fourteen runs together recorded 141 native operations and 371 events. Totals exclude CLI-created guard and verification resources. The final external check found zero machines, disks, Points and networks.
+
+**Scope.** These trials cover a lost local receipt when both provider requests succeeded. A failed provider request, a crash before checkpoint sealing and an unrecognized third-party resource still require separate handling. The protected VM was an explicitly registered test workload created after the crash. The experiment never used an existing customer VM.
+
 ## Missing deletion receipts on Virtax 0.1.21
 
 [Driver 653edb6](https://github.com/connex123/Tomograph/commit/653edb6f44a0f6f57f5602d04fcfc54f3bb89390) · [Redacted run records](removal-021.json) · [Reproduction guide](../../../adapters/virtax/README.md#fork-recovery-and-candidate-grading)

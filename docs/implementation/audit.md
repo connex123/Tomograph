@@ -1,6 +1,8 @@
 # Engineering audit · release blocked
 
-**R4 follow-up at 653edb6.** [Twelve live interruptions](../runs/recovery/#missing-deletion-receipts-on-virtax-0121) include three lost removal receipts. The driver reconciled each original operation from the exact surviving inventory. R4 still needs partial sibling failure, arbitrary pre-checkpoint interruption, retained Point and live VM controls. G2 remains open.
+**R4 follow-up at fbecdbf.** [Two protected pair trials](../runs/recovery/#parallel-restores-with-protected-resources) recovered a missing A or B receipt after concurrent restores. A separately created VM remained responsive through experiment cleanup and its retained Point launched a child with the same volatile marker. This covers partial receipt loss at a sealed boundary. Actual provider-side sibling failure, arbitrary interruption and storage failure remain open under G2.
+
+**R4 follow-up at 653edb6.** [Twelve live interruptions](../runs/recovery/#missing-deletion-receipts-on-virtax-0121) include three lost removal receipts. The driver reconciled each original operation from the exact surviving inventory. At that revision R4 still needed partial sibling failure, arbitrary pre-checkpoint interruption, retained Point and live VM controls. G2 remains open.
 
 **R4 follow-up at 8a482ee.** [Nine live crash trials](../runs/recovery/#seven-fork-interruptions-and-two-parent-controls) cover lost restore and boot receipts, confirmed child and disk removals, three storage readiness boundaries and two running machines. Foreign disks caused refusal in two trials. At that revision G2 remained open for unacknowledged deletion, arbitrary interruption, partial siblings and the full VM and retained-Point controls.
 
