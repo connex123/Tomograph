@@ -35,21 +35,36 @@ awk -v mode="$1" '$2 == "/" && $3 == "ext4" && index($4, mode ",") == 1 { print 
 }
 
 pub(super) async fn write(lab: &Lab, parent: &str, side: &str) -> Result<()> {
-    // Fixed arguments, never shell interpolation of source code.
+    // Only the source changes between captures. Never evaluate its bytes.
     let cmd = Exec::new([
         "sh",
         "-ec",
-        r#"umask 022
-printf '%s' "$1" > /solution.py
-printf '%s' "$2" > /test_solution.py
-chmod 0644 /solution.py /test_solution.py
+        r#"umask 077
+if [ "$1" = left ]; then
+    test ! -L /opt
+    if [ ! -e /opt ]; then mkdir /opt; fi
+    test -d /opt
+    mkdir /opt/deps
+    mkdir /testbed
+    mkdir /testbed/tests
+    chmod 0755 /opt /opt/deps /testbed /testbed/tests
+    printf '%s' "$2" > /testbed/tests/test_solution.py
+    chmod 0644 /testbed/tests/test_solution.py
+    printf 'frozen\n' > /testbed/.policy
+    chmod 0600 /testbed/.policy
+fi
+cat > /testbed/solution.py
+chmod 0644 /testbed/solution.py
+cat /testbed/solution.py /testbed/tests/test_solution.py /testbed/.policy
 "#,
         "fixture",
-        source(side)?,
+        side,
         TEST,
     ]);
-    if !exec(&lab.client, parent, cmd, vec![]).await?.is_empty() {
-        return Err("unexpected fixture output".into());
+    let input = source(side)?.as_bytes();
+    let readback = exec(&lab.client, parent, cmd, input.to_vec()).await?;
+    if readback != [input, TEST.as_bytes(), b"frozen\n"].concat() {
+        return Err("task fixture readback mismatch".into());
     }
     Ok(())
 }
@@ -57,6 +72,9 @@ chmod 0644 /solution.py /test_solution.py
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Files {
+    scope: String,
+    source_sha256: String,
+    source_bytes: u64,
     marker: String,
     source: String,
     test: String,
@@ -65,17 +83,78 @@ struct Files {
 }
 
 fn checked(raw: &[u8], side: &str) -> Result<Value> {
+    let input = source(side)?.as_bytes();
     let data: Files = serde_json::from_slice(raw).map_err(|_| "scanner output malformed")?;
     if raw.first() != Some(&b'{')
         || data.needs_recovery
         || data.marker != side
-        || data.source != source(side)?
+        || data.scope != "task-v1"
+        || data.source.as_bytes() != input
+        || data.source_bytes != input.len() as u64
+        || data.source_sha256 != format!("{:x}", Sha256::digest(input))
         || data.test != TEST
         || !(1..=16 * 1024 * 1024).contains(&data.bytes_read)
     {
         return Err("selected files or read budget mismatch".into());
     }
     Ok(json!(data))
+}
+
+// Bind this inspector and its serials to the ordered, private Point
+// lineage. No provider IDs are added to the public report.
+fn check_lineage(trace: &[Value], id: &str, round: u8) -> Result<()> {
+    let bad = "inspector source mismatch";
+    let (role, roles) = match round {
+        1 => ("inspector", ["left", "right"]),
+        2 => ("inspector2", ["left2", "right2"]),
+        _ => return Err(bad.into()),
+    };
+    let one = |stage: &str, action: &str, label: &str| -> Result<&Value> {
+        let mut matches = trace.iter().filter(|e| {
+            e["stage"] == stage && e["action"] == action && e["details"]["role"] == label
+        });
+        let row = matches.next().ok_or(bad)?;
+        if matches.next().is_some() {
+            return Err(bad.into());
+        }
+        Ok(&row["details"])
+    };
+    let running = one("observed", "running", role)?;
+    let boot = one("receipt", "boot", role)?;
+    if id.is_empty()
+        || running["machine"] != id
+        || boot["machine"] != id
+        || running["disk"] != boot["disk"]
+    {
+        return Err(bad.into());
+    }
+    let mut frozen = trace
+        .iter()
+        .filter(|e| e["stage"] == "observed" && e["action"] == "point_ready")
+        .map(|e| &e["details"]["frozen_boot"]);
+    let mut ids = std::collections::BTreeSet::new();
+    for (serial, label) in ["left", "right"].into_iter().zip(roles) {
+        let origin = frozen.next().ok_or(bad)?;
+        let intent = one("intent", "copy_disk", label)?;
+        let receipt = one("receipt", "copy_disk", label)?;
+        let disk = &running[serial];
+        if ![origin, disk]
+            .iter()
+            .all(|v| v.as_str().is_some_and(|v| !v.is_empty() && ids.insert(v)))
+            || intent["source"] != *origin
+            || intent["operation"].as_u64().is_none()
+            || intent["operation"] != receipt["operation"]
+            || receipt["disk"] != *disk
+            || boot[serial] != *disk
+            || one("observed", "disk_ready", label)?["disk"] != *disk
+        {
+            return Err(bad.into());
+        }
+    }
+    if frozen.next().is_some() {
+        return Err(bad.into());
+    }
+    Ok(())
 }
 
 async fn inspect(
@@ -85,6 +164,7 @@ async fn inspect(
     digest: &str,
     round: u8,
 ) -> Result<Value> {
+    check_lineage(&lab.trace, id, round)?;
     worker::install(lab, id, scanner.to_vec()).await?;
     let before = attachment::sample(lab, id).await?;
     let mut files = json!({});
@@ -146,7 +226,7 @@ async fn trial(lab: &mut Lab, scanner: Vec<u8>) -> Result<Value> {
     if original["files"] != repeated["files"] {
         return Err("fresh copy observations differ".into());
     }
-    Ok(json!({"schema":"tomo.files.v1","rounds":[original,repeated]}))
+    Ok(json!({"schema":"tomo.files.v2","rounds":[original,repeated]}))
 }
 
 pub async fn run(path: &str, digest: &str) -> Result<Value> {
@@ -170,12 +250,73 @@ pub async fn run(path: &str, digest: &str) -> Result<Value> {
 mod tests {
     use super::*;
     #[test]
+    fn private_copies_match_their_point_and_inspector() {
+        let mut rows = vec![];
+        let row = |stage: &str, action: &str, details: Value| json!({"stage":stage,"action":action,"details":details});
+        for id in ["f1", "f2"] {
+            rows.push(row("observed", "point_ready", json!({"frozen_boot":id})));
+        }
+        for (role, disk, origin, operation) in [("left2", "l", "f1", 30), ("right2", "r", "f2", 33)]
+        {
+            rows.push(row(
+                "intent",
+                "copy_disk",
+                json!({"role":role,"source":origin,"operation":operation}),
+            ));
+            rows.push(row(
+                "receipt",
+                "copy_disk",
+                json!({"role":role,"disk":disk,"operation":operation}),
+            ));
+            rows.push(row(
+                "observed",
+                "disk_ready",
+                json!({"role":role,"disk":disk}),
+            ));
+        }
+        let inspector =
+            json!({"role":"inspector2","machine":"m","disk":"b","left":"l","right":"r"});
+        rows.push(row("receipt", "boot", inspector.clone()));
+        rows.push(row("observed", "running", inspector));
+        check_lineage(&rows, "m", 2).unwrap();
+        assert!(check_lineage(&rows, "other", 2).is_err());
+        assert!(check_lineage(&rows, "m", 1).is_err());
+        for (i, key, value) in [
+            (2, "source", "f2"),
+            (3, "disk", "r"),
+            (8, "left", "r"),
+            (9, "right", "l"),
+        ] {
+            let mut changed = rows.clone();
+            changed[i]["details"][key] = json!(value);
+            assert!(check_lineage(&changed, "m", 2).is_err());
+        }
+        rows.push(rows[3].clone());
+        assert!(check_lineage(&rows, "m", 2).is_err());
+    }
+
+    #[test]
     fn require_exact_files_and_bounded_reads() {
-        let sample = json!({"marker":"left","source":BUG,"test":TEST,"bytes_read":4096,"needs_recovery":false});
+        let sample = json!({"marker":"left","source":BUG,"test":TEST,"bytes_read":4096,"needs_recovery":false,
+            "scope":"task-v1","source_bytes":66,"source_sha256":"bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b"});
+        let right = json!({"marker":"right","source":REPAIR,"test":TEST,"bytes_read":4096,"needs_recovery":false,
+            "scope":"task-v1","source_bytes":59,"source_sha256":"3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170"});
+        assert_eq!(
+            checked(right.to_string().as_bytes(), "right").unwrap(),
+            right
+        );
         let raw = sample.to_string();
         assert_eq!(checked(raw.as_bytes(), "left").unwrap(), sample);
         assert!(checked(raw.as_bytes(), "right").is_err());
         for (field, value) in [
+            ("scope", json!("task-v2")),
+            ("source_bytes", json!(65)),
+            ("source_bytes", json!(66.0)),
+            ("source_sha256", right["source_sha256"].clone()),
+            (
+                "source_sha256",
+                json!(sample["source_sha256"].as_str().unwrap().to_uppercase()),
+            ),
             ("source", json!(REPAIR)),
             ("marker", json!("right")),
             ("test", json!("assert retry_total == 50404\n")),

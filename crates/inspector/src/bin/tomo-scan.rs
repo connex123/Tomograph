@@ -1,7 +1,8 @@
-//! Read three fixed paths from a quiescent, trusted inspector attachment.
+//! Check the exact task-v1 tree from a quiescent, trusted inspector attachment.
 //! The CLI only accepts whole virtio block devices. Never mount or execute input.
 use ext4_view::{Ext4, Ext4Read, FileType};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{
     cell::Cell,
     error::Error,
@@ -21,6 +22,9 @@ const MAX_SIZE: u64 = 10 * 1024 * MIB;
 struct Report {
     marker: String,
     source: String,
+    source_sha256: String,
+    source_bytes: usize,
+    scope: &'static str,
     test: String,
     bytes_read: u64,
     needs_recovery: bool,
@@ -136,10 +140,43 @@ fn device(path: &str, slot: &str, size: u64) -> Result<File> {
     Ok(file)
 }
 
-fn fixture(fs: &Ext4, path: &str) -> Result<String> {
-    // Each path is a single fixed root child. Never resolve an intermediate link.
+// Check each parent before looking up any child. The root and /opt may
+// contain unrelated system files. Only the two protected trees are closed.
+fn directory(fs: &Ext4, path: &str, children: Option<&[&str]>) -> Result<()> {
     let meta = fs.symlink_metadata(path).map_err(|_| "lookup")?;
-    if meta.file_type() != FileType::Regular || meta.mode() != 0o644 || meta.len() > 512 {
+    if !meta.is_dir() || meta.mode() != 0o755 || meta.uid() != 0 || meta.gid() != 0 {
+        return Err("metadata");
+    }
+    if let Some(children) = children {
+        let mut missing = children.to_vec();
+        for item in fs.read_dir(path).map_err(|_| "directory")? {
+            let entry = item.map_err(|_| "directory")?;
+            let name = entry.file_name();
+            let bytes: &[u8] = name.as_ref();
+            if matches!(bytes, b"." | b"..") {
+                continue;
+            }
+            let index = missing
+                .iter()
+                .position(|expected| expected.as_bytes() == bytes)
+                .ok_or("membership")?;
+            missing.swap_remove(index);
+        }
+        if !missing.is_empty() {
+            return Err("membership");
+        }
+    }
+    Ok(())
+}
+
+fn fixture(fs: &Ext4, path: &str, mode: u16) -> Result<String> {
+    let meta = fs.symlink_metadata(path).map_err(|_| "lookup")?;
+    if meta.file_type() != FileType::Regular
+        || meta.mode() != mode
+        || meta.uid() != 0
+        || meta.gid() != 0
+        || meta.len() > 512
+    {
         return Err("metadata");
     }
     let bytes = fs.read(path).map_err(|_| "content")?;
@@ -147,6 +184,123 @@ fn fixture(fs: &Ext4, path: &str) -> Result<String> {
         return Err("content");
     }
     String::from_utf8(bytes).map_err(|_| "encoding")
+}
+
+// ext4-view 1.0 does not expose i_links_count. For clean, immutable
+// fixtures only, walk the same fixed paths from inode 2. Accept only
+// traditional descriptor tables and small directories with inline extent
+// trees of depth zero. A layout we cannot cross-check is never a pass.
+struct Links {
+    reader: Reader,
+    block: u64,
+    table: u64,
+    descriptor: u64,
+    inode_size: u64,
+    per_group: u64,
+    inodes: u32,
+}
+
+fn le16(b: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes([b[offset], b[offset + 1]])
+}
+fn le32(b: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([b[offset], b[offset + 1], b[offset + 2], b[offset + 3]])
+}
+
+impl Links {
+    fn inode(&mut self, id: u32) -> Result<[u8; 128]> {
+        if id == 0 || id > self.inodes {
+            return Err("inode");
+        }
+        let n = u64::from(id - 1);
+        let offset = self.table + (n / self.per_group) * self.descriptor;
+        let mut group = [0; 64];
+        self.reader
+            .read(offset, &mut group[..self.descriptor as usize])
+            .map_err(|_| "group")?;
+        // All accepted filesystems fit in 32-bit physical block indices.
+        let base = u64::from(le32(&group, 8));
+        if base == 0 || le32(&group, 40) != 0 {
+            return Err("group");
+        }
+        let mut inode = [0; 128];
+        self.reader
+            .read(
+                base * self.block + (n % self.per_group) * self.inode_size,
+                &mut inode,
+            )
+            .map_err(|_| "inode")?;
+        Ok(inode)
+    }
+
+    fn find(&mut self, parent: u32, name: &[u8]) -> Result<u32> {
+        let inode = self.inode(parent)?;
+        let ext = &inode[40..100];
+        let entries = usize::from(le16(ext, 2));
+        let size = u64::from(le32(&inode, 4));
+        if le16(&inode, 0) & 0xf000 != 0x4000
+            || le32(&inode, 32) & 0x80000 == 0
+            || le16(ext, 0) != 0xf30a
+            || le16(ext, 6) != 0
+            || !(1..=4).contains(&entries)
+            || le32(&inode, 108) != 0
+            || size == 0
+            || size > 64 * self.block
+            || size % self.block != 0
+        {
+            return Err("layout");
+        }
+        let mut logical = 0;
+        let mut found = None;
+        let mut buf = vec![0; self.block as usize];
+        for e in ext[12..].chunks_exact(12).take(entries) {
+            let blocks = u64::from(le16(e, 4));
+            if u64::from(le32(e, 0)) != logical
+                || blocks == 0
+                || logical + blocks > size / self.block
+                || le16(e, 6) != 0
+            {
+                return Err("extent");
+            }
+            for i in 0..blocks {
+                let offset = (u64::from(le32(e, 8)) + i) * self.block;
+                self.reader
+                    .read(offset, &mut buf)
+                    .map_err(|_| "directory")?;
+                let mut rest = buf.as_slice();
+                while !rest.is_empty() {
+                    if rest.len() < 8 {
+                        return Err("directory");
+                    }
+                    let len = usize::from(le16(rest, 4));
+                    let end = 8 + usize::from(rest[6]);
+                    if len < end || len > rest.len() || len % 4 != 0 {
+                        return Err("directory");
+                    }
+                    let id = le32(rest, 0);
+                    if id != 0 && &rest[8..end] == name && found.replace(id).is_some() {
+                        return Err("duplicate");
+                    }
+                    rest = &rest[len..];
+                }
+            }
+            logical += blocks;
+        }
+        if logical * self.block != size {
+            return Err("extent");
+        }
+        found.ok_or("lookup")
+    }
+
+    fn single(&mut self, parent: u32, name: &[u8]) -> Result<()> {
+        let id = self.find(parent, name)?;
+        let inode = self.inode(id)?;
+        let links = le16(&inode, 26);
+        if le16(&inode, 0) & 0xf000 != 0x8000 || links != 1 {
+            return Err("links");
+        }
+        Ok(())
+    }
 }
 
 fn scan(file: File, size: u64) -> Result<Report> {
@@ -162,7 +316,9 @@ fn scan(file: File, size: u64) -> Result<Report> {
     let log = word(24);
     let blocks = u64::from(word(4));
     let flags = word(96);
-    let needs_recovery = flags & 4 != 0;
+    if sb[56..58] == [0x53, 0xef] && (flags & 4 != 0 || sb[58..60] != [1, 0] || word(232) != 0) {
+        return Err("dirty");
+    }
     if size > MAX_SIZE
         || sb[56..58] != [0x53, 0xef]
         || flags & 0x40 == 0
@@ -172,26 +328,63 @@ fn scan(file: File, size: u64) -> Result<Report> {
         || blocks * (1024 << log) > size
         || word(32) < 1024
         || word(40) == 0
-        || word(232) != 0
-        || (needs_recovery && (word(92) & 4 == 0 || word(224) == 0 || word(228) != 0))
     {
         return Err("geometry");
     }
-    // Ext4::load overlays supported committed journal transactions in memory.
-    // Unsupported journals fail closed. Never clear the recovery bit.
-    let fs = Ext4::load(Box::new(reader)).map_err(|_| {
-        if needs_recovery {
-            "journal"
-        } else {
-            "filesystem"
-        }
-    })?;
+    let block = 1024u64 << log;
+    let descriptor = if flags & 0x80 != 0 {
+        u64::from(le16(&sb, 254))
+    } else {
+        32
+    };
+    let inode_size = u64::from(le16(&sb, 88));
+    if flags & 0x10 != 0
+        || !matches!(descriptor, 32 | 64)
+        || inode_size < 128
+        || inode_size > block
+        || !inode_size.is_power_of_two()
+    {
+        return Err("layout");
+    }
+    let mut links = Links {
+        reader: Reader {
+            file: reader.file.try_clone().map_err(|_| "device")?,
+            size: blocks * block,
+            count: count.clone(),
+        },
+        block,
+        table: if block == 1024 { 2048 } else { block },
+        descriptor,
+        inode_size,
+        per_group: u64::from(word(40)),
+        inodes: word(0),
+    };
+    let fs = Ext4::load(Box::new(reader)).map_err(|_| "filesystem")?;
+    directory(&fs, "/testbed", Some(&["solution.py", "tests", ".policy"]))?;
+    directory(&fs, "/testbed/tests", Some(&["test_solution.py"]))?;
+    directory(&fs, "/opt", None)?;
+    directory(&fs, "/opt/deps", Some(&[]))?;
+    if fixture(&fs, "/testbed/.policy", 0o600)? != "frozen\n" {
+        return Err("policy");
+    }
+    let source = fixture(&fs, "/testbed/solution.py", 0o644)?;
+    let marker = fixture(&fs, "/tomo-fixture", 0o644)?;
+    let test = fixture(&fs, "/testbed/tests/test_solution.py", 0o644)?;
+    let task = links.find(2, b"testbed")?;
+    let tests = links.find(task, b"tests")?;
+    links.single(2, b"tomo-fixture")?;
+    links.single(task, b".policy")?;
+    links.single(tests, b"test_solution.py")?;
+    links.single(task, b"solution.py")?;
     Ok(Report {
-        marker: fixture(&fs, "/tomo-fixture")?,
-        source: fixture(&fs, "/solution.py")?,
-        test: fixture(&fs, "/test_solution.py")?,
+        marker,
+        scope: "task-v1",
+        source_sha256: format!("{:x}", Sha256::digest(source.as_bytes())),
+        source_bytes: source.len(),
+        source,
+        test,
         bytes_read: count.get(),
-        needs_recovery,
+        needs_recovery: false,
     })
 }
 
@@ -309,26 +502,73 @@ mod tests {
         let tree = tmp.0.join("tree");
         let image = tmp.0.join("fixture.ext4");
         fs::create_dir(&tree).unwrap();
-        let source = tree.join("solution.py");
+        let task = tree.join("testbed");
+        let tests = task.join("tests");
+        let deps = tree.join("opt/deps");
+        let source = task.join("solution.py");
+        let policy = task.join(".policy");
+        fs::create_dir_all(&tests).unwrap();
+        fs::create_dir_all(&deps).unwrap();
+        for dir in [&task, &tests, &tree.join("opt"), &deps] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let write = |path: &Path, data: &[u8], mode| {
             fs::write(path, data).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
         };
         write(&tree.join("tomo-fixture"), b"marker\n", 0o644);
-        write(&tree.join("test_solution.py"), b"test", 0o644);
+        write(&tests.join("test_solution.py"), b"test", 0o644);
+        write(&policy, b"frozen\n", 0o600);
         write(&source, &[b'x'; 512], 0o644);
-        let inspect = || {
+        let load = || scan(File::open(&image).unwrap(), 32 * MIB);
+        let edit = |commands: &str| {
+            let script = tmp.0.join("commands");
+            fs::write(&script, commands).unwrap();
+            let output = Command::new("debugfs")
+                .args(["-w", "-f"])
+                .arg(script)
+                .arg(&image)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+        };
+        let build = |block_size: &str| {
             let status = Command::new("mkfs.ext4")
-                .args(["-q", "-F", "-d"])
+                .args(["-q", "-F", "-b", block_size, "-d"])
                 .arg(&tree)
                 .arg(&image)
                 .arg("32M")
                 .output()
                 .unwrap();
             assert!(status.status.success());
-            scan(File::open(&image).unwrap(), 32 * MIB)
+            // mkfs -d copies host ownership even for unprivileged CI users.
+            let mut commands = String::new();
+            for path in [
+                "/tomo-fixture",
+                "/testbed",
+                "/testbed/solution.py",
+                "/testbed/tests",
+                "/testbed/tests/test_solution.py",
+                "/testbed/.policy",
+                "/opt",
+                "/opt/deps",
+            ] {
+                for field in ["uid", "gid"] {
+                    commands.push_str(&format!("set_inode_field {path} {field} 0\n"));
+                }
+            }
+            edit(&commands);
+            load()
         };
+        let inspect = || build("1024");
+        assert_eq!(build("4096").unwrap().source_bytes, 512);
         let report = inspect().unwrap();
+        assert_eq!(report.scope, "task-v1");
+        assert_eq!(report.source_bytes, 512);
+        assert_eq!(
+            report.source_sha256,
+            format!("{:x}", Sha256::digest([b'x'; 512]))
+        );
         assert_eq!(report.marker, "marker\n");
         assert_eq!(report.source, "x".repeat(512));
         assert_eq!(report.test, "test");
@@ -338,12 +578,46 @@ mod tests {
             scan(File::open(&image).unwrap(), 16 * MIB).unwrap_err(),
             "geometry"
         );
+        for command in [
+            "set_inode_field /testbed uid 1",
+            "set_inode_field /testbed/solution.py gid 42",
+            "set_inode_field /opt/deps mode 040700",
+        ] {
+            edit(command);
+            assert_eq!(load().unwrap_err(), "metadata");
+            inspect().unwrap();
+        }
+        let writable = OpenOptions::new().write(true).open(&image).unwrap();
+        writable.write_all_at(&[4], 1024 + 96).unwrap();
+        assert_eq!(load().unwrap_err(), "dirty");
+        drop(writable);
+        use std::os::unix::ffi::OsStrExt;
+        for extra in [
+            task.join(".hidden"),
+            tests.join("extra"),
+            deps.join("extra"),
+            task.join(std::ffi::OsStr::from_bytes(&[0xff])),
+        ] {
+            write(&extra, b"extra", 0o644);
+            assert_eq!(inspect().unwrap_err(), "membership");
+            fs::remove_file(extra).unwrap();
+        }
+        write(&policy, b"frozen", 0o600);
+        assert_eq!(inspect().unwrap_err(), "policy");
+        write(&policy, b"frozen\n", 0o644);
+        assert_eq!(inspect().unwrap_err(), "metadata");
+        write(&policy, b"frozen\n", 0o600);
         write(&source, &[b'x'; 513], 0o644);
         assert_eq!(inspect().unwrap_err(), "metadata");
+        write(&source, b"hard link", 0o644);
+        let alias = tree.join("external-alias");
+        fs::hard_link(&source, &alias).unwrap();
+        assert_eq!(inspect().unwrap_err(), "links");
+        fs::remove_file(alias).unwrap();
         write(&source, b"bad mode", 0o755);
         assert_eq!(inspect().unwrap_err(), "metadata");
         fs::remove_file(&source).unwrap();
-        symlink("test_solution.py", &source).unwrap();
+        symlink("tests/test_solution.py", &source).unwrap();
         assert_eq!(inspect().unwrap_err(), "metadata");
     }
 }

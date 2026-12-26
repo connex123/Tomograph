@@ -244,16 +244,21 @@ Two observations one second apart must agree. Both copies must have the expected
 
 Keep the private trial directory on any failure. Check the driver log, native journal and independent inventory before considering another run. Never infer a disk is safe to remove from a serial alone. This test does not verify the marker contents on the copies, exclude transient mounts in other namespaces, enforce read-only hardware, or authorize inspection of untrusted filesystems.
 
-### Read selected checkpoint files
+### Read the protected task trees
 
-Use the same empty lab and driver. Build the static scanner from the same revision at the repository root. Set SCANNER_SHA256 to the digest approved for this build.
+Use the same empty lab and driver. Build the scanner and policy CLI from the same revision at the repository root. Set SCANNER_SHA256 to the digest approved for this build.
 
 ```sh
 cargo build --release --locked --target x86_64-unknown-linux-musl -p tomo-inspector --bin tomo-scan
+cargo build --locked -p tomo
 SCANNER="$PWD/target/x86_64-unknown-linux-musl/release/tomo-scan"
 sha256sum "$SCANNER"
 python3 infra/test_attachment_live.py --root "$LAB_ROOT" --live-disposable "$LIVE" \
-  --scanner "$SCANNER" --scanner-sha256 "$SCANNER_SHA256"
+  --scanner "$SCANNER" --scanner-sha256 "$SCANNER_SHA256" --grader "$PWD/target/debug/tomo"
 ```
 
-The parent writes a known buggy solution and then a known repair. It syncs and remounts its own root read-only before each capture, returning to read-write mode between captures. Both verifiers require a clear ext4 recovery flag. The visible assertion stays fixed. Two networkless Inspectors each receive their own pair of copies from the same two frozen sources. The scanner opens each whole device read-only and exclusively, checks its identity and uses ext4-view to read three fixed regular files. Each file is limited to 512 bytes and each device to 16 MiB of scanner reads. No extracted Python runs. The verifier checks both rounds against the expected bytes and rejects any difference in file observations, scanner digest or capacities. Keep the same failure and trust precautions as for the attachment probe.
+The parent writes a known buggy solution and then a known repair. It syncs and remounts its root read-only before each capture, returning to read-write mode between captures. Two networkless Inspectors each receive copies from both frozen sources. The scanner opens whole devices read-only and exclusively. Each file is limited to 512 bytes and each device to 16 MiB of scanner reads.
+
+The task-v1 fixture requires root ownership, 0755 directories, an empty /opt/deps and exactly three files under /testbed. It checks solution.py and tests/test_solution.py at mode 0644 and .policy at 0600. A separate /tomo-fixture marker identifies the side. The scanner rejects unexpected names, aliases with multiple links, dirty filesystems and unsupported layouts. The link check supports traditional descriptor tables and at most 64 blocks in each directory it traverses, with depth-zero extent trees. Extended attributes, ACLs, timestamps and unrelated system paths are outside scope. Keep untrusted disks out of this test.
+
+After cleanup, the harness verifies both observations and creates private handoff.json in the run directory. It binds each source to its Point, frozen disk, two copies, scanner digest and batch/v1 task. The harness recomputes the handoff from the verified journal before feeding each scan to tomo grade. With no trial, both decisions must remain inconclusive with no reward. No extracted Python runs. Keep the private receipts on the host. Older three-file reports remain readable for replay and cannot create a handoff.

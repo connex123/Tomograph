@@ -9,12 +9,13 @@ import tempfile
 import unittest
 from contextlib import closing
 from copy import deepcopy
+from unittest.mock import patch
 
 if __package__:
-    from .check_native_ledger import IMAGE, verify
+    from .check_native_ledger import IMAGE, verify, verify_records
     from .test_control_room import journal
 else:
-    from check_native_ledger import IMAGE, verify
+    from check_native_ledger import IMAGE, verify, verify_records
     from test_control_room import journal
 
 TOKEN = "0123456789abcdef" * 2
@@ -76,13 +77,19 @@ def attachment(passed=True):
     return rows + base[-1:]
 
 
-def file_inspection():
+def file_inspection(*, scoped=False):
     base = attachment()
     reports = base[25]["details"]["report"]
     fixtures = SCHEMA.parents[1] / "grader/fixtures"
     files = {side: dict(marker=side, source=(fixtures / filename).read_bytes().decode(),
                         test="assert retry_total == 50403\n", bytes_read=4096, needs_recovery=False)
              for side, filename in (("left", "original.py"), ("right", "repair.py"))}
+
+    if scoped:
+        for entry in files.values():
+            data = entry["source"].encode()
+            entry.update(scope="task-v1", source_sha256=hashlib.sha256(data).hexdigest(),
+                         source_bytes=len(data))
 
     def check(number):
         details = dict(round=number, attachment=deepcopy(reports), files=deepcopy(files),
@@ -220,6 +227,21 @@ class Ledger(unittest.TestCase):
     def reject(self):
         with self.assertRaisesRegex(ValueError, "^native ledger verification failed$"):
             verify(self.path)
+
+    def test_verified_records_preserve_operations_from_single_read(self):
+        rows = file_inspection(scoped=True)
+        self.write(rows)
+        counts = verify(self.path)
+        raw = self.log.read_bytes()
+        with patch.object(Path, "read_bytes", side_effect=[raw]) as read:
+            result, records = verify_records(self.path)
+            read.assert_called_once()
+        self.assertEqual(result, counts)
+        self.assertEqual(records, rows)
+        self.assertEqual(records[2]["details"]["operation"], 2)
+        self.log.write_bytes(raw[:-1])
+        with self.assertRaises(ValueError):
+            verify_records(self.path)
 
     def test_schedules(self):
         for mode, reverse in (("serial", False), ("parallel", True), ("parallel", False),
@@ -513,6 +535,43 @@ class Ledger(unittest.TestCase):
         self.write(rows)
         self.assertEqual(verify(self.path), dict(events=70, generations=1, machines=3,
                                                 disks=7, points=2, operations=27))
+
+    def test_scoped_file_evidence(self):
+        rows = file_inspection(scoped=True)
+        self.write(rows)
+        self.assertEqual(verify(self.path)["events"], 70)
+        original = rows[25]["details"]["files"]["left"]
+        for key, bad in (("scope", "task-v2"), ("source_sha256", "0"*64),
+                         ("source_sha256", original["source_sha256"].upper()),
+                         ("source_bytes", float(original["source_bytes"])),
+                         ("source_bytes", original["source_bytes"] - 1),
+                         ("source_bytes", True), ("extra", "unexpected")):
+            altered = deepcopy(rows)
+            for index in (25, 38):
+                altered[index]["details"]["files"]["left"][key] = bad
+            self.write(altered)
+            self.reject()
+        for key in ("scope", "source_sha256", "source_bytes"):
+            altered = deepcopy(rows)
+            for index in (25, 38):
+                for entry in altered[index]["details"]["files"].values():
+                    del entry[key]
+            self.write(altered)
+            self.reject()
+
+    def test_scoped_file_evidence_cannot_mix_schemas(self):
+        legacy = file_inspection()
+        for side in ("left", "right"):
+            rows = file_inspection(scoped=True)
+            for index in (25, 38):
+                rows[index]["details"]["files"][side] = legacy[index]["details"]["files"][side]
+            self.write(rows)
+            self.reject()
+        for index in (25, 38):
+            rows = file_inspection(scoped=True)
+            rows[index] = legacy[index]
+            self.write(rows)
+            self.reject()
 
     def test_file_inspection_matches_fixture_even_for_shared_edits(self):
         for key, wrong in (("marker", "left\n"), ("source", "replacement"),

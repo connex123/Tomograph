@@ -391,14 +391,23 @@ class Lifecycle:
         }
         files = result["files"]
         require(type(files) is dict and files.keys() == sources.keys())
+        legacy = {"marker", "source", "test", "bytes_read", "needs_recovery"}
+        scoped = legacy | {"scope", "source_sha256", "source_bytes"}
+        require(type(files["left"]) is dict)
+        fields = set(files["left"])
+        require(fields == legacy or fields == scoped)
         for side, source in sources.items():
             entry = files[side]
-            require(type(entry) is dict and set(entry) ==
-                    {"marker", "source", "test", "bytes_read", "needs_recovery"})
+            require(type(entry) is dict and set(entry) == fields)
             require(entry["marker"] == side and entry["source"] == source
                     and entry["test"] == "assert retry_total == 50403\n")
             require(type(entry["bytes_read"]) is int and 1 <= entry["bytes_read"] <= 16 * 1024 * 1024
                     and entry["needs_recovery"] is False)
+            if fields == scoped:
+                raw = entry["source"].encode("utf-8")
+                require(entry["scope"] == "task-v1" and type(entry["source_bytes"]) is int
+                        and entry["source_bytes"] == len(raw)
+                        and entry["source_sha256"] == hashlib.sha256(raw).hexdigest())
         return pin, sizes, files
 
     def attachment(self, first_frozen):
@@ -473,6 +482,9 @@ def _verify(path):
         lines = raw[:-1].split(b"\n")
         require(len(lines) <= 1024 and all(0 < len(line) <= 16384 for line in lines))
         events = [parse(line) for line in lines]
+        # cross_check consumes operation numbers before lifecycle validation.
+        # Preserve the original private records from this exact read.
+        protocol = [dict(event, details=event["details"].copy()) for event in events]
         inventory = events[0]["details"]
         require(set(inventory) == {"run_token", "build", "rules", "empty_reads"})
         token = hex_value(inventory["run_token"])
@@ -482,14 +494,20 @@ def _verify(path):
         with closing(sqlite3.connect(uri, uri=True)) as db:
             db.execute("PRAGMA trusted_schema=OFF")
             require(db.execute("SELECT 1 FROM sqlite_schema WHERE type IN ('view','trigger')").fetchone() is None)
-            restart, operations, generations = cross_check(db, lines, events, token)
-        lifecycle = Lifecycle(events, restart)
+            restart, operations, generations = cross_check(db, lines, protocol, token)
+        lifecycle = Lifecycle(protocol, restart)
         lifecycle.check(inventory)
-        return dict(events=len(events), operations=operations, generations=generations,
-                    machines=len(lifecycle.machines), disks=len(lifecycle.disks), points=len(lifecycle.points))
+        counts = dict(events=len(events), operations=operations, generations=generations,
+                      machines=len(lifecycle.machines), disks=len(lifecycle.disks), points=len(lifecycle.points))
+        return counts, events
 
 
 def verify(path: Path) -> dict:
+    return verify_records(path)[0]
+
+
+def verify_records(path: Path) -> tuple[dict, list]:
+    """Return counts and private JSONL records from the same verified snapshot."""
     try:
         return _verify(Path(path))
     except (OSError, sqlite3.Error, LookupError, ValueError, TypeError, RecursionError, OverflowError):

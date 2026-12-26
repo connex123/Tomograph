@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from infra.test_attachment_live import check
+from infra.test_attachment_live import check, policy_check, stage_handoff, verified_handoff
 from test_check_native_ledger import attachment, file_inspection, write_fixture
 from check_native_ledger import check_attachment, unique
 
@@ -79,3 +79,46 @@ class Attachment(unittest.TestCase):
             result.touch(mode=0o600)
             result.write_text(json.dumps(report))
             self.assertEqual(check(work, pin), dict(report=report, ledger=data["ledger"]))
+
+    def test_private_handoff_requires_verified_scoped_receipts(self):
+        with tempfile.TemporaryDirectory() as root:
+            work = Path(root)
+            report = work / "report.json"
+            report.touch(mode=0o600)
+            pin = "ab"*32
+            for version in (1, 2):
+                rows = file_inspection(scoped=version == 2)
+                write_fixture(work, rows)
+                rounds = [r["details"] for r in rows if r["action"] == "file_check"]
+                report.write_text(json.dumps(dict(schema=f"tomo.files.v{version}", rounds=rounds,
+                                                  inventory_empty=True)))
+                if version == 1:
+                    with self.assertRaises(RuntimeError):
+                        stage_handoff(work, pin)
+            public = stage_handoff(work, pin)
+            self.assertNotIn("point-0", json.dumps(public))
+            with self.assertRaises(FileExistsError):
+                stage_handoff(work, pin)
+            with self.assertRaises(RuntimeError):
+                verified_handoff(work, "cd"*32)
+            private = verified_handoff(work, pin)
+            for index, side in enumerate(("left", "right")):
+                binding = private["bindings"][side]
+                self.assertEqual(binding["point"], f"point-{index}")
+                self.assertEqual(binding["frozen_boot"], f"frozen-{index}")
+                self.assertEqual(binding["copies"], ["disk-"+side, "disk-"+side+"2"])
+            cli = Path(__file__).resolve().parents[1] / "target/debug/tomo"
+            results = policy_check(work, pin, cli)
+            self.assertNotEqual(results["left"]["candidate_sha256"], results["right"]["candidate_sha256"])
+            for result in results.values():
+                self.assertEqual(result["functional"], "inconclusive")
+                self.assertIsNone(result["reward"])
+            path = work / "handoff.json"
+            raw = path.read_bytes()
+            for before, after in [(b"point-1", b"point-0"), (b"disk-left2", b"disk-left"),
+                                  (b"dict(entries)", b"dict()"), (b"317", b"318"),
+                                  (b"null", b"{}"), (b"frozen-0", b"frozen-1")]:
+                self.assertIn(before, raw)
+                path.write_bytes(raw.replace(before, after))
+                with self.assertRaises(RuntimeError):
+                    verified_handoff(work, pin)
