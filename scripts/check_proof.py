@@ -9,6 +9,8 @@ RUNS = [
     ("batch-137", 137, False, "474f094cc37adab5bfeb21d8e511ebc769cca4f08706314f8043bc568afe4557"),
     ("batch-4093", 4093, False, "166e53414dbc8240ab85718edcc83fa2d0dbfa6ab433c015d31ca6aba231317d"),
     ("reset-137", 137, True, "506ffe626fc322ead9a0c9849f1aa8bdd820baca9dd354e73c343737e750bf8e"),
+    ("reset-6841", 6841, True, "76edd5ed13eef536e7ee668f2491088c7845eea64a516d442c3f47070aa4e5b4"),
+    ("batch-6841", 6841, False, "a7a84fd6af343b6d32b670e1d5e0be2a5ce7e417f2a67fe175c7d36bd91f308d"),
 ]
 
 

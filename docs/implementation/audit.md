@@ -1,8 +1,10 @@
 # Engineering audit · release blocked
 
+**P06 internal reproduction at 615024c.** The [clean-client review](../runs/proof/#clean-client-review-on-virtax-0121) ran both controls on a reviewer-selected batch with an independent in-memory oracle, private observation checks and separate CLI inventories. The review used the same dedicated lab and an internal review agent. Keep external sign-off open. G2 still requires recovery across additional mutation boundaries.
+
 **Native journal follow-up.** The [driver](../../adapters/virtax/src/bin/live/native.rs) now journals individual Virtax resource mutations. The [offline verifier](../../scripts/check_native_ledger.py) checks closed lifecycles on new operator jobs. Unknown outcomes outside the documented drill boundaries still require manual reconciliation. The journal cannot atomically commit a remote mutation or prove guest execution.
 
-**Follow-up at 7b17440.** The [dedicated Rust proof](../runs/proof/) now answers fresh questions on two live batches and detects an intentional reset on a third run. This addresses the protocol defect identified below. The older console remains on its original fixture. P06 still needs independent clean-client reproduction. G2 and the release hold remain open. The findings below describe the audited baseline.
+**Follow-up at 7b17440.** The [dedicated Rust proof](../runs/proof/) now answers fresh questions on two live batches and detects an intentional reset on a third run. This addresses the protocol defect identified below. The older console remains on its original fixture. At that revision P06 still needed independent clean-client reproduction. G2 and the release hold remain open. The findings below describe the audited baseline.
 
 Reviewed baseline `bb67517` against the [master design](../master-plan.md), [integration roadmap](roadmap.md), four work packages and [35-ticket backlog](backlog.csv). The uploaded first plan is provenance. Revision 2 supersedes its design choices. This audit covers both Rust workspaces, the worker, protocol and fixtures, Python tools, operator, infrastructure, CI, reports and public claims. It combines source review, regression tests, recorded evidence and live probes. It is an internal review. It provides no independent release sign-off, exhaustive proof or third-party dependency assessment.
 

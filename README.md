@@ -16,7 +16,7 @@ Tomograph tests what survives when a running machine branches on Virtax. The [na
 
 [Replay a recorded run](docs/runs/forks/replay.html) · [Fork recovery and candidate results](docs/runs/forks/) · [Control room](scripts/control_room.md)
 
-[11 live ledger checks](docs/runs/virtax-021/#native-ledger-and-crash-recovery) · [Live recovery results](docs/runs/recovery/) · [Interactive campaign explorer](docs/runs/recovery/campaign.html) · [Six live runs and timing data](docs/runs/native/) · [Native driver guide](adapters/virtax/)
+[Clean-client continuity and reset](docs/runs/proof/#clean-client-review-on-virtax-0121) · [11 live ledger checks](docs/runs/virtax-021/#native-ledger-and-crash-recovery) · [Live recovery results](docs/runs/recovery/) · [Interactive campaign explorer](docs/runs/recovery/campaign.html) · [Six live runs and timing data](docs/runs/native/) · [Native driver guide](adapters/virtax/)
 
 ## Run the local experiment
 
