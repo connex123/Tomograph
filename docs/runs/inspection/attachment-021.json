@@ -1,0 +1,73 @@
+{
+  "revision": "1cc96c15d9b74c740eddf98a03db2252eb348b2d",
+  "driver_sha256": "06af81e51fa292becb65f5aeb046af0b8e2eee8cc51f522f0c558fbe9cadd29f",
+  "report": {
+    "build": "8c7846ee18fee6db",
+    "expected_copy_bytes": [
+      10737418240,
+      10737418240
+    ],
+    "inventory_empty": true,
+    "nics": 0,
+    "readings": [
+      {
+        "boot": {
+          "bytes": 10737418240,
+          "device": "vda",
+          "mounts": 1
+        },
+        "left": {
+          "bytes": 10737418240,
+          "device": "vdb",
+          "magic": "53ef",
+          "mounts": 0,
+          "sectors_written": 0,
+          "writes": 0
+        },
+        "right": {
+          "bytes": 10737418240,
+          "device": "vdc",
+          "magic": "53ef",
+          "mounts": 0,
+          "sectors_written": 0,
+          "writes": 0
+        }
+      },
+      {
+        "boot": {
+          "bytes": 10737418240,
+          "device": "vda",
+          "mounts": 1
+        },
+        "left": {
+          "bytes": 10737418240,
+          "device": "vdb",
+          "magic": "53ef",
+          "mounts": 0,
+          "sectors_written": 0,
+          "writes": 0
+        },
+        "right": {
+          "bytes": 10737418240,
+          "device": "vdc",
+          "magic": "53ef",
+          "mounts": 0,
+          "sectors_written": 0,
+          "writes": 0
+        }
+      }
+    ],
+    "rules": 10,
+    "schema": "tomo.attachment.v1",
+    "sdk": "0.1.21"
+  },
+  "ledger": {
+    "events": 47,
+    "operations": 18,
+    "generations": 1,
+    "machines": 2,
+    "disks": 4,
+    "points": 2
+  },
+  "cli_empty_reads": 2
+}

@@ -229,3 +229,17 @@ done
 ```
 
 The affinity example assumes CPUs 0 and 1 are allowed. See [measured scheduling decisions](../../docs/runs/admission/). This policy applies only to submissions on a co-located driver and worker.
+
+## Disposable attachment probe
+
+Run on the exclusive, empty Virtax 0.1.21 lab with the console stopped. Build the pinned live binary with `--features virtax-021`. Use an operator-owned private lab directory and the same host and credentials as the other drills. Put the trusted vx binary on PATH.
+
+```sh
+python3 infra/test_attachment_live.py --root "$LAB_ROOT" --live-disposable "$LIVE"
+```
+
+The driver writes and syncs two different markers on a harmless parent fixture. Each capture supplies one frozen boot disk. A fresh BusyBox VM gets its own imported boot disk plus writable copies named left and right, with no mount targets or network devices. The driver checks the three provider disk IDs and labels. Virtax [reports the block name as a serial](https://github.com/boxd-sh/virtax/blob/v0.1.21/guest/init/src/disks.rs). The guest maps those serials to Linux block devices and compares mount numbers in its mount namespace before reading two bytes at offset 1080 on each unmounted copy.
+
+Two observations one second apart must agree. Both copies must have the expected capacity, ext4 signature, zero mounts and zero completed writes or sectors written. The shell refuses ambiguous device layouts. The native journal records the outcome. The harness verifies the closed lifecycle, compares the report with the recorded measurements, and repeats independent CLI inventory checks after cleanup. A completed lifecycle alone can also record a failed probe.
+
+Keep the private trial directory on any failure. Check the driver log, native journal and independent inventory before considering another run. Never infer a disk is safe to remove from a serial alone. This test does not verify the marker contents on the copies, exclude transient mounts in other namespaces, enforce read-only hardware, or authorize inspection of untrusted filesystems.

@@ -10,7 +10,10 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from check_native_ledger import private, verify
-from test_live_crash import cli_env, inventory, require, unique
+if __package__:
+    from .test_live_crash import cli_env, inventory, require, unique
+else:
+    from test_live_crash import cli_env, inventory, require, unique
 
 
 def check(work):

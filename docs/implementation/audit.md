@@ -1,5 +1,7 @@
 # Engineering audit · release blocked
 
+**G4 attachment trial at 1cc96c1.** The [live Inspector](../runs/inspection/) matched two named copies to guest block devices. Both showed ext4 signatures with zero observed mounts and completed writes. The launch, observations and teardown passed private journal checks. G4 remains open for early boot behavior beyond the sampled namespace, filesystem contents, source integrity and bounded extraction. Live grading remains open.
+
 **Local inspection and grading.** The [batch 317 controls](../runs/grading/) distinguish a changed expected answer from a genuine repair. Strict replay checks the complete fixture trees, full image hashes, SQLite records and grade inputs together. G4 and G5 still require independent attachment of Virtax copies, verified candidate transfer and a clean isolated grader. The local tests do not establish those properties.
 
 **Operator integration at fcea14a.** The [fresh-question proof and reset](../runs/operator/) ran through the private HTTP API on Virtax 0.1.21. Both transcripts passed their expected verifier checks after the manager reopened. This addresses the old console limitation for explicitly configured proof jobs. The BusyBox experiment remains a separate control. External reproduction, recovery of an interrupted operator proof, independent inspection and external grading remain open. The acceptance table below records the earlier baseline.

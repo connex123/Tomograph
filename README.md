@@ -2,7 +2,7 @@
 
 **[Open the offline judge walkthrough](docs/demo/index.html)** · [Demo guide](docs/demo/) · [Resource admission trials](docs/runs/admission/)
 
-[Virtax 0.1.21 qualification and storage comparison](docs/runs/virtax-021/)
+[Virtax 0.1.21 qualification and storage comparison](docs/runs/virtax-021/) · [Live Inspector attachment trial](docs/runs/inspection/)
 
 [Rust worker results and reset control](docs/runs/proof/) · [Reproduce on Virtax](adapters/virtax/PROOF.md)
 
