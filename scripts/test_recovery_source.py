@@ -59,15 +59,16 @@ class RecoverySource(unittest.TestCase):
             self.assertEqual(self.path.read_bytes(), before)
             self.assertEqual(list(self.work.iterdir()), [self.path])
 
-    def test_closed_wal_after_read_only_harness_check(self):
+    def test_invalid_shm_with_and_without_empty_wal(self):
         self.fixture()
-        with closing(sqlite3.connect(self.path)) as db:
-            db.execute("PRAGMA journal_mode=WAL").fetchone()
-        with closing(sqlite3.connect(self.path.as_uri()+"?mode=ro", uri=True)) as db:
-            db.execute("SELECT * FROM commands").fetchall()
-        before = {p.name: p.read_bytes() for p in self.work.iterdir()}
-        self.assertEqual(self.inspect(), ("restore", 14, OUTBOX))
-        self.assertEqual(before, {p.name: p.read_bytes() for p in self.work.iterdir()})
+        shm = self.work / "unsealed.sqlite-shm"
+        shm.touch(mode=0o600)
+        shm.write_bytes(b"invalid")
+        with self.assertRaises(ValueError):
+            self.inspect()
+        (self.work / "unsealed.sqlite-wal").touch(mode=0o600)
+        with self.assertRaises(ValueError):
+            self.inspect()
 
     def test_wrong_endpoint_token_and_prefix(self):
         self.fixture("full")

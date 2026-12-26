@@ -75,10 +75,7 @@ def _closed(path):
             private(sidecar)
             # A closed read-only SQLite connection can leave a 32 KiB WAL
             # index alongside a zero-byte WAL. Only the WAL carries frames.
-            if suffix != "-shm":
-                size = sidecar.lstat().st_size
-            # A read-only SQLite inspection can leave the shared index
-            # allocated. It carries no committed data without WAL frames.
+            size = sidecar.lstat().st_size
             require(size == 0 or (suffix == "-shm" and size % 32768 == 0
                                   and path.with_name(path.name + "-wal").is_file()))
     return meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns
