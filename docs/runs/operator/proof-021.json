@@ -1,0 +1,39 @@
+{
+  "revision": "fcea14a2c90c3a2bcd670f7e7c6a46332894c51c",
+  "driver_sha256": "0745b381c3ba90ba400e925bb719fc4f3cc89cd99c66cda7b2d21b86e07938d6",
+  "worker_sha256": "21607ea668593fed464d241f083b74b2d8289337707aadf30c9fdf839d7f9e38",
+  "unauthenticated": 401,
+  "concurrent": 409,
+  "replay": 409,
+  "replay_after_reopen": false,
+  "runs": [
+    {
+      "mode": "proof",
+      "batch": 317,
+      "progress_updates": 14,
+      "reset": false,
+      "events": 80,
+      "build": "8c7846ee18fee6db",
+      "rules": 10,
+      "queries": 9,
+      "transcript_sha256": "a20da92c2063b5e56a92e84b673fcda08ea550a9c7de68cbc311be583e44e083",
+      "inventory_empty": true,
+      "cli_inventory_empty": true,
+      "continuity_verified": true
+    },
+    {
+      "mode": "reset",
+      "batch": 317,
+      "progress_updates": 14,
+      "reset": true,
+      "events": 81,
+      "build": "8c7846ee18fee6db",
+      "rules": 10,
+      "queries": 9,
+      "transcript_sha256": "72539701e7e373955e6c26b9de8856aa7db4927c5fe0de8c8ac439536efff8b5",
+      "inventory_empty": true,
+      "cli_inventory_empty": true,
+      "continuity_verified": false
+    }
+  ]
+}

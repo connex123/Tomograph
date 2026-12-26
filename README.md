@@ -8,7 +8,7 @@
 
 **[Engineering audit and release blockers](docs/implementation/audit.md)**
 
-[Live operator console](scripts/operator.md) · [Four live API experiments](docs/runs/operator/)
+[Live operator console](scripts/operator.md) · [Live Rust proof and reset via HTTP](docs/runs/operator/) · [Earlier API experiments](docs/runs/operator/#earlier-four-experiment-run)
 
 Tomograph tests what survives when a running machine branches on Virtax. The [native Rust experiment](adapters/virtax/) compares restored workers against a disk-only boot, grades a retry bug and its repair, and checks a late restore. The local controller runs separately. It compares ext4 images, enforces file-change policy, executes fixed Python fixtures and records decisions in SQLite.
 

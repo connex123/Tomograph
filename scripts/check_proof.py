@@ -11,6 +11,8 @@ RUNS = [
     ("reset-137", 137, True, "506ffe626fc322ead9a0c9849f1aa8bdd820baca9dd354e73c343737e750bf8e"),
     ("reset-6841", 6841, True, "76edd5ed13eef536e7ee668f2491088c7845eea64a516d442c3f47070aa4e5b4"),
     ("batch-6841", 6841, False, "a7a84fd6af343b6d32b670e1d5e0be2a5ce7e417f2a67fe175c7d36bd91f308d"),
+    ("batch-317", 317, False, "a20da92c2063b5e56a92e84b673fcda08ea550a9c7de68cbc311be583e44e083"),
+    ("reset-317", 317, True, "72539701e7e373955e6c26b9de8856aa7db4927c5fe0de8c8ac439536efff8b5"),
 ]
 
 
@@ -20,6 +22,11 @@ def require(condition):
 
 
 def check():
+    report = (ROOT / "docs/runs/operator/proof-021.json").read_bytes()
+    require(hashlib.sha256(report).hexdigest() == "6cae2898960ff981f20d6bfc7d5891c1112c050a5cd353d61cea271bf8cd14f2")
+    pair = json.loads(report)["runs"]
+    require([(r["batch"], r["reset"], r["transcript_sha256"]) for r in pair] ==
+            [(batch, reset, digest) for _, batch, reset, digest in RUNS if batch == 317])
     values = set()
     for name, n, reset, expected in RUNS:
         path = ROOT / "docs/runs/proof" / (name + ".json")

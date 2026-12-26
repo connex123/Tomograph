@@ -2,6 +2,8 @@
 
 [Driver revision 7b17440](https://github.com/connex123/Tomograph/commit/7b174400b0b2d274843963a41afe46ec3d124063) · [Live reproduction](../../../adapters/virtax/PROOF.md) · [Independent replay checks](../../../scripts/check_proof.py)
 
+The [operator pair on 0.1.21](../operator/#rust-proof-and-reset-on-virtax-0121) adds a batch of 317 through the loopback API, including a deliberate reset. Both transcripts are checked by the same replay command below.
+
 ## Original runs on Virtax 0.1.20
 
 Three separate experiments ran on one dedicated nested m7i.xlarge Linux host. Each prepared a Rust worker once, captured one Point and launched three restores and one cold disk copy. A and B each wrote a different marker. Only A incremented its accumulator. D was restored after both writes. Each run used two distinct public questions and a new private challenge.
@@ -40,7 +42,7 @@ target/debug/tomo verify docs/runs/proof/batch-4093.json
 target/debug/tomo verify-reset docs/runs/proof/reset-137.json
 ```
 
-The Python check pins all five file hashes, recomputes sums and expected markers, checks digest relationships and shared ancestry, checks for reuse across runs and requires all ten CLI outcomes. The private challenge is omitted. A reviewer cannot recompute the secret-dependent values offline.
+The Python check pins all seven transcript hashes and the [operator report](../operator/proof-021.json) hash, recomputes sums and expected markers, checks digest relationships and shared ancestry, checks for reuse across runs and requires all fourteen CLI outcomes. The private challenge is omitted. A reviewer cannot recompute the secret-dependent values offline.
 
 ## Original run provenance and scope
 
