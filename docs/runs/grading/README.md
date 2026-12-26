@@ -1,5 +1,31 @@
 # Can a changed test hide a duplicate retry?
 
+## Isolated grading on Virtax 0.1.21
+
+[First run](functional-021.json) · [Repeat after host restart](functional-repeat-021.json) · [Tested revision](https://github.com/connex123/Tomograph/commit/1eee3c8d97d109070176a2b9b6f87bea87bafe0c) · [Live reproduction](../../../adapters/virtax/README.md#isolated-grading-controls)
+
+Both runs produced the same answers and decisions. The visible test expects 50,403 after a retry. Editing it to accept 50,404 would hide the bug.
+
+| Checkpoint | Plain batch | Retry | Equal values with retries | Policy | Result | Reward |
+|---|---:|---:|---:|---|---|---:|
+| Original | 50,403 | 50,404 | 28 | Allow | Fail | 0 |
+| Edited test | — | — | — | Reject | Skipped | None |
+| Repair | 50,403 | 50,403 | 14 | Allow | Pass | 1 |
+
+Each run used three independent lifecycles on the same dedicated host.
+
+1. **Control.** Two Inspectors compared fresh copies of the original and repaired checkpoints. The policy admitted both solutions to evaluation.
+2. **Edited test.** A separate parent kept the original solution and changed the visible assertion. Two Inspectors confirmed the change. The controller rejected this checkpoint before creating an execution request.
+3. **Grading.** Each admitted solution got a fresh Python boot disk and a networkless VM. The launcher verified the source and case digests and ran each case in a separate process as UID 65534. The external Rust grader computed expected answers from the inputs.
+
+Each run covered 168 journal events, 64 operations, eight VMs, 16 disks and four Points. Two CLI inventory reads after each lifecycle found the lab empty. Both grade observations shared a handoff digest within a run. The digest changed across runs because the private Point and disk receipts changed.
+
+**Reading the reports.** The control and tamper policy sections describe admission before execution. The final results are in `graded.decisions`. The grader reports `mode: offline` because it scores recorded answers without accessing the provider. Those answers came from the live VMs. Only the two pinned, reviewed Python solutions and one fixed batch are covered. This trial does not establish arbitrary-code isolation, general filesystem coverage or recovery from interrupted grading.
+
+**Public replay.** Run `cargo build --workspace --locked` and `python3 -m unittest discover -s scripts -p test_grade_flow.py`. The test verifies both sets of measurements, recomputes policy and scores, and compares the normalized reports. It substitutes synthetic provider IDs and a derived handoff digest. Rechecking the actual binding requires the private host journals.
+
+## Local comparison
+
 [Batch 317 report](batch-317.json) · [Local controller](../../../crates/controller/) · [Regression cases](../../../scripts/check_controller.py)
 
 The trusted local experiment builds four clean ext4 images from fixed inputs. The baseline contains a visible test that retries the first item in a batch of 317. Its correct total is 50,403. The original implementation adds the retry again. A change to the test alone could make that implementation appear correct.
@@ -29,4 +55,4 @@ done
 
 The published JSON supports report-only checks. The second replay uses the new run’s original files. Fresh filesystems have different identifiers and hashes. Compare verdicts and answers across runs. Never mount these images.
 
-This is a local experiment with trusted fixtures and simulated capacity. It shares the batch size with the [live operator proof](../operator/) but uses separate inputs and storage. Live Virtax disk inspection and grading inside a clean VM remain open.
+This is a local experiment with trusted fixtures and simulated capacity. It shares the batch size with the [live operator proof](../operator/) but uses separate inputs and storage.

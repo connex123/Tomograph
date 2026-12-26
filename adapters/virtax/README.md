@@ -262,3 +262,13 @@ The parent writes a known buggy solution and then a known repair. It syncs and r
 The task-v1 fixture requires root ownership, 0755 directories, an empty /opt/deps and exactly three files under /testbed. It checks solution.py and tests/test_solution.py at mode 0644 and .policy at 0600. A separate /tomo-fixture marker identifies the side. The scanner rejects unexpected names, aliases with multiple links, dirty filesystems and unsupported layouts. The link check supports traditional descriptor tables and at most 64 blocks in each directory it traverses, with depth-zero extent trees. Extended attributes, ACLs, timestamps and unrelated system paths are outside scope. Keep untrusted disks out of this test.
 
 After cleanup, the harness verifies both observations and creates private handoff.json in the run directory. It binds each source to its Point, frozen disk, two copies, scanner digest and batch/v1 task. The harness recomputes the handoff from the verified journal before feeding each scan to tomo grade. With no trial, both decisions must remain inconclusive with no reward. No extracted Python runs. Keep the private receipts on the host. Older three-file reports remain readable for replay and cannot create a handoff.
+
+### Isolated grading controls
+
+Append `--functional` to the scoped inspection command above. Keep the lab exclusive for the three complete lifecycles. The host needs access to the pinned Python 3.12 slim image in addition to BusyBox. Both images are imported by Virtax. No guest needs a network interface.
+
+1. Capture the original and repair. Verify both protected trees twice and stage the private handoff.
+2. Repeat with the original code and an altered visible assertion. Confirm that policy rejects the second checkpoint. The controller refuses to construct an execution request from this pair.
+3. After teardown and empty inventory checks, import two fresh Python boot disks. Each VM receives one reviewed solution, its digest and the same cases. The launcher clears its environment, drops groups and privileges, sets resource limits and runs a new Python process per case. The grader outside the VMs computes the verdicts.
+
+The driver accepts only the two compiled-in sources and the pinned batch 317 cases. Each grade observation carries the digest of the verified handoff. The controller recomputes that binding before scoring. Keep private journals and handoffs for reconciliation if any phase fails. A missing report, inconsistent receipt or unexpected decision fails qualification. This drill does not admit arbitrary submissions.

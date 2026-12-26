@@ -1,5 +1,7 @@
 # Engineering audit · release blocked
 
+**G5 fixed controls at 1eee3c8.** [Two live runs separated by a host restart](../runs/grading/) scored the original 0 and the repair 1. The edited test was rejected before execution and received no reward. Both admitted candidates ran in fresh networkless VMs as UID 65534. These results cover reviewed fixtures on one host. Broader case selection, arbitrary candidate isolation, interruption handling and independent reproduction remain open.
+
 **G4 and G5 policy handoff at 5641a5f.** [Two live scans per checkpoint](../runs/inspection/#protected-task-trees-and-grading-policy) matched the protected task trees. The harness verified Point and copy provenance and passed the original and repair to the offline grading policy. Both cases remained inconclusive without a trial. This covers the fixed task-v1 fixture and its supported ext4 layouts. General scans, transfer into a fresh grader VM, live tamper controls and functional scoring remain open.
 
 **G4 selected files at 825ed27.** [Two live Inspectors](../runs/inspection/#selected-files-on-fresh-copies) independently recovered the expected marker, solution and unchanged assertion from fresh copies of two quiesced Points. The verifier requires clean ext4 copies after a writable-root trial failed during filesystem loading. This establishes repeatable selected reads on trusted fixtures. Full source integrity, metadata coverage, arbitrary captures, verified transfer and live grading remain open.

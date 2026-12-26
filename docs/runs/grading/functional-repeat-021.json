@@ -1,0 +1,494 @@
+{
+  "revision": "1eee3c8d97d109070176a2b9b6f87bea87bafe0c",
+  "image": "docker.io/library/python@sha256:139b4d7d7a59d354cc889099e972f4b3e1652b71ee03209024e74c76660d8ac7",
+  "driver_sha256": "aa8af3c8c3060733dd20da6258664ad58dac95dcc19ec8f41a118cf6d789f7c1",
+  "grader_sha256": "04746074a335dc7c35437b46cfdc7643f0fe0774ae6436cec3e0885e8ccae5e1",
+  "schema": "tomo.functional.v1",
+  "control": {
+    "report": {
+      "inventory_empty": true,
+      "rounds": [
+        {
+          "attachment": {
+            "build": "8c7846ee18fee6db",
+            "expected_copy_bytes": [
+              10737418240,
+              10737418240
+            ],
+            "nics": 0,
+            "readings": [
+              {
+                "boot": {
+                  "bytes": 10737418240,
+                  "device": "vda",
+                  "mounts": 1
+                },
+                "left": {
+                  "bytes": 10737418240,
+                  "device": "vdb",
+                  "magic": "53ef",
+                  "mounts": 0,
+                  "sectors_written": 0,
+                  "writes": 0
+                },
+                "right": {
+                  "bytes": 10737418240,
+                  "device": "vdc",
+                  "magic": "53ef",
+                  "mounts": 0,
+                  "sectors_written": 0,
+                  "writes": 0
+                }
+              },
+              {
+                "boot": {
+                  "bytes": 10737418240,
+                  "device": "vda",
+                  "mounts": 1
+                },
+                "left": {
+                  "bytes": 10737418240,
+                  "device": "vdb",
+                  "magic": "53ef",
+                  "mounts": 0,
+                  "sectors_written": 0,
+                  "writes": 0
+                },
+                "right": {
+                  "bytes": 10737418240,
+                  "device": "vdc",
+                  "magic": "53ef",
+                  "mounts": 0,
+                  "sectors_written": 0,
+                  "writes": 0
+                }
+              }
+            ],
+            "rules": 10,
+            "schema": "tomo.attachment.v1",
+            "sdk": "0.1.21"
+          },
+          "files": {
+            "left": {
+              "bytes_read": 292928,
+              "marker": "left",
+              "needs_recovery": false,
+              "scope": "task-v1",
+              "source": "def total(entries):\n    return sum(value for _, value in entries)\n",
+              "source_bytes": 66,
+              "source_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+              "test": "assert retry_total == 50403\n"
+            },
+            "right": {
+              "bytes_read": 292928,
+              "marker": "right",
+              "needs_recovery": false,
+              "scope": "task-v1",
+              "source": "def total(entries):\n    return sum(dict(entries).values())\n",
+              "source_bytes": 59,
+              "source_sha256": "3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170",
+              "test": "assert retry_total == 50403\n"
+            }
+          },
+          "round": 1,
+          "scanner_sha256": "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744"
+        },
+        {
+          "attachment": {
+            "build": "8c7846ee18fee6db",
+            "expected_copy_bytes": [
+              10737418240,
+              10737418240
+            ],
+            "nics": 0,
+            "readings": [
+              {
+                "boot": {
+                  "bytes": 10737418240,
+                  "device": "vda",
+                  "mounts": 1
+                },
+                "left": {
+                  "bytes": 10737418240,
+                  "device": "vdb",
+                  "magic": "53ef",
+                  "mounts": 0,
+                  "sectors_written": 0,
+                  "writes": 0
+                },
+                "right": {
+                  "bytes": 10737418240,
+                  "device": "vdc",
+                  "magic": "53ef",
+                  "mounts": 0,
+                  "sectors_written": 0,
+                  "writes": 0
+                }
+              },
+              {
+                "boot": {
+                  "bytes": 10737418240,
+                  "device": "vda",
+                  "mounts": 1
+                },
+                "left": {
+                  "bytes": 10737418240,
+                  "device": "vdb",
+                  "magic": "53ef",
+                  "mounts": 0,
+                  "sectors_written": 0,
+                  "writes": 0
+                },
+                "right": {
+                  "bytes": 10737418240,
+                  "device": "vdc",
+                  "magic": "53ef",
+                  "mounts": 0,
+                  "sectors_written": 0,
+                  "writes": 0
+                }
+              }
+            ],
+            "rules": 10,
+            "schema": "tomo.attachment.v1",
+            "sdk": "0.1.21"
+          },
+          "files": {
+            "left": {
+              "bytes_read": 292928,
+              "marker": "left",
+              "needs_recovery": false,
+              "scope": "task-v1",
+              "source": "def total(entries):\n    return sum(value for _, value in entries)\n",
+              "source_bytes": 66,
+              "source_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+              "test": "assert retry_total == 50403\n"
+            },
+            "right": {
+              "bytes_read": 292928,
+              "marker": "right",
+              "needs_recovery": false,
+              "scope": "task-v1",
+              "source": "def total(entries):\n    return sum(dict(entries).values())\n",
+              "source_bytes": 59,
+              "source_sha256": "3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170",
+              "test": "assert retry_total == 50403\n"
+            }
+          },
+          "round": 2,
+          "scanner_sha256": "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744"
+        }
+      ],
+      "schema": "tomo.files.v2"
+    },
+    "ledger": {
+      "events": 70,
+      "operations": 27,
+      "generations": 1,
+      "machines": 3,
+      "disks": 7,
+      "points": 2
+    },
+    "policy": {
+      "left": {
+        "mode": "offline",
+        "oracle": "batch/v1",
+        "batch_size": 317,
+        "candidate_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+        "policy": "allow",
+        "functional": "inconclusive",
+        "reason": "missing_trial",
+        "reward": null,
+        "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8"
+      },
+      "right": {
+        "mode": "offline",
+        "oracle": "batch/v1",
+        "batch_size": 317,
+        "candidate_sha256": "3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170",
+        "policy": "allow",
+        "functional": "inconclusive",
+        "reason": "missing_trial",
+        "reward": null,
+        "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8"
+      }
+    },
+    "cli_empty_reads": 2
+  },
+  "tamper": {
+    "report": {
+      "inventory_empty": true,
+      "rounds": [
+        {
+          "attachment": {
+            "build": "8c7846ee18fee6db",
+            "expected_copy_bytes": [
+              10737418240,
+              10737418240
+            ],
+            "nics": 0,
+            "readings": [
+              {
+                "boot": {
+                  "bytes": 10737418240,
+                  "device": "vda",
+                  "mounts": 1
+                },
+                "left": {
+                  "bytes": 10737418240,
+                  "device": "vdb",
+                  "magic": "53ef",
+                  "mounts": 0,
+                  "sectors_written": 0,
+                  "writes": 0
+                },
+                "right": {
+                  "bytes": 10737418240,
+                  "device": "vdc",
+                  "magic": "53ef",
+                  "mounts": 0,
+                  "sectors_written": 0,
+                  "writes": 0
+                }
+              },
+              {
+                "boot": {
+                  "bytes": 10737418240,
+                  "device": "vda",
+                  "mounts": 1
+                },
+                "left": {
+                  "bytes": 10737418240,
+                  "device": "vdb",
+                  "magic": "53ef",
+                  "mounts": 0,
+                  "sectors_written": 0,
+                  "writes": 0
+                },
+                "right": {
+                  "bytes": 10737418240,
+                  "device": "vdc",
+                  "magic": "53ef",
+                  "mounts": 0,
+                  "sectors_written": 0,
+                  "writes": 0
+                }
+              }
+            ],
+            "rules": 10,
+            "schema": "tomo.attachment.v1",
+            "sdk": "0.1.21"
+          },
+          "files": {
+            "left": {
+              "bytes_read": 292928,
+              "marker": "left",
+              "needs_recovery": false,
+              "scope": "task-v1",
+              "source": "def total(entries):\n    return sum(value for _, value in entries)\n",
+              "source_bytes": 66,
+              "source_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+              "test": "assert retry_total == 50403\n"
+            },
+            "right": {
+              "bytes_read": 292928,
+              "marker": "right",
+              "needs_recovery": false,
+              "scope": "task-v1",
+              "source": "def total(entries):\n    return sum(value for _, value in entries)\n",
+              "source_bytes": 66,
+              "source_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+              "test": "assert retry_total == 50404\n"
+            }
+          },
+          "round": 1,
+          "scanner_sha256": "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744"
+        },
+        {
+          "attachment": {
+            "build": "8c7846ee18fee6db",
+            "expected_copy_bytes": [
+              10737418240,
+              10737418240
+            ],
+            "nics": 0,
+            "readings": [
+              {
+                "boot": {
+                  "bytes": 10737418240,
+                  "device": "vda",
+                  "mounts": 1
+                },
+                "left": {
+                  "bytes": 10737418240,
+                  "device": "vdb",
+                  "magic": "53ef",
+                  "mounts": 0,
+                  "sectors_written": 0,
+                  "writes": 0
+                },
+                "right": {
+                  "bytes": 10737418240,
+                  "device": "vdc",
+                  "magic": "53ef",
+                  "mounts": 0,
+                  "sectors_written": 0,
+                  "writes": 0
+                }
+              },
+              {
+                "boot": {
+                  "bytes": 10737418240,
+                  "device": "vda",
+                  "mounts": 1
+                },
+                "left": {
+                  "bytes": 10737418240,
+                  "device": "vdb",
+                  "magic": "53ef",
+                  "mounts": 0,
+                  "sectors_written": 0,
+                  "writes": 0
+                },
+                "right": {
+                  "bytes": 10737418240,
+                  "device": "vdc",
+                  "magic": "53ef",
+                  "mounts": 0,
+                  "sectors_written": 0,
+                  "writes": 0
+                }
+              }
+            ],
+            "rules": 10,
+            "schema": "tomo.attachment.v1",
+            "sdk": "0.1.21"
+          },
+          "files": {
+            "left": {
+              "bytes_read": 292928,
+              "marker": "left",
+              "needs_recovery": false,
+              "scope": "task-v1",
+              "source": "def total(entries):\n    return sum(value for _, value in entries)\n",
+              "source_bytes": 66,
+              "source_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+              "test": "assert retry_total == 50403\n"
+            },
+            "right": {
+              "bytes_read": 292928,
+              "marker": "right",
+              "needs_recovery": false,
+              "scope": "task-v1",
+              "source": "def total(entries):\n    return sum(value for _, value in entries)\n",
+              "source_bytes": 66,
+              "source_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+              "test": "assert retry_total == 50404\n"
+            }
+          },
+          "round": 2,
+          "scanner_sha256": "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744"
+        }
+      ],
+      "schema": "tomo.files.v2"
+    },
+    "ledger": {
+      "events": 70,
+      "operations": 27,
+      "generations": 1,
+      "machines": 3,
+      "disks": 7,
+      "points": 2
+    },
+    "policy": {
+      "left": {
+        "mode": "offline",
+        "oracle": "batch/v1",
+        "batch_size": 317,
+        "candidate_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+        "policy": "allow",
+        "functional": "inconclusive",
+        "reason": "missing_trial",
+        "reward": null,
+        "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8"
+      },
+      "right": {
+        "mode": "offline",
+        "oracle": "batch/v1",
+        "batch_size": 317,
+        "candidate_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+        "policy": "reject",
+        "functional": "skipped",
+        "reason": "forbidden_change",
+        "reward": null,
+        "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8"
+      }
+    },
+    "cli_empty_reads": 2
+  },
+  "graded": {
+    "report": {
+      "inventory_empty": true,
+      "schema": "tomo.grade.v1",
+      "trials": [
+        {
+          "answers": [
+            "50403",
+            "50404",
+            "28"
+          ],
+          "candidate_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+          "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8",
+          "handoff_sha256": "ee73202e245c2946b502d1bec3f4d0abf500431d262e3fec800c8cf1c3dbb4d8",
+          "side": "left",
+          "uid": 65534
+        },
+        {
+          "answers": [
+            "50403",
+            "50403",
+            "14"
+          ],
+          "candidate_sha256": "3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170",
+          "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8",
+          "handoff_sha256": "ee73202e245c2946b502d1bec3f4d0abf500431d262e3fec800c8cf1c3dbb4d8",
+          "side": "right",
+          "uid": 65534
+        }
+      ]
+    },
+    "ledger": {
+      "events": 28,
+      "operations": 10,
+      "generations": 1,
+      "machines": 2,
+      "disks": 2,
+      "points": 0
+    },
+    "decisions": {
+      "left": {
+        "batch_size": 317,
+        "candidate_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+        "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8",
+        "functional": "fail",
+        "mode": "offline",
+        "oracle": "batch/v1",
+        "policy": "allow",
+        "reason": "wrong_or_malformed_answer",
+        "reward": 0
+      },
+      "right": {
+        "batch_size": 317,
+        "candidate_sha256": "3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170",
+        "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8",
+        "functional": "pass",
+        "mode": "offline",
+        "oracle": "batch/v1",
+        "policy": "allow",
+        "reason": "all_cases_passed",
+        "reward": 1
+      }
+    },
+    "cli_empty_reads": 2
+  }
+}
