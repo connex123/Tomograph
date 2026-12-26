@@ -193,12 +193,22 @@ async fn main() -> ExitCode {
     } else if args == ["--live-storage-probe"] {
         storage_probe::run().await
     } else if let [flag, value, path, digest] = args.as_slice()
-        && matches!(flag.as_str(), "--live-proof" | "--live-reset-control")
+        && matches!(
+            flag.as_str(),
+            "--live-proof" | "--live-reset-control" | "--review-proof" | "--review-reset-control"
+        )
     {
         let Some(n) = batch(&["--live-disposable".into(), value.clone()]) else {
             return ExitCode::FAILURE;
         };
-        proof::run(n, path, digest, flag == "--live-reset-control").await
+        proof::run(
+            n,
+            path,
+            digest,
+            flag.ends_with("-reset-control"),
+            flag.starts_with("--review-"),
+        )
+        .await
     } else if let [flag, value, path] = args.as_slice()
         && flag == "--live-submit"
     {

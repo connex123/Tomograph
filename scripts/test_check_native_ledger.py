@@ -40,7 +40,7 @@ def storage():
         [removes[i:i+2] for i in range(14, -1, -2)], []) + base[-1:]
 
 
-def proof(reset):
+def proof(reset, *, probe=False, cold_final=False):
     base = trace()
     marker = "c"*32
     rows = base[:7]
@@ -67,8 +67,14 @@ def proof(reset):
     rows.extend(base[28:34])
     if reset:
         observe("reset_a", "a", prior_state_checked=True)
+        if probe:
+            before = dict(n=10, marker=marker+"-A", status="ready", sum=56, digest="7"*64)
+            rows[-1]["details"].update(probe="6"*64, before=before)
     for role in ("parent", "a", "b", "d"):
         query(role, final=True)
+    if cold_final:
+        query("cold", final=True)
+        rows[-1]["action"] = "cold_final"
     return rows + base[34:]
 
 
@@ -151,6 +157,32 @@ class Ledger(unittest.TestCase):
             final_a["sum"] = 55
             self.write(rows)
             self.reject()
+
+    def test_optional_proof_evidence(self):
+        for reset, probe, cold in ((True, True, True), (True, True, False),
+                                   (True, False, True), (False, False, True)):
+            self.write(proof(reset, probe=probe, cold_final=cold))
+            self.assertEqual(verify(self.path)["machines"], 5)
+        for action, key, value in (
+            ("reset_a", "probe", "2"*64), ("reset_a", "probe", "7"*64),
+            ("reset_a", "probe", "f"*63), ("reset_a", "before", None),
+            ("before", "sum", 55), ("before", "sum", 56.0), ("before", "n", 10.0),
+            ("before", "marker", "c"*32), ("before", "status", "empty"),
+            ("before", "digest", "3"*64), ("before", "digest", "g"*64),
+            ("cold_final", "machine", "private-m-a"), ("cold_final", "nonce", "1"*64),
+            ("response", "sum", 55), ("response", "n", 10.0), ("response", "digest", "4"*64),
+        ):
+            with self.subTest(action=action, key=key):
+                rows = proof(True, probe=True, cold_final=True)
+                details = {r["action"]: r["details"] for r in rows}
+                details["before"] = details["reset_a"]["before"]
+                details["response"] = details["cold_final"]["response"]
+                if value is None:
+                    del details[action][key]
+                else:
+                    details[action][key] = value
+                self.write(rows)
+                self.reject()
 
     def test_recovery_boundaries(self):
         base = trace()

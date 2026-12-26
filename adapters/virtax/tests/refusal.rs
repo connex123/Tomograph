@@ -69,3 +69,32 @@ fn submission_gate_runs_before_any_provider_call() {
         assert!(String::from_utf8_lossy(&result.stderr).contains(reason));
     }
 }
+
+#[test]
+fn review_requires_exact_binary_challenge_before_loading_worker() {
+    use std::{io::Write, process::Stdio};
+    for flag in ["--review-proof", "--review-reset-control"] {
+        for size in [0, 31, 32, 33] {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_live"))
+                .env_clear()
+                .args([flag, "17", "missing-worker", &"0".repeat(64)])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(&vec![b'Z'; size])
+                .unwrap();
+            let result = child.wait_with_output().unwrap();
+            assert!(!result.status.success());
+            assert!(result.stdout.is_empty());
+            let error = String::from_utf8(result.stderr).unwrap();
+            assert_eq!(error.contains("32-byte review challenge"), size != 32);
+            assert!(!error.contains("ZZZ"));
+        }
+    }
+}

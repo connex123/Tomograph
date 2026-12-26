@@ -54,3 +54,16 @@ Independently list machines, disks, Points and networks after each run before re
 The parent receives a 32-byte challenge only on stdin before capture. The long-running Rust worker holds it in memory and writes the sequence and a random marker to its boot disk. Restores A and B must answer the same fresh question as the parent. A cold disk copy must boot, read the original sequence and marker, and return empty with no digest. After incrementing A and changing its marker, query B before changing its marker. Restore D last and use a second question to check every live branch. A separate negative trial checks A's incremented response before issuing reset. Only its final memory state may be missing. A's durable marker must remain.
 
 The driver computes expected responses independently from the worker and uses the shared Rust transcript verifier before export. The transcript uses run-scoped hashed identities and one-based positions in the driver's synced receipt log. Successful inventory entries represent two empty SDK reads at each endpoint. Offline checks compare the recorded answers, ordering, isolation, lineage and inventories. They cannot recompute the private challenge, authenticate a recording, prove that reset caused an empty response or establish safety against a hostile guest. Keep transcripts private until reviewed for publication.
+
+## Challenge-aware review on Virtax 0.1.21
+
+Use a fresh checkout and empty Cargo target directory. Build the live client with the locked adapter and `--features virtax-021`. This review requires build `8c7846ee18fee6db`, rules 10 and the reviewed static worker pinned in [run_review.py](../../scripts/run_review.py). Use a trusted Linux lab with swap and core dumps disabled. Set the same private variables and exclusive lab root as above. Pick a previously untested batch in 2 through 10000.
+
+```sh
+python3 scripts/run_review.py --root "$LAB_ROOT" --live-disposable "$LIVE" \
+    --worker "$WORKER" --batch "$BATCH"
+```
+
+The harness holds the lab lock across both runs. It records separate CLI inventory listings before and after each run, supplies independent random challenges through binary stdin, and checks the private ledger against each public export. It recomputes all three answers in memory, including the answer A would have returned without a reset. It also checks a separate live probe of A just before reset and a second cold-worker observation after both writes. These extra observations stay in the private ledger. The public v1 transcript still has nine queries.
+
+Each run creates a private `review-*` directory. Preserve the whole directory on failure. Inspect actual inventory before another run. For offline cross-checks use `python3 scripts/review_proof.py "$RUN_DIR" "$BATCH"` and add `--reset` for the negative control. Recheck both exports with the Rust CLI as above. The offline command cannot repeat the challenge calculation once the harness exits. A successful check establishes consistency within this trusted experiment. The recording alone cannot authenticate its producer or establish what caused A to lose state.

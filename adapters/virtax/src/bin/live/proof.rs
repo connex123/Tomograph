@@ -40,11 +40,16 @@ async fn query(lab: &mut Lab, id: &str, nonce: &str) -> Result<()> {
     )
 }
 
-async fn exercise(lab: &mut Lab, n: u32, bytes: Vec<u8>, reset: bool) -> Result<Value> {
+async fn exercise(
+    lab: &mut Lab,
+    n: u32,
+    bytes: Vec<u8>,
+    reset: bool,
+    secret: [u8; 32],
+) -> Result<Value> {
     let parent = lab.parent(worker::START).await?;
     worker::install(lab, &parent, bytes).await?;
     let marker = hex(&random()?[..16]);
-    let secret = random()?;
     worker::call(
         lab,
         &parent,
@@ -86,12 +91,23 @@ async fn exercise(lab: &mut Lab, n: u32, bytes: Vec<u8>, reset: bool) -> Result<
         lab.record(
             "observed",
             "reset_a",
-            json!({"machine":a,"prior_state_checked":true}),
+            json!({"machine":a,"prior_state_checked":true,"probe":hex(&probe),"before":before}),
         )?;
     }
     let second = random()?;
     for id in [&parent, &a, &b, &d] {
         query(lab, id, &hex(&second)).await?;
+    }
+    // The cold worker is still running. Check durable input and lack of
+    // volatile state again after both writes, without changing v1 exports.
+    let cold = worker::call(lab, &c, &["query", &hex(&second)], vec![]).await?;
+    lab.record(
+        "observed",
+        "cold_final",
+        json!({"machine":c,"nonce":hex(&second),"response":cold}),
+    )?;
+    if cold != json!({"n":n,"status":"empty","marker":marker,"sum":null,"digest":null}) {
+        return Err("cold control changed after writes".into());
     }
     Ok(
         json!({"schema":"tomograph/continuity/v1","source":"recorded","n":n,
@@ -195,14 +211,31 @@ fn export(mut out: Value, trace: &[Value], reset: bool) -> Result<Value> {
     Ok(out)
 }
 
-pub async fn run(n: u32, path: &str, digest: &str, reset: bool) -> Result<Value> {
+// Reviewers can independently compute all three answers. Require one exact
+// binary frame and EOF before any provider access. Never log the payload.
+fn challenge(mut input: impl Read) -> Result<[u8; 32]> {
+    let mut value = [0; 32];
+    let invalid = "expected a 32-byte review challenge";
+    input.read_exact(&mut value).map_err(|_| invalid)?;
+    if input.read(&mut [0]).map_err(|_| invalid)? != 0 {
+        return Err(invalid.into());
+    }
+    Ok(value)
+}
+
+pub async fn run(n: u32, path: &str, digest: &str, reset: bool, review: bool) -> Result<Value> {
+    let secret = if review {
+        challenge(std::io::stdin().lock())?
+    } else {
+        random()?
+    };
     let bytes = worker::load(path, digest)?;
     let mut lab = timeout(Duration::from_secs(30), Lab::connect())
         .await
         .map_err(|_| "connection deadline")??;
     let result = timeout(
         Duration::from_secs(420),
-        exercise(&mut lab, n, bytes, reset),
+        exercise(&mut lab, n, bytes, reset, secret),
     )
     .await;
     timeout(Duration::from_secs(240), lab.cleanup())

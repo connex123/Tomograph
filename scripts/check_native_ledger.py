@@ -205,6 +205,7 @@ class Lifecycle:
             self.launch(role)
         reset = False
         nonces, digests = {}, {}
+        probe_values = []
         for i, role in enumerate(("parent", "a", "b", "cold", "b", "parent", "a", "b", "d")):
             if i == 4:
                 self.exact("observed", "write_a", machine=self.machines["a"])
@@ -213,7 +214,16 @@ class Lifecycle:
                 self.launch("d")
                 reset = self.next_is("reset_a")
                 if reset:
-                    self.exact("observed", "reset_a", machine=self.machines["a"], prior_state_checked=True)
+                    extra = self.take("observed", "reset_a", machine=self.machines["a"],
+                                      prior_state_checked=True)
+                    if extra:  # Legacy resets only recorded the precondition flag.
+                        require(set(extra) == {"probe", "before"})
+                        prior = extra["before"]
+                        require(type(prior) is dict and type(prior["n"]) is int and type(prior["sum"]) is int)
+                        digest = hex_value(prior["digest"], 64)
+                        require(prior == dict(status="ready", marker=marker + "-A", n=n,
+                                              sum=n * (n + 1) // 2 + 1, digest=digest))
+                        probe_values = [hex_value(extra["probe"], 64), digest]
             result = self.take("observed", "query", machine=self.machines[role])
             require(set(result) == {"nonce", "response"})
             final = i >= 5
@@ -223,6 +233,8 @@ class Lifecycle:
             require(set(r) == {"marker", "n", "status", "sum", "digest"})
             suffix = {6: "-A", 7: "-B"}.get(i, "")
             require(r["marker"] == marker + suffix and type(r["n"]) is int and r["n"] == n)
+            if role == "cold":
+                cold = r
             if role == "cold" or (i == 6 and reset):
                 require(r["status"] == "empty" and r["sum"] is None and r["digest"] is None)
             else:
@@ -230,7 +242,11 @@ class Lifecycle:
                         and r["sum"] == n * (n + 1) // 2 + (i == 6))
                 digest = hex_value(r["digest"], 64)
                 require(digests.setdefault((final, i == 6), digest) == digest)
-        require(len(set(nonces.values()) | set(digests.values())) == 2 + len(digests))
+        witnesses = [*nonces.values(), *digests.values(), *probe_values]
+        require(len(set(witnesses)) == len(witnesses))
+        if self.next_is("cold_final"):
+            last = self.take("observed", "cold_final", machine=self.machines["cold"], nonce=nonces[True])
+            require(last == {"response": cold} and type(last["response"]["n"]) is int)
 
     def check(self, inventory):
         self.exact("observed", "inventory", **inventory)
