@@ -1,5 +1,23 @@
 # Live recovery and randomized branch tests
 
+## Controller timeout and receipt log exhaustion
+
+[Driver 418fd39](https://github.com/connex123/Tomograph/commit/418fd39b4e67c3a18e216cbb6c5ea6f12c08699e) · [Redacted results](faults-021.json) · [Reproduction instructions](../../../adapters/virtax/README.md#restore-timeout-and-a-full-receipt-log)
+
+Three trials on Virtax 0.1.21 tested recovery before the aggregate setup checkpoint. In each trial, the CLI independently found the child and ran a command on it before recovery. The driver identified that same child, completed cleanup and refused replay. The CLI confirmed an empty inventory.
+
+| Interruption | SQLite events at failure | JSONL lines at failure | Restore dispatches | Recovery action |
+|---|---:|---:|---:|---|
+| Controller missed SDK reply | 14 | 14 | 1 | Completed the pending restore from inventory |
+| JSONL write returned ENOSPC | 16 | 15 | 1 | Repaired the running observation from SQLite |
+| SIGKILL before receipt | 14 | 14 | 1 | Completed the pending restore from inventory |
+
+**Timeout.** A test channel withheld the successful SDK response until the controller's 250 ms deadline expired. The receiver closed before the SDK result could reach it. This establishes recovery after lost delivery inside the process. The experiment did not interrupt the network or test a provider that never accepted the request.
+
+**Storage.** Linux /dev/full rejected one JSONL write after SQLite committed the observation. Recovery validated the first 15 lines byte for byte, the original writer's 16th event, the restore receipt and two matching inventories. It appended, synced and read back the missing line before cleanup. The test left the host filesystem and SQLite writable. A partially written line still blocks recovery.
+
+The offline verifier checked each closed private ledger against its receipt log. Each had 12 operations and 31 events across two generations. The linked summaries omit raw identities and cannot independently authenticate the private records.
+
 ## Accepted restore before receipt and checkpoint
 
 [Driver 3af3b81](https://github.com/connex123/Tomograph/commit/3af3b81e0a3cfd1c98991748e7029d593e0614c9) · [Redacted results](unsealed-021.json) · [Run the drill](../../../adapters/virtax/README.md#accepted-restore-without-a-receipt-or-checkpoint)

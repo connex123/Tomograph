@@ -1,0 +1,83 @@
+{
+  "revision": "418fd39b4e67c3a18e216cbb6c5ea6f12c08699e",
+  "build": "8c7846ee18fee6db",
+  "rules": 10,
+  "driver_sha256": "60758f79cac53c774e7b1fc16ea94784c01bb84a9ae2d6c0ad422e93ec2b3d99",
+  "trials": [
+    {
+      "report": {
+        "cut": "timeout",
+        "generation": 2,
+        "inventory_empty": true,
+        "restore_dispatches": 1,
+        "schema": "tomo.unsealed.v1",
+        "sigkill": false,
+        "response_timeout": true,
+        "projection_repaired": false,
+        "child_responsive": true,
+        "replay_refused": true,
+        "armed_events": 14,
+        "armed_log_lines": 14,
+        "cli_inventory_empty": true
+      },
+      "ledger": {
+        "disks": 2,
+        "events": 31,
+        "generations": 2,
+        "machines": 2,
+        "operations": 12,
+        "points": 1
+      }
+    },
+    {
+      "report": {
+        "cut": "full",
+        "generation": 2,
+        "inventory_empty": true,
+        "restore_dispatches": 1,
+        "schema": "tomo.unsealed.v1",
+        "sigkill": false,
+        "response_timeout": false,
+        "projection_repaired": true,
+        "child_responsive": true,
+        "replay_refused": true,
+        "armed_events": 16,
+        "armed_log_lines": 15,
+        "cli_inventory_empty": true
+      },
+      "ledger": {
+        "disks": 2,
+        "events": 31,
+        "generations": 2,
+        "machines": 2,
+        "operations": 12,
+        "points": 1
+      }
+    },
+    {
+      "report": {
+        "cut": "restore",
+        "generation": 2,
+        "inventory_empty": true,
+        "restore_dispatches": 1,
+        "schema": "tomo.unsealed.v1",
+        "sigkill": true,
+        "response_timeout": false,
+        "projection_repaired": false,
+        "child_responsive": true,
+        "replay_refused": true,
+        "armed_events": 14,
+        "armed_log_lines": 14,
+        "cli_inventory_empty": true
+      },
+      "ledger": {
+        "disks": 2,
+        "events": 31,
+        "generations": 2,
+        "machines": 2,
+        "operations": 12,
+        "points": 1
+      }
+    }
+  ]
+}
