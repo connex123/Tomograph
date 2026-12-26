@@ -59,14 +59,15 @@ def cross_check(db, lines, events, token):
         owner, index, gen, raw = row
         require((owner, index, raw) == (run, seq, line))
         if gen != generation:
-            # A refused recovery acquires a generation without writing
-            # events. Only one subsequent recovery may have durable work.
-            require(type(gen) is int and restart is None)
+            require(type(gen) is int and gen > generation)
             if not generation:
                 require(gen == 1)
-            else:
-                require(gen > generation)
+            elif restart is None:
+                # Refused recoveries may acquire a generation without writing.
                 restart = seq
+            else:
+                # Only a second crash after recovering the child is supported.
+                require((restart, generation, gen, seq) == (15, 2, 3, 17))
             elapsed, generation = 0, gen
         require(gen > 0 and event["elapsed_us"] >= elapsed)
         elapsed = event["elapsed_us"]

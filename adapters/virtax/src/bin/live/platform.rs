@@ -923,6 +923,26 @@ impl Lab {
         Self::resume_checked(state, token, receipts, native, None).await
     }
 
+    pub async fn resume_resolved(token: &str, receipts: super::receipts::Receipts) -> R<Self> {
+        let state = super::fork::parse_resolved(&receipts.text)?;
+        let native = super::native::Native::open_resolved(token, &receipts.text)?;
+        Self::resume_checked(&state, token, receipts, native, None).await
+    }
+
+    pub async fn refuse_hidden(
+        state: &super::fork::Checkpoint,
+        token: &str,
+        receipts: super::receipts::Receipts,
+    ) -> R<Self> {
+        let native = super::native::Native::open(token, Some(&receipts.text))?;
+        if !native.pending_target("restore", "a") || native.restore_dispatches()? != 1 {
+            return Err("unexpected native ledger state".into());
+        }
+        let (client, _) = Self::session().await?;
+        super::fork_inspect::inspect_view(&client, token, state, true).await?;
+        Err("visibility drill unexpectedly found a child".into())
+    }
+
     pub async fn resume_full(token: &str, receipts: super::receipts::Receipts) -> R<Self> {
         let (native, line) = super::native::Native::open_full(token, &receipts.text)?;
         let raw = format!("{}{line}", receipts.text);

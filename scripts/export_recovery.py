@@ -18,9 +18,8 @@ else:
     from recovery_source import inspect_setup
 
 
-def read_trial(work, endpoint, seen, cuts=CUTS):
-    native.require(native.verify(work) == dict(events=31, generations=2, machines=2,
-                                               disks=2, points=1, operations=12))
+def read_trial(work, endpoint, seen):
+    counts = native.verify(work)
     lines = (work / "lab.jsonl").read_bytes().splitlines(keepends=True)
     events = [native.parse(line) for line in lines]
     details = [e["details"] for e in events]
@@ -28,7 +27,10 @@ def read_trial(work, endpoint, seen, cuts=CUTS):
     native.require(token not in seen)
     seen.add(token)
     cut, prefix, setup = inspect_setup(work, endpoint, lines, token)
-    native.require(cut in cuts)
+    [cuts] = [profile for profile in SCHEMAS.values() if cut in profile]
+    final = 3 if cut in SCHEMAS["tomo.recovery.v3"] else 2
+    native.require(counts == dict(events=31, generations=final, machines=2,
+                                  disks=2, points=1, operations=12))
     policy = json.dumps(["native-v1", endpoint, BUILD, RULES, native.IMAGE], separators=(",", ":"))
     uri = (work / "native.sqlite").as_uri() + "?mode=ro&immutable=1"
     with closing(sqlite3.connect(uri, uri=True)) as db:
@@ -71,8 +73,6 @@ def read_trial(work, endpoint, seen, cuts=CUTS):
 
 def export(paths, endpoint):
     native.require(len(paths) in (2, 3) and len({p.parent for p in paths}) == 1)
-    schema = "tomo.recovery.v2" if len(paths) == 2 else "tomo.recovery.v1"
-    cuts = SCHEMAS[schema]
     root = paths[0].parent
     native.private(root, directory=True)
     lock = root / "native.lock"
@@ -80,7 +80,11 @@ def export(paths, endpoint):
     with lock.open("rb") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         seen = set()
-        trials = [read_trial(path, endpoint, seen, cuts) for path in paths]
+        trials = [read_trial(path, endpoint, seen) for path in paths]
+    # Only the verified setup policies determine which schema applies.
+    labels = sorted(trial["cut"] for trial in trials)
+    [(schema, cuts)] = [(name, profile) for name, profile in SCHEMAS.items()
+                        if sorted(profile) == labels]
     bundle = dict(schema=schema, build=BUILD, rules=RULES,
                   trials=sorted(trials, key=lambda t: cuts.index(t["cut"])))
     # Nothing is emitted until every string, identity and action passes the

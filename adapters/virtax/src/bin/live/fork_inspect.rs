@@ -97,6 +97,9 @@ impl Expected<'_> {
 
     fn resolve<'a>(&self, ids: &[&'a str]) -> Result<Option<&'a str>, String> {
         let s = self.state;
+        if s.lost_restore && ids.len() == 1 && Some(ids[0]) == s.parent.as_deref() {
+            return Err("restore child not visible, outcome unresolved".into());
+        }
         let mut rest = ids
             .iter()
             .copied()
@@ -184,7 +187,12 @@ impl Expected<'_> {
             && p.shape.blocks().any(|b| b.is_boot())
     }
 
-    async fn snapshot(&self, c: &Client, allow_start: bool) -> Result<Snapshot, String> {
+    async fn snapshot(
+        &self,
+        c: &Client,
+        allow_start: bool,
+        hide_child: bool,
+    ) -> Result<Snapshot, String> {
         let version = c.version().await.map_err(|_| "fork version unavailable")?;
         tomo_inventory::require_runtime(&version)?;
         let mut machines = c
@@ -207,7 +215,22 @@ impl Expected<'_> {
             .list()
             .await
             .map_err(|_| "fork networks unavailable")?;
-        if !networks.is_empty() || (machines.len(), disks.len(), points.len()) != self.counts() {
+        if hide_child {
+            // Inject only one omission into a real list. Never filter an
+            // unknown machine, or authorize cleanup on a filtered snapshot.
+            if !cfg!(feature = "fault-drills") || !self.state.lost_restore || machines.len() != 2 {
+                return Err("missing visibility drill prerequisites".into());
+            }
+            let ids = machines.iter().map(|m| m.id.as_str()).collect::<Vec<_>>();
+            let child = self.resolve(&ids)?.ok_or("missing drill child")?;
+            let index = machines
+                .iter()
+                .position(|m| m.id.as_str() == child && self.machine(m, Some(child), false))
+                .ok_or("unknown drill child")?;
+            machines.remove(index);
+        }
+        if !networks.is_empty() || (disks.len(), points.len()) != (self.counts().1, self.counts().2)
+        {
             return Err("unexpected fork recovery inventory".into());
         }
         let point = points.pop();
@@ -222,6 +245,9 @@ impl Expected<'_> {
         disks.sort_by(|a, b| a.id.cmp(&b.id));
         let ids = machines.iter().map(|m| m.id.as_str()).collect::<Vec<_>>();
         let child = self.resolve(&ids)?;
+        if hide_child {
+            return Err("visibility fault did not block recovery".into());
+        }
         if !machines.iter().all(|m| self.machine(m, child, allow_start)) {
             return Err("fork machine ownership, boot, or running state mismatch".into());
         }
@@ -252,12 +278,23 @@ pub async fn inspect(
     token: &str,
     state: &Checkpoint,
 ) -> Result<Option<String>, String> {
+    inspect_view(client, token, state, false).await
+}
+
+pub(super) async fn inspect_view(
+    client: &Client,
+    token: &str,
+    state: &Checkpoint,
+    hide_child: bool,
+) -> Result<Option<String>, String> {
     let expected = Expected { token, state };
     if !expected.valid() {
         return Err("invalid or duplicate fork receipt".into());
     }
     tokio::time::timeout(Duration::from_secs(60), async {
-        let mut first = expected.snapshot(client, state.lost_restore).await?;
+        let mut first = expected
+            .snapshot(client, state.lost_restore, hide_child)
+            .await?;
         if state.lost_restore && first.machines.iter().any(|m| m.phase != Phase::Running) {
             let id = first.child.as_deref().ok_or("missing pending restore")?;
             // Watch the original request only. Do not start or restore again.
@@ -269,13 +306,13 @@ pub async fn inspect(
             if started.id.as_str() != id || !expected.machine(&started, Some(id), false) {
                 return Err("unexpected restored machine".into());
             }
-            let ready = expected.snapshot(client, false).await?;
+            let ready = expected.snapshot(client, false, false).await?;
             if ready.child != first.child {
                 return Err("restored machine changed during recovery".into());
             }
             first = ready;
         }
-        if first != expected.snapshot(client, false).await? {
+        if first != expected.snapshot(client, false, false).await? {
             return Err("fork inventory changed during recovery".into());
         }
         Ok(first.child)
@@ -425,6 +462,10 @@ mod tests {
     fn lost_receipt_requires_one_other_machine() {
         let s = state(47);
         let e = expect(&s);
+        assert_eq!(
+            e.resolve(&["parent"]).unwrap_err(),
+            "restore child not visible, outcome unresolved"
+        );
         assert_eq!(e.resolve(&["a", "parent"]).unwrap(), Some("a"));
         for ids in [
             &["parent"][..],

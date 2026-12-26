@@ -58,7 +58,16 @@ fn boundary(cut: &str) -> Result<usize> {
 }
 
 pub(super) fn parse(raw: &str, cut: &str) -> Result<Checkpoint> {
-    let count = boundary(cut)?;
+    parse_history(raw, boundary(cut)?, cut, false)
+}
+
+/// The first recovery committed both the restore receipt and the running
+/// observation. Require the recovered marker exclusively on this path.
+pub(super) fn parse_resolved(raw: &str) -> Result<Checkpoint> {
+    parse_history(raw, 16, "running", true)
+}
+
+fn parse_history(raw: &str, count: usize, cut: &str, resolved: bool) -> Result<Checkpoint> {
     if !raw.ends_with('\n') || raw.len() > 32768 {
         return Err("invalid receipt length".into());
     }
@@ -215,12 +224,11 @@ pub(super) fn parse(raw: &str, cut: &str) -> Result<Checkpoint> {
         return Ok(state);
     }
     let child = id(14, "machine")?;
-    check(
-        14,
-        "receipt",
-        "restore",
-        json!({"role":"a","machine":child,"disk":state.copy,"operation":14}),
-    )?;
+    let mut receipt = json!({"role":"a","machine":child,"disk":state.copy,"operation":14});
+    if resolved {
+        receipt["recovered"] = json!(true);
+    }
+    check(14, "receipt", "restore", receipt)?;
     check(
         15,
         "observed",

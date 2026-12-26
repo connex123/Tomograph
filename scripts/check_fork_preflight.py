@@ -190,10 +190,19 @@ def native_snapshot(work):
                      for table, key in (("native_events", "seq"), ("commands", "id"), ("outbox", "seq")))
 
 
-def run_pending(binary, work, rows, mode, arg, fault, *, recorded_cut=None):
+def run_pending(binary, work, rows, mode, arg, fault, *, recorded_cut=None, resolved=False):
     """Recreate a pending aggregate setup without sealing the native prefix."""
-    write_fixture(work, rows)
+    write_fixture(work, rows, restart=15 if resolved else None)
     with closing(sqlite3.connect(work / "native.sqlite")) as db, db:
+        if resolved:
+            if fault == "writer":
+                db.execute("UPDATE native_events SET generation=1 WHERE seq=15")
+            elif fault == "completed":
+                db.execute("UPDATE outbox SET generation=1 WHERE seq=15")
+            elif fault == "native_lease":
+                db.execute("UPDATE runs SET generation=1")
+            elif fault == "reply":
+                db.execute("UPDATE commands SET reply=zeroblob(16) WHERE id=5")
         db.execute("UPDATE runs SET policy=?", (digest(["native-v1", ENDPOINT, BUILD, 10, IMAGE]),))
     path = work / f"{mode}.sqlite"
     path.touch(mode=0o600)
@@ -216,6 +225,8 @@ def run_pending(binary, work, rows, mode, arg, fault, *, recorded_cut=None):
             db.execute("UPDATE outbox SET generation=2 WHERE seq=2")
         elif fault == "policy":
             db.execute("UPDATE runs SET policy=zeroblob(32)")
+        if resolved and fault != "setup_lease":
+            db.execute("UPDATE runs SET generation=2")
     if arg == "full":
         full_projection(work, fault)
     before = native_snapshot(work)
@@ -225,6 +236,32 @@ def run_pending(binary, work, rows, mode, arg, fault, *, recorded_cut=None):
     if (work / "lab.jsonl").read_bytes() != projection or native_snapshot(work) != before:
         raise RuntimeError("preflight changed private records before inventory validation")
     return path, result
+
+
+def check_resolved(binary, fault):
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        rows = trace("serial")[:16]
+        if fault != "marker":
+            rows[14]["details"]["recovered"] = True
+        if fault == "wrong_child":
+            rows[15]["details"]["machine"] = rows[5]["details"]["machine"]
+        if fault == "missing_observation":
+            rows.pop()
+        if fault == "cleanup":
+            rows.append(dict(stage="intent", action="stop",
+                             details=dict(machine=rows[14]["details"]["machine"])))
+        _, result = run_pending(binary, work, rows, "unsealed", "twice", fault, resolved=True)
+        expected = {
+            "marker": b"fork history mismatch", "wrong_child": b"fork history mismatch",
+            "setup_lease": b"unexpected recovered prefix",
+            "missing_observation": b"unexpected receipt count", "cleanup": b"unexpected receipt count",
+        }
+        reasons = (expected.get(fault, b"native ledger unavailable or inconsistent"),) if fault else (
+            b"built without TOMO_LAB_IPV4", b"explicit pinned private lab endpoint required")
+        if result.returncode != 1 or result.stdout or not any(r in result.stderr for r in reasons):
+            raise RuntimeError(("repeat recovery", fault, result.stderr))
+        unsealed.check_setup(work, db_name="unsealed.sqlite")
 
 
 def check_unsealed_receipt(work, armed):
@@ -357,7 +394,7 @@ if __name__ == "__main__":
         for fault in (None, "transport", "disk", "sibling", "missing", "token", "outbox"):
             check_rejection(live, role, fault)
     print("Both unsealed rejection histories reached the endpoint guard. Twelve conflicts were refused.")
-    pending_cuts = ("restore", "timeout", "sqlite", "transport")
+    pending_cuts = ("restore", "timeout", "sqlite", "transport", "hidden", "twice")
     for cut in pending_cuts:
         for fault in (None, "missing", "point", "disk", "source", "alias", "receipt",
                       "token", "policy", "outbox", "generation"):
@@ -365,9 +402,13 @@ if __name__ == "__main__":
         for original in pending_cuts:
             if original != cut:
                 check_unsealed(live, "substitution", cut, recorded_cut=original)
-    print("Four pending restores reached the endpoint guard. Forty conflicts and twelve cut substitutions were refused.")
+    print("Six pending restores reached the endpoint guard. Sixty conflicts and thirty cut substitutions were refused.")
     for fault in (None, "divergent", "wrong_machine", "missing", "extra", "truncated",
                   "partial", "short", "complete", "timestamp", "noncanonical", "late_observation",
                   "token", "policy", "outbox", "generation"):
         check_unsealed(live, fault, "full")
     print("Full recovery preserved the 15-line log at the endpoint guard. Fifteen conflicts were refused.")
+    for fault in (None, "writer", "completed", "native_lease", "reply", "marker",
+                  "wrong_child", "setup_lease", "missing_observation", "cleanup"):
+        check_resolved(live, fault)
+    print("Recovered child reached the endpoint guard. Nine conflicting recovery histories were refused.")

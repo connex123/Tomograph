@@ -18,13 +18,15 @@ use tomo_journal::Journal;
 pub const NAME_BYTES: usize = 4096;
 pub async fn drive(arm: bool, restore: bool, role: &str) -> Result<Value> {
     let (kind, scope, path, count) = match (restore, role) {
-        (true, "restore" | "timeout" | "full" | "sqlite" | "transport") => {
+        (true, "restore" | "timeout" | "full" | "sqlite" | "transport" | "hidden" | "twice") => {
             ("unsealed", "unsealed-v1", "unsealed.sqlite", 1)
         }
         (false, "a" | "b") => ("rejection", "rejection-v1", "rejection.sqlite", 2),
         _ => return Err("unsupported interruption boundary".into()),
     };
-    if arm && matches!(role, "sqlite" | "transport") && !cfg!(feature = "fault-drills") {
+    if !cfg!(feature = "fault-drills")
+        && ((arm && matches!(role, "sqlite" | "transport")) || matches!(role, "hidden" | "twice"))
+    {
         return Err("explicit fault-drills build required".into());
     }
     let failed = || format!("{kind} journal unavailable or inconsistent");
@@ -142,12 +144,33 @@ pub async fn drive(arm: bool, restore: bool, role: &str) -> Result<Value> {
         return Err(format!("{kind} setup already resolved or changed"));
     }
 
-    let prefix: [u8; 32] = Sha256::digest(evidence.text.as_bytes()).into();
+    // Bind setup to the original 14 events even if a previous recovery
+    // appended its receipt and observation before dying.
+    let resumed = restore && role != "full" && evidence.text.lines().count() == 16;
+    let prefix: [u8; 32] = if resumed {
+        if run.generation() < 3 {
+            return Err("unexpected recovered prefix".into());
+        }
+        let original = evidence
+            .text
+            .split_inclusive('\n')
+            .take(14)
+            .collect::<String>();
+        Sha256::digest(original.as_bytes()).into()
+    } else {
+        Sha256::digest(evidence.text.as_bytes()).into()
+    };
     let mut lab = if role == "full" {
         Lab::resume_full(token, evidence).await?
+    } else if resumed {
+        Lab::resume_resolved(token, evidence).await?
     } else if restore {
         let checkpoint = super::fork::parse(&evidence.text, "lost_restore")?;
-        Lab::resume_fork(&checkpoint, token, evidence).await?
+        if role == "hidden" && run.generation() == 2 {
+            Lab::refuse_hidden(&checkpoint, token, evidence).await?
+        } else {
+            Lab::resume_fork(&checkpoint, token, evidence).await?
+        }
     } else {
         let state = pair_recovery::parse_rejection(&evidence.text, role, token)?;
         Lab::resume_rejection(&state, evidence).await?
@@ -155,6 +178,14 @@ pub async fn drive(arm: bool, restore: bool, role: &str) -> Result<Value> {
     let restores = lab.restore_dispatches()?;
     if restores != count {
         return Err("unexpected restore count".into());
+    }
+    if role == "twice" && run.generation() == 2 {
+        // The original restore is now settled. No aggregate setup completion
+        // or disposal has been written. SAFETY: SIGKILL targets this process.
+        unsafe {
+            libc::raise(libc::SIGKILL);
+        }
+        return Err("missed recovery interruption".into());
     }
     db.complete(&run, setup.id, &prefix).map_err(|_| failed())?;
     let dispose = db.submit(&run, "dispose", &prefix).map_err(|_| failed())?;

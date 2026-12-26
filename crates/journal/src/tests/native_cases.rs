@@ -154,3 +154,34 @@ fn lookup_is_read_only_bound_to_payload_and_generation() {
     );
     assert_eq!(db.events_after(&current, 0).unwrap().len(), 3);
 }
+
+#[test]
+fn exact_native_generations_reject_partial_extra_current_and_stale_rows() {
+    let f = Fixture::new();
+    let mut db = f.open();
+    let first = acquire(&mut db);
+    db.append_native(&first, 1, b"one").unwrap();
+    let second = acquire(&mut db);
+    db.append_native(&second, 2, b"two").unwrap();
+    assert!(db.native_events_for_generations(&second, &[1, 2]).is_err());
+    let third = acquire(&mut db);
+    assert!(matches!(
+        db.native_events_for_generations(&second, &[1, 2]),
+        Err(Error::StaleGeneration)
+    ));
+    assert_eq!(
+        db.native_events_for_generations(&third, &[1, 2]).unwrap(),
+        [b"one", b"two"]
+    );
+    for plan in [&[][..], &[1], &[1, 2, 2], &[1, 1], &[2, 2]] {
+        assert!(matches!(
+            db.native_events_for_generations(&third, plan),
+            Err(Error::InvalidTransition)
+        ));
+    }
+    let fourth = acquire(&mut db);
+    assert_eq!(
+        db.native_events_for_generations(&fourth, &[1, 2]).unwrap(),
+        [b"one", b"two"]
+    );
+}

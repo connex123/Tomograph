@@ -143,6 +143,19 @@ The transport trial uses the pinned Virtax generated gRPC client for one restore
 
 In each case the harness requires 14 events, a pending restore with one dispatch, a responsive child discovered through the CLI and a matching receipt after recovery. Preserve the private directory and inspect the exact inventory if any step fails. Never repeat a restore on an ambiguous result.
 
+### Missing child and interrupted recovery
+
+Use the same exclusive, empty lab and `fault-drills` binary. Both trials send SIGKILL to the setup driver after restore acceptance and before its receipt.
+
+```sh
+python3 "$REPO/infra/test_unsealed_crash.py" --live-disposable "$LIVE" --cut hidden &&
+python3 "$REPO/infra/test_unsealed_crash.py" --live-disposable "$LIVE" --cut twice
+```
+
+In `hidden`, the first recovery omits one verified child from its own machine listing. The real child remains visible to the independent CLI. Recovery must refuse cleanup and leave all 14 native events unchanged. The harness checks the child and inventory again before requesting another inspection. With no visible child the restore stays unresolved. Never assume failure from an empty result or resubmit the request.
+
+In `twice`, the recovering process sends itself SIGKILL after committing the recovered receipt and running observation. The next process checks the first 14 events from writer one, events 15 and 16 from writer two, the original dispatch and its single completion. It must revalidate the same child and storage against live inventory before cleanup. The setup digest still covers exactly the original 14 lines. A partial receipt, an extra cleanup intent or a mismatched generation requires private reconciliation.
+
 ### One rejected restore before setup completion
 
 Use the same isolated empty lab, exclusive lock and CLI as the protected VM drill. Keep the crash harness scripts together.

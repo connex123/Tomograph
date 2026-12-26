@@ -28,8 +28,7 @@ def _check(db, endpoint, lines, token):
 
     [(run, deployment, name, policy, generation)] = db.execute(
         "SELECT id,deployment,name,policy,generation FROM runs")
-    # Replay obtains lease 3 before refusing the already completed setup.
-    require((run, deployment, name, generation) == (1, "tomograph-lab", "unsealed-v1", 3))
+    require((run, deployment, name) == (1, "tomograph-lab", "unsealed-v1"))
     require(isinstance(endpoint, str) and endpoint and 15 <= len(lines) <= 1024)
     require(all(type(line) is bytes and 1 < len(line) <= 16385 and line.endswith(b"\n")
                 and b"\n" not in line[:-1] and b"\r" not in line for line in lines))
@@ -45,8 +44,11 @@ def _check(db, endpoint, lines, token):
         spec = [name, endpoint, build, rules, IMAGE, cut, "exec sleep 1800", 512, 1]
         return sha256(json.dumps(spec, ensure_ascii=False, separators=(",", ":")).encode()).digest()
 
-    [cut] = [candidate for candidate in ("timeout", "full", "restore", "sqlite", "transport")
+    [cut] = [candidate for candidate in ("timeout", "full", "restore", "sqlite", "transport", "hidden", "twice")
              if digest(candidate) == policy]
+    # Refused replay still acquires the lease after successful disposal.
+    completed = 3 if cut in ("hidden", "twice") else 2
+    require(type(generation) is int and generation == completed + 1)
     # ENOSPC left running in SQLite but only the receipt made it to JSONL.
     count = 15 if cut == "full" else 14
     raw = b"".join(lines[:count])
@@ -60,7 +62,7 @@ def _check(db, endpoint, lines, token):
     result = []
     for i, (row, kind) in enumerate(zip(rows, ("intent", "dispatch", "completed") * 2,
                                          strict=True), 1):
-        require(row == (1, i, 1 if i <= 3 else 2, 1 if i <= 2 else 2, kind))
+        require(row == (1, i, 1 if i <= 3 else 2, 1 if i <= 2 else completed, kind))
         result.append(list(row[1:]))
     return cut, count, result
 

@@ -83,6 +83,36 @@ fn missing_line(events: &[Vec<u8>], prefix_len: usize) -> Result<String> {
     Ok(format!("{exact}\n"))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Initial,
+    Repair,
+    Resolved,
+}
+
+// Row 15 must close intent 14 and bind the recovered child to the
+// canonical running observation in row 16. The caller parses full lineage.
+fn resolved_tail(events: &[Vec<u8>]) -> Result<()> {
+    missing_line(events, 0)?;
+    let receipt: Value = serde_json::from_slice(&events[14]).map_err(failed)?;
+    let running: Value = serde_json::from_slice(&events[15]).map_err(failed)?;
+    let receipt_us = receipt["elapsed_us"].as_u64().ok_or(ERROR)?;
+    let running_us = running["elapsed_us"].as_u64().ok_or(ERROR)?;
+    if receipt_us > running_us || running_us >= (1 << 53) {
+        return Err(ERROR.into());
+    }
+    let d = &running["details"];
+    let exact = json!({
+        "stage":"receipt","action":"restore",
+        "elapsed_us":receipt_us,
+        "details":{"operation":14,"role":"a","disk":d["disk"],"machine":d["machine"],"recovered":true}
+    });
+    if exact.to_string().as_bytes() != events[14] {
+        return Err(ERROR.into());
+    }
+    Ok(())
+}
+
 impl Native {
     pub fn open(token: &str, log: Option<&str>) -> Result<Self> {
         Self::at(
@@ -101,12 +131,25 @@ impl Native {
             token,
             &std::env::var("VIRTAX_API").map_err(failed)?,
             Some(log),
-            true,
+            Mode::Repair,
         )
     }
 
+    /// Resume only after generation two durably reconciled a lost restore.
+    /// No other prior recovery writes may be present.
+    pub fn open_resolved(token: &str, log: &str) -> Result<Self> {
+        Self::load(
+            Path::new("native.sqlite"),
+            token,
+            &std::env::var("VIRTAX_API").map_err(failed)?,
+            Some(log),
+            Mode::Resolved,
+        )
+        .map(|(native, _)| native)
+    }
+
     fn at(path: &Path, token: &str, endpoint: &str, log: Option<&str>) -> Result<Self> {
-        Self::load(path, token, endpoint, log, false).map(|(native, _)| native)
+        Self::load(path, token, endpoint, log, Mode::Initial).map(|(native, _)| native)
     }
 
     fn load(
@@ -114,9 +157,9 @@ impl Native {
         token: &str,
         endpoint: &str,
         log: Option<&str>,
-        repair: bool,
+        mode: Mode,
     ) -> Result<(Self, String)> {
-        if repair && log.is_none() {
+        if mode != Mode::Initial && log.is_none() {
             return Err(ERROR.into());
         }
         let mut missing = String::new();
@@ -159,11 +202,25 @@ impl Native {
             poisoned: false,
         };
         if let Some(raw) = log {
-            let events = ledger
-                .db
-                .initial_native_events(&ledger.run)
-                .map_err(failed)?;
-            let projected = if repair {
+            let events = if mode == Mode::Resolved {
+                if ledger.run.generation() < 3 || raw.len() > 32768 {
+                    return Err(ERROR.into());
+                }
+                let mut expected = [1; 16];
+                expected[14..].fill(2);
+                let events = ledger
+                    .db
+                    .native_events_for_generations(&ledger.run, &expected)
+                    .map_err(failed)?;
+                resolved_tail(&events)?;
+                events
+            } else {
+                ledger
+                    .db
+                    .initial_native_events(&ledger.run)
+                    .map_err(failed)?
+            };
+            let projected = if mode == Mode::Repair {
                 missing = missing_line(&events, raw.len())?;
                 &events[..15]
             } else {
@@ -178,18 +235,18 @@ impl Native {
             {
                 return Err(ERROR.into());
             }
-            // Supported checkpoints are all from the initial writer. A
-            // refused inspection may have advanced the current generation.
+            // Only the recovered restore completion may cross generations.
+            // Refused reads can advance the handle without writing events.
             let mut outbox = ledger
                 .db
                 .events_after(&ledger.run, 0)
                 .map_err(failed)?
                 .into_iter()
                 .enumerate();
-            let mut expect = |id, kind: &str| -> Result<()> {
+            let mut expect = |id, kind: &str, generation: i64| -> Result<()> {
                 let (index, e) = outbox.next().ok_or(ERROR)?;
                 if e.seq != index as i64 + 1
-                    || e.generation != 1
+                    || e.generation != generation
                     || e.operation != id
                     || e.kind != kind
                 {
@@ -219,8 +276,8 @@ impl Native {
                                 &Sha256::digest(&bytes).into(),
                             )
                             .map_err(failed)?;
-                        expect(cmd.id, "intent")?;
-                        expect(cmd.id, "dispatch")?;
+                        expect(cmd.id, "intent", 1)?;
+                        expect(cmd.id, "dispatch", 1)?;
                         if d["operation"] != seq
                             || ledger.pending.insert(key(action, d)?, (seq, cmd)).is_some()
                         {
@@ -229,7 +286,8 @@ impl Native {
                     }
                     Some("receipt") => {
                         let (seq, cmd) = ledger.pending.remove(&key(action, d)?).ok_or(ERROR)?;
-                        expect(cmd.id, "completed")?;
+                        let recovered = mode == Mode::Resolved && ledger.next == 15;
+                        expect(cmd.id, "completed", if recovered { 2 } else { 1 })?;
                         if d["operation"] != seq
                             || cmd.state != "completed"
                             || cmd.reply.as_deref() != Some(bytes.as_slice())
@@ -257,7 +315,7 @@ impl Native {
                 return Err(ERROR.into());
             }
         }
-        if repair && !ledger.settled() {
+        if mode != Mode::Initial && !ledger.settled() {
             return Err(ERROR.into());
         }
         Ok((ledger, missing))
@@ -468,6 +526,106 @@ mod tests {
                "details":{"role":"a","machine":"child","disk":"copy","nics":0}})
     }
 
+    fn restore_prefix(n: &mut Native, f: &mut File) {
+        for (role, action) in [
+            ("parent", "import_image"),
+            ("parent", "boot"),
+            ("origin", "capture"),
+            ("a", "copy_disk"),
+        ] {
+            for stage in ["intent", "receipt"] {
+                let mut row = event(stage, action, role);
+                if action == "capture" {
+                    row["details"]["parent"] = json!("parent");
+                }
+                n.record(f, row).unwrap();
+            }
+            n.record(f, event("observed", "ready", role)).unwrap();
+        }
+        n.record(f, event("intent", "restore", "a")).unwrap();
+    }
+
+    fn recovered() -> Value {
+        json!({"stage":"receipt","action":"restore","elapsed_us":15,
+              "details":{"role":"a","machine":"child","disk":"copy","operation":14,"recovered":true}})
+    }
+
+    #[test]
+    fn resolved_is_distinct_from_initial_and_repair() {
+        with_ledger(|mut n, f, db, log, id| {
+            restore_prefix(&mut n, f);
+            drop(n);
+            let prefix = fs::read_to_string(log).unwrap();
+            let mut second = Native::at(db, id, "endpoint", Some(&prefix)).unwrap();
+            second.record(f, recovered()).unwrap();
+            second.record(f, running()).unwrap();
+            drop(second);
+            let raw = fs::read_to_string(log).unwrap();
+            let resolved = |v: &str| Native::load(db, id, "endpoint", Some(v), Mode::Resolved);
+            let (third, missing) = resolved(&raw).unwrap();
+            assert!(third.settled() && missing.is_empty());
+            assert_eq!((third.run.generation(), third.next), (3, 17));
+            drop(third);
+            assert!(Native::at(db, id, "endpoint", Some(&raw)).is_err());
+            assert!(Native::load(db, id, "endpoint", Some(&raw), Mode::Repair).is_err());
+            assert!(resolved(&prefix).is_err());
+            assert!(resolved(&raw.replace("child", "other")).is_err());
+            let (mut later, _) = resolved(&raw).unwrap();
+            later.record(f, event("observed", "extra", "a")).unwrap();
+            drop(later);
+            assert!(resolved(&fs::read_to_string(log).unwrap()).is_err());
+        })
+    }
+
+    #[test]
+    fn resolved_refuses_completion_from_initial_outbox_even_if_projection_is_later() {
+        with_ledger(|mut n, f, db, log, id| {
+            restore_prefix(&mut n, f);
+            let bytes = serde_json::to_vec(&recovered()).unwrap();
+            let op = n.pending["restore/a"].1.id;
+            n.db.complete(&n.run, op, &bytes).unwrap();
+            drop(n);
+            let mut store = Journal::open(db).unwrap();
+            let policy = Sha256::digest(
+                json!(["native-v1", "endpoint", BUILD, tomo_inventory::RULES, IMAGE]).to_string(),
+            )
+            .into();
+            let run = store.begin_run("tomograph-lab", id, &policy).unwrap();
+            for (seq, line) in [(15, bytes), (16, serde_json::to_vec(&running()).unwrap())] {
+                store.append_native(&run, seq, &line).unwrap();
+                f.write_all(&line).unwrap();
+                f.write_all(b"\n").unwrap();
+            }
+            drop(store);
+            let raw = fs::read_to_string(log).unwrap();
+            assert!(Native::load(db, id, "endpoint", Some(&raw), Mode::Resolved).is_err());
+        })
+    }
+
+    #[test]
+    fn resolved_receipt_requires_exact_identity_and_recovery_flag() {
+        let mut rows = vec![vec![]; 16];
+        rows[15] = serde_json::to_vec(&running()).unwrap();
+        rows[14] = serde_json::to_vec(&recovered()).unwrap();
+        resolved_tail(&rows).unwrap();
+        let mut late = recovered();
+        late["elapsed_us"] = json!(92);
+        rows[14] = serde_json::to_vec(&late).unwrap();
+        assert!(resolved_tail(&rows).is_err());
+        for (field, value) in [
+            ("recovered", json!(false)),
+            ("role", json!("b")),
+            ("disk", json!("other")),
+            ("operation", json!(13)),
+            ("machine", json!("other")),
+        ] {
+            let mut row = recovered();
+            row["details"][field] = value;
+            rows[14] = serde_json::to_vec(&row).unwrap();
+            assert!(resolved_tail(&rows).is_err());
+        }
+    }
+
     #[test]
     fn only_one_whole_missing_projection_is_recoverable() {
         with_ledger(|mut n, f, db, log, id| {
@@ -485,7 +643,8 @@ mod tests {
             assert!(!n.settled());
             drop(n);
             assert!(Native::at(db, id, "endpoint", Some(&raw)).is_err());
-            let repair = |prefix: &str| Native::load(db, id, "endpoint", Some(prefix), true);
+            let repair =
+                |prefix: &str| Native::load(db, id, "endpoint", Some(prefix), Mode::Repair);
             let last = format!("{}\n", running());
             for bad in [
                 raw.trim_end().to_owned(),

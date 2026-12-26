@@ -13,7 +13,8 @@ BUILD = "8c7846ee18fee6db"
 RULES = 10
 IMAGE = "docker.io/library/busybox@sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
 CUTS = ("timeout", "full", "restore")
-SCHEMAS = {"tomo.recovery.v1": CUTS, "tomo.recovery.v2": ("sqlite", "transport")}
+SCHEMAS = {"tomo.recovery.v1": CUTS, "tomo.recovery.v2": ("sqlite", "transport"),
+           "tomo.recovery.v3": ("hidden", "twice")}
 LIMIT = 256 * 1024
 
 
@@ -58,15 +59,17 @@ def replay(trial, number, cut):
     events = trial["events"]
     require(type(events) is list and len(events) == 31)
     # For ENOSPC, the receipt reached JSONL, but running only reached SQLite.
-    # For the other cuts, generation two must complete the pending restore.
+    # A hidden child prevents generation two from writing any events.
+    # In twice, generation two records the child and generation three cleans up.
     full = cut == "full"
-    boundary = 16 if full else 14
+    restore_generation = 1 if full else 3 if cut == "hidden" else 2
+    cleanup_generation = 3 if cut in SCHEMAS["tomo.recovery.v3"] else 2
     expected, commands = [], []
-    clock = {1: 0, 2: 0}
+    clock = {1: 0, 2: 0, 3: 0}
 
     def event(stage, action, details):
         seq = len(expected) + 1
-        generation = 1 if seq <= boundary else 2
+        generation = 1 if seq <= 14 else restore_generation if seq <= 16 else cleanup_generation
         row = events[seq - 1]
         require(type(row) is dict)
         stamp = row["elapsed_us"]
@@ -115,8 +118,9 @@ def replay(trial, number, cut):
     disks = retained[0]["disk"]
     require(type(disks) is list and disks in (["d1", "d3"], ["d1", "d2", "d3"]))
     snapshot = dict(machine=["m1", "m2"], disk=disks, point=["p1"], network=[])
+    setup = outbox([(1, cleanup_generation), (cleanup_generation, cleanup_generation)])
     exact(trial, dict(cut=cut, prefix_lines=15 if full else 14, events=expected,
-                      native_outbox=outbox(commands), setup_outbox=outbox([(1, 2), (2, 2)]),
+                      native_outbox=outbox(commands), setup_outbox=setup,
                       retained=[snapshot, snapshot]))
 
 

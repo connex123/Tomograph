@@ -39,7 +39,7 @@ def arm(binary, work, rejected, diagnostics):
             child.wait(timeout=10)
 
 
-def check_setup(work, prefix=None, db_name="rejection.sqlite"):
+def check_setup(work, prefix=None, db_name="rejection.sqlite", completion_generation=2):
     require(not (work / "fork.sqlite").exists(), "unexpected fork checkpoint")
     uri = (work / db_name).as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
@@ -53,8 +53,8 @@ def check_setup(work, prefix=None, db_name="rejection.sqlite"):
         dispose = commands[1][0]
         require(commands == [(setup, "setup", "completed", hashlib.sha256(prefix).digest()),
                              (dispose, "dispose", "completed", b"empty")], "disposal mismatch")
-        expected.append((setup, 2, "completed"))
-        expected.extend((dispose, 2, k) for k in ("intent", "dispatch", "completed"))
+        expected.append((setup, completion_generation, "completed"))
+        expected.extend((dispose, completion_generation, k) for k in ("intent", "dispatch", "completed"))
     require(events == expected, "duplicate or missing setup or disposal dispatch")
 
 
