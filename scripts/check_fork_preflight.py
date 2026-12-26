@@ -13,6 +13,7 @@ from test_check_native_ledger import SCHEMA, TOKEN, IMAGE, trace, write_fixture,
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "infra"))
 import test_fork_crash as drill
 import test_pair_crash as pair
+import test_reject_crash as rejection
 
 ENDPOINT = "http://192.0.2.1:7400"  # Documentation address, never a valid private pin.
 BUILD = "8c7846ee18fee6db"
@@ -104,16 +105,37 @@ def check_pair(binary, lost, fault=None):
                 raise RuntimeError("unexpected pair cleanup")
 
 
+def cli_aliases(rows):
+    raw = json.dumps(rows)
+    for label, prefix in (("private-m-", "mch_"), ("private-d-", "dsk_"),
+                          ("private-p", "pnt_test"), ("private-f", "dsk_frozen")):
+        raw = raw.replace(label, prefix)
+    return json.loads(raw)
+
+
+def check_closed_rejection(role):
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        rows = cli_aliases(rejected_pair(reverse=role == "a"))
+        write_fixture(work, rows, restart=21)
+        records = pair.ledger(work, drill.native_rows(work))
+        ids = rejection.check_rejection(records[:20], role)
+        known = "b" if role == "a" else "a"
+        rejection.check_closed(records, ids, role, known)
+        records[22]["details"]["machine"] = ids["parent"]
+        try:
+            rejection.check_closed(records, ids, role, known)
+        except RuntimeError:
+            return
+        raise RuntimeError("wrong sibling cleanup was accepted")
+
+
 def check_closed_pair(lost):
     # Exercise the independent harness against the same synthetic recovery
     # fixture with CLI-shaped aliases. Neither test contacts a provider.
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
-        raw = json.dumps(protected_pair(reverse=lost == "a"))
-        for label, prefix in (("private-m-", "mch_"), ("private-d-", "dsk_"),
-                              ("private-p", "pnt_test"), ("private-f", "dsk_frozen")):
-            raw = raw.replace(label, prefix)
-        rows = json.loads(raw)
+        rows = cli_aliases(protected_pair(reverse=lost == "a"))
         write_fixture(work, rows, restart=20)
         records = pair.ledger(work, drill.native_rows(work))
         ids = pair.check_prefix(records[:19], lost)
@@ -202,6 +224,7 @@ if __name__ == "__main__":
             check_pair(live, lost, fault)
     print("Both pair histories reached the endpoint guard. Ten conflicts were refused.")
     for role in "ab":
+        check_closed_rejection(role)
         for fault in (None, "transport", "disk", "sibling", "missing", "token", "outbox"):
             check_rejection(live, role, fault)
     print("Both unsealed rejection histories reached the endpoint guard. Twelve conflicts were refused.")

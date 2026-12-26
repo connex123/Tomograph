@@ -16,7 +16,7 @@ Tomograph tests what survives when a running machine branches on Virtax. The [na
 
 [Replay a recorded run](docs/runs/forks/replay.html) · [Fork recovery and candidate results](docs/runs/forks/) · [Control room](scripts/control_room.md)
 
-[Clean-client continuity and reset](docs/runs/proof/#clean-client-review-on-virtax-0121) · [11 live ledger checks](docs/runs/virtax-021/#native-ledger-and-crash-recovery) · [Protected VM and Point recovery](docs/runs/recovery/#parallel-restores-with-protected-resources) · [Twelve live crash drills](docs/runs/recovery/#missing-deletion-receipts-on-virtax-0121) · [Interactive campaign explorer](docs/runs/recovery/campaign.html) · [Six live runs and timing data](docs/runs/native/) · [Native driver guide](adapters/virtax/)
+[Clean-client continuity and reset](docs/runs/proof/#clean-client-review-on-virtax-0121) · [11 live ledger checks](docs/runs/virtax-021/#native-ledger-and-crash-recovery) · [Rejected parallel restores](docs/runs/recovery/#one-rejected-restore-before-setup-completion) · [Protected VM and Point recovery](docs/runs/recovery/#parallel-restores-with-protected-resources) · [Twelve live crash drills](docs/runs/recovery/#missing-deletion-receipts-on-virtax-0121) · [Interactive campaign explorer](docs/runs/recovery/campaign.html) · [Six live runs and timing data](docs/runs/native/) · [Native driver guide](adapters/virtax/)
 
 ## Run the local experiment
 
@@ -69,7 +69,7 @@ Try `target/debug/tomo events fixtures/contracts/v1/invalid.json` to see a dupli
 | [Guest lifecycle](crates/guest/) | Session fencing, bounded messages and trusted subprocess probes with deadlines and output caps |
 | [Scheduler](crates/scheduler/) | Deterministic replay with fair admission, memory reservations and delayed hibernation outcomes |
 
-The live driver is a standalone experiment. SQLite reconciliation covers an interrupted parent launch, a missing parent receipt and three fork cleanup checkpoints. Paired submissions record guest-wide counters. General crash recovery and host-side resource attribution remain open. Use the dedicated empty lab only for live runs.
+The live driver is a standalone experiment. Live recovery drills cover parent launch, missing restore and deletion receipts, protected resources and a rejected parallel restore before setup completion. Paired submissions record guest-wide counters. General crash recovery and host-side resource attribution remain open. Use the dedicated empty lab only for live runs.
 
 ## Development
 

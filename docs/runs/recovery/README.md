@@ -1,5 +1,20 @@
 # Live recovery and randomized branch tests
 
+## One rejected restore before setup completion
+
+[Driver 7e80ce7](https://github.com/connex123/Tomograph/commit/7e80ce7ec906c4d2045984b11fda97b4f3106fa3) · [Redacted records](rejection-021.json) · [Run the drill](../../../adapters/virtax/README.md#one-rejected-restore-before-setup-completion)
+
+Virtax 0.1.21 returned a typed name limit error for one of two concurrent restore requests from a shared Point. The failing request used a 4096-byte name. The harness killed the driver with SIGKILL after 20 native events. Each individual response was durable, but the aggregate setup command still had no result.
+
+| Rejected request | Guest that answered after the kill | Restore dispatches including recovery | Native events | Replay |
+|---|---|---:|---:|---|
+| A | B | 2 | 39 | Refused |
+| B | A | 2 | 39 | Refused |
+
+Each recovery checked two matching inventories, removed the parent and surviving machine, released all three writable disks and removed the Point. A separate CLI check confirmed an empty lab. The two protected-resource cases below also passed again on this binary. Across these four trials the offline ledger verifier counted 64 native operations and 166 events, excluding the CLI controls.
+
+This tests an explicit validation error. A transport timeout or a crash before either response is recorded still requires reconciliation. The separate disk-full regression uses a local SQLite page limit. The lab storage remained healthy.
+
 ## Parallel restores with protected resources
 
 [Driver fbecdbf](https://github.com/connex123/Tomograph/commit/fbecdbfa00926a10ab7ac9135da50e2cad089514) · [Redacted records](pair-021.json) · [Run the drill](../../../adapters/virtax/README.md#interrupted-parallel-restores-with-a-protected-vm-and-point)

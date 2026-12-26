@@ -1,0 +1,98 @@
+{
+  "revision": "7e80ce7ec906c4d2045984b11fda97b4f3106fa3",
+  "build": "8c7846ee18fee6db",
+  "rules": 10,
+  "driver_sha256": "656858a982b075a2e69317ae7226ecce3836badbbb991b0e1d35660a3bd7bd87",
+  "rejections": [
+    {
+      "generation": 2,
+      "inventory_empty": true,
+      "rejected": "a",
+      "restore_dispatches": 2,
+      "schema": "tomo.rejection.v1",
+      "sigkill": true,
+      "sibling_responsive": true,
+      "replay_refused": true,
+      "armed_events": 20,
+      "cli_inventory_empty": true
+    },
+    {
+      "generation": 2,
+      "inventory_empty": true,
+      "rejected": "b",
+      "restore_dispatches": 2,
+      "schema": "tomo.rejection.v1",
+      "sigkill": true,
+      "sibling_responsive": true,
+      "replay_refused": true,
+      "armed_events": 20,
+      "cli_inventory_empty": true
+    }
+  ],
+  "rejections_ledgers": [
+    {
+      "disks": 3,
+      "events": 39,
+      "generations": 2,
+      "machines": 2,
+      "operations": 15,
+      "points": 1
+    },
+    {
+      "disks": 3,
+      "events": 39,
+      "generations": 2,
+      "machines": 2,
+      "operations": 15,
+      "points": 1
+    }
+  ],
+  "protected": [
+    {
+      "generation": 2,
+      "lost": "a",
+      "protected": true,
+      "restore_dispatches": 2,
+      "schema": "tomo.pair-recovery.v1",
+      "sigkill": true,
+      "sibling_responsive": true,
+      "replay_refused": true,
+      "armed_events": 19,
+      "guard_memory_verified": true,
+      "guard_fork_verified": true,
+      "cli_inventory_empty": true
+    },
+    {
+      "generation": 2,
+      "lost": "b",
+      "protected": true,
+      "restore_dispatches": 2,
+      "schema": "tomo.pair-recovery.v1",
+      "sigkill": true,
+      "sibling_responsive": true,
+      "replay_refused": true,
+      "armed_events": 19,
+      "guard_memory_verified": true,
+      "guard_fork_verified": true,
+      "cli_inventory_empty": true
+    }
+  ],
+  "protected_ledgers": [
+    {
+      "disks": 3,
+      "events": 44,
+      "generations": 2,
+      "machines": 3,
+      "operations": 17,
+      "points": 1
+    },
+    {
+      "disks": 3,
+      "events": 44,
+      "generations": 2,
+      "machines": 3,
+      "operations": 17,
+      "points": 1
+    }
+  ]
+}
