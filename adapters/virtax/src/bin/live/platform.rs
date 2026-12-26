@@ -4,6 +4,7 @@ use std::{
     env,
     fs::{File, OpenOptions},
     future::IntoFuture,
+    io::{Read, Seek, Write},
     net::Ipv4Addr,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     time::{Duration, Instant},
@@ -164,6 +165,45 @@ fn restore(
         .name(name)
         .label("tomo", role)
         .label("tomo-run", token)
+}
+
+// Run only after the ledger, original descriptor and live inventory agree.
+// Read back the exact bytes before permitting a single cleanup dispatch.
+fn repair_projection(file: &mut File, offset: u64, line: &[u8]) -> R<()> {
+    let failed = |_| "receipt projection repair failed";
+    file.write_all(line).map_err(failed)?;
+    file.sync_all().map_err(failed)?;
+    file.seek(std::io::SeekFrom::Start(offset))
+        .map_err(failed)?;
+    let mut actual = Vec::new();
+    file.take(line.len() as u64 + 1)
+        .read_to_end(&mut actual)
+        .map_err(failed)?;
+    if actual != line {
+        return Err("receipt projection readback mismatch".into());
+    }
+    Ok(())
+}
+
+async fn withhold_reply<T>(request: impl std::future::Future<Output = R<T>>) -> R<()> {
+    // Bound the controller wait independently from the SDK operation.
+    // The fault injector holds delivery until after the receiver closes.
+    // Only a successful SDK call and a failed delivery qualify.
+    let (mut tx, rx) = tokio::sync::oneshot::channel();
+    let provider = async {
+        let machine = request.await?;
+        tx.closed().await;
+        if tx.send(machine).is_ok() {
+            return Err("restore reply unexpectedly delivered".to_string());
+        }
+        Ok(())
+    };
+    let (outcome, delivery) = tokio::join!(provider, timeout(Duration::from_millis(250), rx));
+    outcome?;
+    if delivery.is_ok() {
+        return Err("expected restore deadline".into());
+    }
+    Err("restore response deadline expired".into())
 }
 
 impl Lab {
@@ -396,6 +436,17 @@ impl Lab {
     }
 
     async fn launch(&mut self, role: &str, restore: bool, worker_shell: &str) -> R<String> {
+        self.launch_with_projection(role, restore, worker_shell, None)
+            .await
+    }
+
+    async fn launch_with_projection(
+        &mut self,
+        role: &str,
+        restore: bool,
+        worker_shell: &str,
+        running_sink: Option<File>,
+    ) -> R<String> {
         let disk = self.prepare_disk(role).await?;
         let boot = disk.id.to_string();
         let action = if restore { "restore" } else { "boot" };
@@ -437,6 +488,11 @@ impl Lab {
                 .any(|b| b.is_boot() && b.disk == disk.id)
         {
             return Err("machine identity, boot or network mismatch".into());
+        }
+        if let Some(sink) = running_sink {
+            // Only the drill supplies a sink. SQLite still commits the real
+            // observation, then the projection fails and poisons this writer.
+            self.journal = sink;
         }
         self.record(
             "observed",
@@ -759,6 +815,29 @@ impl Lab {
         Ok(ready)
     }
 
+    pub async fn interrupt_restore(&mut self, cut: &str) -> R<()> {
+        let full = match cut {
+            "full" => Some(
+                OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open("/dev/full")
+                    .map_err(|_| "full device unavailable")?,
+            ),
+            "timeout" => None,
+            _ => return Err("invalid restore fault".into()),
+        };
+        let parent = self.parent("exec sleep 1800").await?;
+        self.capture(&parent).await?;
+        if let Some(device) = full {
+            self.launch_with_projection("a", true, "", Some(device))
+                .await?;
+            return Err("projection unexpectedly succeeded".into());
+        }
+        let disk = self.prepare_disk("a").await?;
+        withhold_reply(self.submit_machine("a", true, "", &disk)).await
+    }
+
     pub async fn interrupt_at(&mut self, cut: &str) -> R<()> {
         if cut == "disk" {
             self.prepare_disk("parent").await?;
@@ -814,6 +893,23 @@ impl Lab {
         receipts: super::receipts::Receipts,
     ) -> R<Self> {
         let native = super::native::Native::open(token, Some(&receipts.text))?;
+        Self::resume_checked(state, token, receipts, native, None).await
+    }
+
+    pub async fn resume_full(token: &str, receipts: super::receipts::Receipts) -> R<Self> {
+        let (native, line) = super::native::Native::open_full(token, &receipts.text)?;
+        let raw = format!("{}{line}", receipts.text);
+        let state = super::fork::parse(&raw, "running")?;
+        Self::resume_checked(&state, token, receipts, native, Some(line)).await
+    }
+
+    async fn resume_checked(
+        state: &super::fork::Checkpoint,
+        token: &str,
+        receipts: super::receipts::Receipts,
+        native: super::native::Native,
+        missing: Option<String>,
+    ) -> R<Self> {
         let matches_checkpoint = match (&state.lost_removal, state.lost_restore) {
             (Some(removal), false) => {
                 let (action, id) = removal.target();
@@ -831,7 +927,11 @@ impl Lab {
         if !state.lost_restore && child != state.child {
             return Err("child identity changed during recovery".into());
         }
-        let journal = receipts.into_journal()?;
+        let offset = receipts.text.len() as u64;
+        let mut journal = receipts.into_journal()?;
+        if let Some(line) = missing {
+            repair_projection(&mut journal, offset, line.as_bytes())?;
+        }
         let mut lab = Self {
             client,
             journal,
@@ -1026,6 +1126,17 @@ impl Lab {
 #[cfg(test)]
 mod tests {
     use super::{OwnedMachine, Removal, endpoint, ordered_cleanup, valid_branch};
+
+    #[tokio::test]
+    async fn response_deadline_requires_an_accepted_request() {
+        let fault = super::withhold_reply(async { Ok("machine") });
+        let result = tokio::time::timeout(std::time::Duration::from_secs(3), fault)
+            .await
+            .unwrap();
+        assert_eq!(result.unwrap_err(), "restore response deadline expired");
+        let rejected = super::withhold_reply(async { Err::<(), _>("rejected".into()) }).await;
+        assert_eq!(rejected.unwrap_err(), "rejected");
+    }
 
     #[test]
     fn a_siblings_owned_disk_is_not_the_expected_boot() {

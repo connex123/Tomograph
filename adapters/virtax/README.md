@@ -114,6 +114,20 @@ The driver binds its run token to the setup request before dispatch. Immediately
 
 Use a single writer. Some running machines clear their source Point field. Inventory agreement supports cleanup under that assumption and cannot prove continuity of guest memory. Preserve private evidence on any failure. Recovery here supports exactly this interruption and can refuse delayed inventory or a further crash.
 
+### Restore timeout and a full receipt log
+
+Use the same dedicated lab and shared lock. Check empty inventory before each trial. Stop on failure and preserve the private directory.
+
+```sh
+python3 "$REPO/infra/test_unsealed_crash.py" --live-disposable "$LIVE" --cut timeout &&
+python3 "$REPO/infra/test_unsealed_crash.py" --live-disposable "$LIVE" --cut full
+```
+
+* **timeout** gives the controller 250 ms to receive the result. An injected delay holds the SDK reply until the receiver closes. The harness requires a successful SDK request, failed reply delivery and a responsive child. Recovery must reconcile the original pending intent. This tests the controller boundary with a healthy network.
+* **full** directs only the child's running observation to Linux /dev/full after SQLite commits event 16. The kernel returns ENOSPC. The JSONL file still has 15 complete lines. No host filesystem is filled. Recovery requires a matching setup token and policy, an exact 15-line prefix, a canonical observation from the initial writer, a matching receipt and corroborating live inventory. Only then can it append the missing bytes to the original descriptor, sync them and verify them by reading them back before cleanup.
+
+The full mode refuses partial lines and other gaps. Ordinary recovery still requires exact agreement between SQLite and JSONL. A failure during repair or a missing SQLite commit requires separate reconciliation.
+
 ### One rejected restore before setup completion
 
 Use the same isolated empty lab, exclusive lock and CLI as the protected VM drill. Keep the crash harness scripts together.

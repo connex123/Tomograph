@@ -152,6 +152,44 @@ def check_closed_pair(lost):
         raise RuntimeError("wrong recovered boot was accepted")
 
 
+def full_projection(work, fault):
+    # SQLite committed running. The private projection ran out of space
+    # after the restore receipt, before any byte of the final observation.
+    log = work / "lab.jsonl"
+    lines = log.read_bytes().splitlines(keepends=True)
+    prefix = b"".join(lines[:15])
+    if fault == "divergent":
+        prefix = b" " + prefix  # Same JSON value, different evidence bytes.
+    elif fault == "truncated":
+        prefix = prefix[:-1]
+    elif fault == "partial":
+        prefix += lines[15][:8]
+    elif fault == "short":
+        prefix = b"".join(lines[:14])
+    elif fault == "complete":
+        prefix += lines[15]
+    elif fault == "late_observation":
+        with closing(sqlite3.connect(work / "native.sqlite")) as db, db:
+            db.execute("UPDATE native_events SET generation=2 WHERE seq=16")
+    elif fault in ("timestamp", "noncanonical"):
+        last = lines[15][:-1]
+        if fault == "timestamp":
+            event = json.loads(last)
+            event["elapsed_us"] = True
+            last = json.dumps(event, sort_keys=True, separators=(",", ":")).encode()
+        else:
+            last = b" " + last
+        with closing(sqlite3.connect(work / "native.sqlite")) as db, db:
+            db.execute("UPDATE native_events SET record=? WHERE seq=16", (last,))
+    log.write_bytes(prefix)
+
+
+def native_snapshot(work):
+    with closing(sqlite3.connect(work / "native.sqlite")) as db:
+        return tuple(db.execute(f"SELECT * FROM {table} ORDER BY {key}").fetchall()
+                     for table, key in (("native_events", "seq"), ("commands", "id"), ("outbox", "seq")))
+
+
 def run_pending(binary, work, rows, mode, arg, fault):
     """Recreate a pending aggregate setup without sealing the native prefix."""
     write_fixture(work, rows)
@@ -176,8 +214,14 @@ def run_pending(binary, work, rows, mode, arg, fault):
             db.execute("UPDATE outbox SET generation=2 WHERE seq=2")
         elif fault == "policy":
             db.execute("UPDATE runs SET policy=zeroblob(32)")
+    if arg == "full":
+        full_projection(work, fault)
+    before = native_snapshot(work)
+    projection = (work / "lab.jsonl").read_bytes()
     result = subprocess.run([binary, f"--recover-{mode}", arg], cwd=work, timeout=10,
                             env={"VIRTAX_API": ENDPOINT}, capture_output=True)
+    if (work / "lab.jsonl").read_bytes() != projection or native_snapshot(work) != before:
+        raise RuntimeError("preflight changed private records before inventory validation")
     return path, result
 
 
@@ -199,11 +243,16 @@ def check_unsealed_receipt(work, armed):
     raise RuntimeError("accepted parent in recovered child receipt")
 
 
-def check_unsealed(binary, fault):
+def check_unsealed(binary, fault, cut="restore"):
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
-        rows = trace("serial")[:CUTS["lost_restore"]]
-        if fault == "missing":
+        count = CUTS["running" if cut == "full" else "lost_restore"]
+        rows = trace("serial")[:count]
+        if fault == "wrong_machine":
+            rows[-1]["details"]["machine"] = rows[5]["details"]["machine"]
+        elif fault == "extra":
+            rows.append(dict(stage="observed", action="running", details=rows[-1]["details"].copy()))
+        elif fault == "missing":
             rows.pop()
         elif fault == "point":
             rows[-1]["details"]["point"] = "other"
@@ -215,7 +264,7 @@ def check_unsealed(binary, fault):
             rows[11]["details"]["disk"] = rows[9]["details"]["frozen_boot"]
         elif fault == "receipt":
             rows[-1]["details"]["machine"] = "unconfirmed"
-        path, result = run_pending(binary, work, rows, "unsealed", "restore", fault)
+        path, result = run_pending(binary, work, rows, "unsealed", cut, fault)
         journal = b"unsealed journal unavailable or inconsistent"
         resolved = b"unsealed setup already resolved or changed"
         mismatch = b"fork history mismatch"
@@ -224,21 +273,19 @@ def check_unsealed(binary, fault):
             "source": mismatch, "alias": b"missing or duplicated identity", "receipt": mismatch,
             "token": journal, "policy": journal, "outbox": resolved, "generation": resolved,
         }
+        if cut == "full":
+            for reason in ("divergent", "missing", "extra", "truncated", "partial", "short", "complete",
+                           "timestamp", "noncanonical", "late_observation"):
+                expected[reason] = b"native ledger unavailable or inconsistent"
+            expected["wrong_machine"] = mismatch
         reasons = (expected[fault],) if fault else (
             b"built without TOMO_LAB_IPV4", b"explicit pinned private lab endpoint required")
         if result.returncode != 1 or result.stdout or not any(r in result.stderr for r in reasons):
-            raise RuntimeError(("unsealed restore", fault, result.stderr))
+            raise RuntimeError(("unsealed", cut, fault, result.stderr))
         with closing(sqlite3.connect(path)) as db:
             if db.execute("SELECT request,state FROM commands").fetchall() != [("setup", "dispatching")]:
                 raise RuntimeError("unexpected unsealed cleanup")
-        with closing(sqlite3.connect(work / "native.sqlite")) as db:
-            if db.execute("SELECT count(*) FROM native_events").fetchone() != (len(rows),):
-                raise RuntimeError("unexpected native event during unsealed preflight")
-            if fault != "missing" and db.execute(
-                "SELECT state,reply FROM commands WHERE request='native/14/restore'"
-            ).fetchall() != [("dispatching", None)]:
-                raise RuntimeError("unexpected unsealed restore completion")
-        if fault is None:
+        if fault is None and cut == "restore":
             unsealed.check_setup(work, db_name=path.name)
             armed = unsealed.verify_native(work)
             unsealed.check_dispatches(work, armed)
@@ -305,7 +352,13 @@ if __name__ == "__main__":
         for fault in (None, "transport", "disk", "sibling", "missing", "token", "outbox"):
             check_rejection(live, role, fault)
     print("Both unsealed rejection histories reached the endpoint guard. Twelve conflicts were refused.")
-    for fault in (None, "missing", "point", "disk", "source", "alias", "receipt",
+    for cut in ("restore", "timeout"):
+        for fault in (None, "missing", "point", "disk", "source", "alias", "receipt",
+                      "token", "policy", "outbox", "generation"):
+            check_unsealed(live, fault, cut)
+    print("Unsealed restore and timeout reached the endpoint guard. Twenty conflicts were refused.")
+    for fault in (None, "divergent", "wrong_machine", "missing", "extra", "truncated",
+                  "partial", "short", "complete", "timestamp", "noncanonical", "late_observation",
                   "token", "policy", "outbox", "generation"):
-        check_unsealed(live, fault)
-    print("Unsealed restore reached the endpoint guard. Ten conflicting histories were refused.")
+        check_unsealed(live, fault, "full")
+    print("Full recovery preserved the 15-line log at the endpoint guard. Fifteen conflicts were refused.")

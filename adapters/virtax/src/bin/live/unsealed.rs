@@ -18,7 +18,7 @@ use tomo_journal::Journal;
 pub const NAME_BYTES: usize = 4096;
 pub async fn drive(arm: bool, restore: bool, role: &str) -> Result<Value> {
     let (kind, scope, path, count) = match (restore, role) {
-        (true, "restore") => ("unsealed", "unsealed-v1", "unsealed.sqlite", 1),
+        (true, "restore" | "timeout" | "full") => ("unsealed", "unsealed-v1", "unsealed.sqlite", 1),
         (false, "a" | "b") => ("rejection", "rejection-v1", "rejection.sqlite", 2),
         _ => return Err("unsupported interruption boundary".into()),
     };
@@ -81,6 +81,12 @@ pub async fn drive(arm: bool, restore: bool, role: &str) -> Result<Value> {
             .submit(&run, "setup", &digest(&token))
             .map_err(|_| failed())?;
         let mut lab = Lab::connect_with(token).await?;
+        if matches!(role, "timeout" | "full") {
+            db.dispatch(&run, setup.id, || lab.interrupt_restore(role))
+                .map_err(|_| failed())?
+                .await?;
+            return Err("restore fault did not fire".into());
+        }
         if restore {
             db.dispatch(&run, setup.id, || lab.interrupt_at("lost_restore"))
                 .map_err(|_| failed())?
@@ -132,7 +138,9 @@ pub async fn drive(arm: bool, restore: bool, role: &str) -> Result<Value> {
     }
 
     let prefix: [u8; 32] = Sha256::digest(evidence.text.as_bytes()).into();
-    let mut lab = if restore {
+    let mut lab = if role == "full" {
+        Lab::resume_full(token, evidence).await?
+    } else if restore {
         let checkpoint = super::fork::parse(&evidence.text, "lost_restore")?;
         Lab::resume_fork(&checkpoint, token, evidence).await?
     } else {

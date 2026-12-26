@@ -1,4 +1,4 @@
-"""Opt-in recovery drill after SIGKILL inside an accepted restore, before its receipt."""
+"""Opt-in restore drills for SIGKILL, response timeout and a full receipt log."""
 import argparse
 import fcntl
 import json
@@ -11,38 +11,65 @@ import traceback
 
 if __package__:
     from .test_fork_crash import check_closed, check_cut, check_dispatches
-    from .test_live_crash import cli_env, corroborate, inventory, require, unique, verify_native
+    from .test_live_crash import cli_env, corroborate, inventory, native_rows, require, unique, verify_native
     from .test_pair_crash import check_inventory, checked_id
     from .test_reject_crash import check_setup
 else:
     from test_fork_crash import check_closed, check_cut, check_dispatches
-    from test_live_crash import cli_env, corroborate, inventory, require, unique, verify_native
+    from test_live_crash import cli_env, corroborate, inventory, native_rows, require, unique, verify_native
     from test_pair_crash import check_inventory, checked_id
     from test_reject_crash import check_setup
 
 
-def drill(binary, work, diagnostics):
+FAILURES = {"restore": (-signal.SIGKILL, b""),
+            "timeout": (1, b"restore response deadline expired"),
+            "full": (1, b"receipt projection ENOSPC")}
+
+
+def check_projection(work, prefix):
+    """Only the final running observation can be missing from the projection."""
+    records = native_rows(work)
+    require(len(records) == 16, "unexpected native length")
+    for index, (run, seq, generation, raw) in enumerate(records, 1):
+        require(type(run) is int and 0 < run == records[0][0] and type(seq) is int
+                and seq == index and generation == 1 and type(generation) is int
+                and type(raw) is bytes and 1 <= len(raw) <= 16384 and b"\n" not in raw,
+                "invalid native event at projection failure")
+    require(prefix == b"".join(row[3] + b"\n" for row in records[:15]),
+            "only the running observation may be absent")
+    return records
+
+
+def drill(binary, work, diagnostics, cut="restore"):
     env = cli_env()
     check_inventory(inventory(env))
-    arm = subprocess.run([binary, "--arm-unsealed", "restore"], cwd=work, timeout=300,
-                         stdout=diagnostics, stderr=diagnostics)
-    require(arm.returncode == -signal.SIGKILL and not (work / "ready-for-kill").exists(),
-            "expected an abrupt driver death without checkpoint handoff")
+    code, reason = FAILURES[cut]
+    arm = subprocess.run([binary, "--arm-unsealed", cut], cwd=work, timeout=300,
+                         stdout=diagnostics, stderr=subprocess.PIPE)
+    diagnostics.write(arm.stderr)
+    require(arm.returncode == code and reason in arm.stderr and not (work / "ready-for-kill").exists(),
+            "unexpected interruption boundary or checkpoint handoff")
     check_setup(work, db_name="unsealed.sqlite")
     log = work / "lab.jsonl"
     prefix = log.read_bytes()
-    armed = verify_native(work)
+    boundary = "running" if cut == "full" else "lost_restore"
+    armed = check_projection(work, prefix) if cut == "full" else verify_native(work)
     rows = [json.loads(event[3], object_pairs_hook=unique) for event in armed]
-    check_cut(rows, "lost_restore")
+    check_cut(rows, boundary)
     check_dispatches(work, armed)
     details = [row["details"] for row in rows]
     require(details[13] == dict(role="a", disk=details[11]["disk"], operation=14,
                                 point=details[8]["point"], restore=True), "wrong pending restore")
 
-    # The missing ID comes from a separate CLI view. Never supply it to recovery.
+    # Both boundaries retain the same machines, disks and Point.
     retained = corroborate(work, details, "lost_restore")
     child, = set(retained["machine"]) - {details[5]["machine"]}
     checked_id(child, "mch")
+    if cut == "full":
+        identity = dict(role="a", machine=child, disk=details[11]["disk"])
+        require(details[14] == dict(identity, operation=14)
+                and details[15] == dict(identity, nics=0) and type(details[15]["nics"]) is int,
+                "unexpected restore receipt or running observation")
     subprocess.run(["vx", "machine", "wait", child, "running"], env=env, timeout=120,
                    check=True, stdout=diagnostics, stderr=diagnostics)
     echo = subprocess.check_output(["vx", "machine", "exec", child, "--no-terminal",
@@ -50,11 +77,11 @@ def drill(binary, work, diagnostics):
                                    env=env, stderr=diagnostics, timeout=30)
     require(echo == b"live\n" and inventory(env) == retained, "child or inventory changed")
 
-    recover = [binary, "--recover-unsealed", "restore"]
+    recover = [binary, "--recover-unsealed", cut]
     result = subprocess.run(recover, cwd=work, check=True, stderr=diagnostics,
                             stdout=subprocess.PIPE, timeout=360)
     report = json.loads(result.stdout, object_pairs_hook=unique)
-    require(report == dict(schema="tomo.unsealed.v1", cut="restore", generation=2,
+    require(report == dict(schema="tomo.unsealed.v1", cut=cut, generation=2,
                            restore_dispatches=1, inventory_empty=True)
             and report["inventory_empty"] is True and type(report["generation"]) is int
             and type(report["restore_dispatches"]) is int, "unexpected recovery report")
@@ -62,7 +89,7 @@ def drill(binary, work, diagnostics):
     final = log.read_bytes()
     require(resumed[-1][2] == 2 and final.startswith(prefix), "recovery boundary changed")
     closed = [json.loads(event[3], object_pairs_hook=unique) for event in resumed]
-    check_closed(closed, "lost_restore")
+    check_closed(closed, boundary)
     require(closed[14]["details"]["machine"] == child, "recovered another machine")
     check_dispatches(work, resumed)
     check_setup(work, prefix, db_name="unsealed.sqlite")
@@ -76,13 +103,15 @@ def drill(binary, work, diagnostics):
     check_dispatches(work, resumed)
     check_setup(work, prefix, db_name="unsealed.sqlite")
     check_inventory(inventory(env))
-    return dict(report, sigkill=True, child_responsive=True, replay_refused=True,
-                armed_events=len(armed), cli_inventory_empty=True)
+    return dict(report, sigkill=cut == "restore", response_timeout=cut == "timeout",
+                projection_repaired=cut == "full", child_responsive=True, replay_refused=True,
+                armed_events=len(armed), armed_log_lines=prefix.count(b"\n"), cli_inventory_empty=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live-disposable", type=Path, required=True, metavar="BINARY")
+    parser.add_argument("--cut", choices=tuple(FAILURES), default="restore")
     args = parser.parse_args()
     os.umask(0o077)
     root = Path.cwd()
@@ -96,7 +125,7 @@ def main():
         work = Path(tempfile.mkdtemp(prefix="unsealed-", dir=root))
         with (work / "diagnostics.log").open("xb", buffering=0) as diagnostics:
             try:
-                result = drill(binary, work, diagnostics)
+                result = drill(binary, work, diagnostics, args.cut)
             except Exception:
                 diagnostics.write(traceback.format_exc().encode())
                 parser.exit(1, f"Restore incomplete. Inspect private {work.name} before retry.\n")

@@ -39,6 +39,16 @@ impl Journal {
     /// Read the full history, including superseded generations, through the
     /// current handle only. Reject gaps and inconsistent metadata atomically.
     pub fn native_events(&self, run: &Run) -> Result<Vec<Vec<u8>>> {
+        self.read_native(run, run.generation)
+    }
+
+    /// Check an initial writer's evidence before its first recovery mutation.
+    /// A refused inspection may have advanced the handle without emitting rows.
+    pub fn initial_native_events(&self, run: &Run) -> Result<Vec<Vec<u8>>> {
+        self.read_native(run, 1)
+    }
+
+    fn read_native(&self, run: &Run, latest: i64) -> Result<Vec<Vec<u8>>> {
         let tx = self.transaction(run)?;
         let mut query = tx
             .prepare("SELECT seq,generation,record FROM native_events WHERE run=?1 ORDER BY seq")?;
@@ -54,7 +64,7 @@ impl Journal {
                 .map_err(|_| Error::InvalidTransition)?;
             if seq != records.len() as i64 + 1
                 || seq > MAX_EVENTS
-                || !(previous..=run.generation).contains(&generation)
+                || !(previous..=latest).contains(&generation)
                 || !(1..=MAX_RECORD).contains(&bytes.len())
             {
                 return Err(Error::InvalidTransition);

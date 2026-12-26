@@ -83,7 +83,12 @@ fn native_stream_fences_stale_handles_and_scopes_history() {
     ));
     let other = db.begin_run("other", "one", &[1; 32]).unwrap();
     db.append_native(&other, 1, b"foreign").unwrap();
+    assert_eq!(db.initial_native_events(&current).unwrap(), [b"one"]);
     db.append_native(&current, 2, b"two").unwrap();
+    assert!(matches!(
+        db.initial_native_events(&current),
+        Err(Error::InvalidTransition)
+    ));
     assert_eq!(db.native_events(&other).unwrap(), [b"foreign"]);
     assert_eq!(db.native_events(&current).unwrap(), [b"one", b"two"]);
     drop(db);

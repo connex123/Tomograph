@@ -48,6 +48,41 @@ fn key(action: &str, d: &Value) -> Result<String> {
     Ok(format!("{action}/{target}"))
 }
 
+// Only recover a complete failed write of the last child observation.
+// Round-trip through the actual writer format to reject duplicate fields,
+// embedded line breaks, noncanonical numbers and trailing bytes.
+fn missing_line(events: &[Vec<u8>], prefix_len: usize) -> Result<String> {
+    if events.len() != 16 || prefix_len > 32768 {
+        return Err(ERROR.into());
+    }
+    let bytes = &events[15];
+    if bytes.len() > 16384 || prefix_len + bytes.len() + 1 > 32768 {
+        return Err(ERROR.into());
+    }
+    let row: Value = serde_json::from_slice(bytes).map_err(failed)?;
+    let d = &row["details"];
+    let id = |key: &str| {
+        d[key]
+            .as_str()
+            .filter(|v| {
+                (1..=128).contains(&v.len())
+                    && v.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            })
+            .ok_or(ERROR)
+    };
+    let exact = json!({
+        "elapsed_us":row["elapsed_us"].as_u64().ok_or(ERROR)?,
+        "stage":"observed", "action":"running",
+        "details":{"role":"a","machine":id("machine")?,"disk":id("disk")?,"nics":0}
+    })
+    .to_string();
+    if exact.as_bytes() != bytes {
+        return Err(ERROR.into());
+    }
+    Ok(format!("{exact}\n"))
+}
+
 impl Native {
     pub fn open(token: &str, log: Option<&str>) -> Result<Self> {
         Self::at(
@@ -58,7 +93,33 @@ impl Native {
         )
     }
 
+    /// Recover the missing line in memory only. The caller must check the
+    /// complete fork history and live ownership before appending the bytes.
+    pub fn open_full(token: &str, log: &str) -> Result<(Self, String)> {
+        Self::load(
+            Path::new("native.sqlite"),
+            token,
+            &std::env::var("VIRTAX_API").map_err(failed)?,
+            Some(log),
+            true,
+        )
+    }
+
     fn at(path: &Path, token: &str, endpoint: &str, log: Option<&str>) -> Result<Self> {
+        Self::load(path, token, endpoint, log, false).map(|(native, _)| native)
+    }
+
+    fn load(
+        path: &Path,
+        token: &str,
+        endpoint: &str,
+        log: Option<&str>,
+        repair: bool,
+    ) -> Result<(Self, String)> {
+        if repair && log.is_none() {
+            return Err(ERROR.into());
+        }
+        let mut missing = String::new();
         if token.len() != 32
             || !token
                 .bytes()
@@ -98,10 +159,19 @@ impl Native {
             poisoned: false,
         };
         if let Some(raw) = log {
-            let events = ledger.db.native_events(&ledger.run).map_err(failed)?;
-            if events.is_empty()
+            let events = ledger
+                .db
+                .initial_native_events(&ledger.run)
+                .map_err(failed)?;
+            let projected = if repair {
+                missing = missing_line(&events, raw.len())?;
+                &events[..15]
+            } else {
+                events.as_slice()
+            };
+            if projected.is_empty()
                 || !raw.ends_with('\n')
-                || !events.iter().map(Vec::as_slice).eq(raw
+                || !projected.iter().map(Vec::as_slice).eq(raw
                     .as_bytes()
                     .split_inclusive(|b| *b == b'\n')
                     .map(|s| &s[..s.len() - 1]))
@@ -187,7 +257,10 @@ impl Native {
                 return Err(ERROR.into());
             }
         }
-        Ok(ledger)
+        if repair && !ledger.settled() {
+            return Err(ERROR.into());
+        }
+        Ok((ledger, missing))
     }
 
     pub fn restore_dispatches(&self) -> Result<usize> {
@@ -255,7 +328,13 @@ impl Native {
         file.write_all(&bytes)
             .and_then(|_| file.write_all(b"\n"))
             .and_then(|_| file.sync_all())
-            .map_err(failed)?;
+            .map_err(|err| {
+                if err.raw_os_error() == Some(libc::ENOSPC) {
+                    "receipt projection ENOSPC".to_owned()
+                } else {
+                    failed(err)
+                }
+            })?;
         self.next += 1;
         self.poisoned = false;
         Ok(row)
@@ -367,11 +446,88 @@ mod tests {
         }
     }
 
+    fn running() -> Value {
+        json!({"elapsed_us":91,"stage":"observed","action":"running",
+               "details":{"role":"a","machine":"child","disk":"copy","nics":0}})
+    }
+
+    #[test]
+    fn only_one_whole_missing_projection_is_recoverable() {
+        with_ledger(|mut n, f, db, log, id| {
+            for _ in 2..14 {
+                n.record(f, event("observed", "disk_ready", "a")).unwrap();
+            }
+            n.record(f, event("intent", "restore", "a")).unwrap();
+            n.record(f, event("receipt", "restore", "a")).unwrap();
+            let raw = fs::read_to_string(log).unwrap();
+            let mut full = File::options().write(true).open("/dev/full").unwrap();
+            assert_eq!(
+                n.record(&mut full, running()).unwrap_err(),
+                "receipt projection ENOSPC"
+            );
+            assert!(!n.settled());
+            drop(n);
+            assert!(Native::at(db, id, "endpoint", Some(&raw)).is_err());
+            let repair = |prefix: &str| Native::load(db, id, "endpoint", Some(prefix), true);
+            let last = format!("{}\n", running());
+            for bad in [
+                raw.trim_end().to_owned(),
+                raw.replace("inventory", "other"),
+                format!("{raw}{{"),
+                format!("{raw}{last}"),
+                format!("{raw}\n"),
+            ] {
+                assert!(repair(&bad).is_err());
+            }
+            let (resumed, missing) = repair(&raw).unwrap();
+            assert_eq!(missing, last);
+            assert_eq!(resumed.next, 17);
+            assert!(resumed.settled());
+            assert_eq!(fs::read_to_string(log).unwrap(), raw);
+            drop(resumed);
+            assert!(Native::at(db, id, "endpoint", Some(&format!("{raw}{missing}"))).is_ok());
+        })
+    }
+
+    #[test]
+    fn repair_rejects_noncanonical_or_unexpected_final_observations() {
+        let valid = running().to_string();
+        let mut events = vec![valid.as_bytes().to_vec(); 16];
+        assert!(missing_line(&events[..15], 0).is_err());
+        assert!(missing_line(&events, 32768).is_err());
+        events.push(vec![]);
+        assert!(missing_line(&events, 0).is_err());
+        events.pop();
+        for bad in [
+            valid.replace("running", "stopped"),
+            valid.replace("observed", "intent"),
+            valid.replace("91", "-1"),
+            valid.replace("91", "1.0"),
+            valid.replace("91", "null"),
+            valid.replace("91", "18446744073709551616"),
+            valid.replacen('{', "{\"extra\":1,", 1),
+            valid.replacen('{', "{\"stage\":\"intent\",", 1),
+            valid.replace("child", ""),
+            valid.replace("child", "a\\nb"),
+            valid.replace("copy", " "),
+            valid.replace(":", ":\n"),
+            format!("{valid}\n"),
+            "x".repeat(16385),
+        ] {
+            events[15] = bad.into_bytes();
+            assert!(missing_line(&events, 0).is_err());
+        }
+    }
+
     #[test]
     fn failed_projection_is_terminal() {
         with_ledger(|mut n, f, db, log, id| {
             let mut ro = File::open(log).unwrap();
-            assert!(n.record(&mut ro, event("intent", "restore", "a")).is_err());
+            assert_eq!(
+                n.record(&mut ro, event("intent", "restore", "a"))
+                    .unwrap_err(),
+                ERROR
+            );
             assert!(n.record(f, event("intent", "restore", "b")).is_err());
             drop(n);
             assert!(
