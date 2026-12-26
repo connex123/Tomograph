@@ -62,3 +62,33 @@ class SeededGrade(unittest.TestCase):
             trials[1]["answers"][3] = "50403"
             with self.assertRaises(RuntimeError):
                 bench.evaluate(CLI, handoff, 1, trials)
+
+    def test_live_results_and_timing(self):
+        from check_native_ledger import unique
+        from grade_chart import chart
+        folder = Path(__file__).resolve().parents[1]/"docs/runs/grading"
+        public = json.loads((folder/"seeded-021.json").read_bytes(), object_pairs_hook=unique)
+        self.assertEqual(public["schema"], "tomo.seeded-benchmark.v1")
+        self.assertEqual(chart(public["runs"]), (folder/"intervals.svg").read_text())
+        self.assertEqual(bench.compact(public["summary_us"]), bench.compact(bench.summarize(public["runs"])))
+        with tempfile.TemporaryDirectory() as root:
+            handoff, _ = prepare(Path(root)/"control")
+            negative, _ = prepare(Path(root)/"negative", True)
+            for run in public["runs"]:
+                seed = run["seed"]
+                self.assertEqual(run["cli_empty_reads"], 6)
+                self.assertEqual(len(run["trials"]), 2)
+                self.assertRegex(run["handoff_sha256"], r"^[0-9a-f]{64}$")
+                rows = grade_inspection(run["handoff_sha256"], seed=seed)
+                expected = [r["details"] for r in rows if r["action"] == "grade_trial"]
+                self.assertEqual(bench.compact(run["trials"]), bench.compact(expected))
+                # Rebind to the synthetic Point and copy receipts for public replay.
+                trials = deepcopy(run["trials"])
+                for trial in trials:
+                    trial["handoff_sha256"] = bench.request(handoff, seed)["handoff_sha256"]
+                self.assertEqual(bench.compact(bench.evaluate(CLI, handoff, seed, trials)),
+                                 bench.compact(run["decisions"]))
+                scan = negative["bindings"]["right"]["grade_input"]["scan"]
+                self.assertEqual(bench.decision(CLI, scan, seed), run["tamper"])
+                self.assertEqual(run["tamper"]["policy"], "reject")
+                self.assertIsNone(run["tamper"]["reward"])

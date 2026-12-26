@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520" role="img" aria-labelledby="title desc">
+<title id="title">Virtax grading intervals in milliseconds</title>
+<desc id="desc">Each dot is a recorded interval. Vertical bars mark medians. The table below lists ranges.</desc>
+<rect width="960" height="520" rx="12" fill="#101c2c"/>
+<g font-family="system-ui,sans-serif" fill="#f1f6fa">
+<text x="30" y="42" font-weight="700" font-size="23">Checkpoint and grading timings</text>
+<text x="30" y="71" fill="#bfd0df" font-size="15">Virtax 0.1.21  ·  Three jobs on one host  ·  Disk setup in seconds  ·  Driver intervals in milliseconds</text>
+<text x="920" y="230" text-anchor="end" font-size="13" fill="#bfd0df">MEDIAN</text>
+<text x="30" y="109" font-size="16">First grader disk</text>
+<rect x="225" y="94" width="490.00" height="18" rx="3" fill="#72b7ff"/>
+<text x="920" y="109" text-anchor="end" font-size="17" fill="#72b7ff">6.981 s</text>
+<text x="30" y="143" font-size="16">Second grader disk</text>
+<rect x="225" y="128" width="7.20" height="18" rx="3" fill="#72b7ff"/>
+<text x="920" y="143" text-anchor="end" font-size="17" fill="#72b7ff">0.103 s</text>
+<text x="30" y="175" font-size="13" fill="#bfd0df">Median time from image import request to disk ready, three samples each.</text>
+<path d="M30 197 H930" stroke="#354459"/>
+<text x="30" y="230" font-size="16" font-weight="600">Driver intervals</text>
+<path d="M225.0 240 V472" stroke="#354459"/>
+<text x="225.0" y="230" text-anchor="middle" font-size="13" fill="#bfd0df">0</text>
+<path d="M323.0 240 V472" stroke="#354459"/>
+<text x="323.0" y="230" text-anchor="middle" font-size="13" fill="#bfd0df">200</text>
+<path d="M421.0 240 V472" stroke="#354459"/>
+<text x="421.0" y="230" text-anchor="middle" font-size="13" fill="#bfd0df">400</text>
+<path d="M519.0 240 V472" stroke="#354459"/>
+<text x="519.0" y="230" text-anchor="middle" font-size="13" fill="#bfd0df">600</text>
+<path d="M617.0 240 V472" stroke="#354459"/>
+<text x="617.0" y="230" text-anchor="middle" font-size="13" fill="#bfd0df">800</text>
+<path d="M715.0 240 V472" stroke="#354459"/>
+<text x="715.0" y="230" text-anchor="middle" font-size="13" fill="#bfd0df">1000</text>
+<text x="30" y="274" font-size="17">Capture</text>
+<path d="M265.78 268 H417.99" stroke="#598994" stroke-width="2"/>
+<circle cx="265.78" cy="268" r="3.4" fill="#67e7cd"><title>83.234 ms</title></circle>
+<circle cx="266.44" cy="261" r="3.4" fill="#67e7cd"><title>84.567 ms</title></circle>
+<circle cx="266.97" cy="275" r="3.4" fill="#67e7cd"><title>85.653 ms</title></circle>
+<circle cx="267.05" cy="254" r="3.4" fill="#67e7cd"><title>85.821 ms</title></circle>
+<circle cx="269.84" cy="282" r="3.4" fill="#67e7cd"><title>91.514 ms</title></circle>
+<circle cx="270.47" cy="247" r="3.4" fill="#67e7cd"><title>92.793 ms</title></circle>
+<circle cx="336.07" cy="268" r="3.4" fill="#67e7cd"><title>226.682 ms</title></circle>
+<circle cx="341.96" cy="261" r="3.4" fill="#67e7cd"><title>238.690 ms</title></circle>
+<circle cx="342.26" cy="275" r="3.4" fill="#67e7cd"><title>239.308 ms</title></circle>
+<circle cx="351.12" cy="268" r="3.4" fill="#67e7cd"><title>257.381 ms</title></circle>
+<circle cx="365.28" cy="268" r="3.4" fill="#67e7cd"><title>286.278 ms</title></circle>
+<circle cx="417.99" cy="268" r="3.4" fill="#67e7cd"><title>393.855 ms</title></circle>
+<path d="M303.27 244 v48" stroke="#ffc16a" stroke-width="2"/>
+<text x="920" y="274" text-anchor="end" font-size="17" fill="#ffc16a">159.7 ms</text>
+<text x="30" y="332" font-size="17">Inspect disk pair</text>
+<path d="M283.39 326 H288.43" stroke="#598994" stroke-width="2"/>
+<circle cx="283.39" cy="326" r="3.4" fill="#67e7cd"><title>119.167 ms</title></circle>
+<circle cx="283.79" cy="319" r="3.4" fill="#67e7cd"><title>119.982 ms</title></circle>
+<circle cx="283.81" cy="333" r="3.4" fill="#67e7cd"><title>120.022 ms</title></circle>
+<circle cx="284.35" cy="312" r="3.4" fill="#67e7cd"><title>121.129 ms</title></circle>
+<circle cx="284.68" cy="340" r="3.4" fill="#67e7cd"><title>121.806 ms</title></circle>
+<circle cx="284.73" cy="305" r="3.4" fill="#67e7cd"><title>121.902 ms</title></circle>
+<circle cx="285.31" cy="347" r="3.4" fill="#67e7cd"><title>123.082 ms</title></circle>
+<circle cx="285.44" cy="326" r="3.4" fill="#67e7cd"><title>123.342 ms</title></circle>
+<circle cx="285.71" cy="326" r="3.4" fill="#67e7cd"><title>123.891 ms</title></circle>
+<circle cx="286.39" cy="326" r="3.4" fill="#67e7cd"><title>125.278 ms</title></circle>
+<circle cx="287.53" cy="326" r="3.4" fill="#67e7cd"><title>127.611 ms</title></circle>
+<circle cx="288.43" cy="326" r="3.4" fill="#67e7cd"><title>129.450 ms</title></circle>
+<path d="M285.02 302 v48" stroke="#ffc16a" stroke-width="2"/>
+<text x="920" y="332" text-anchor="end" font-size="17" fill="#ffc16a">122.5 ms</text>
+<text x="30" y="390" font-size="17">Run nine cases</text>
+<path d="M619.17 384 H656.78" stroke="#598994" stroke-width="2"/>
+<circle cx="619.17" cy="384" r="3.4" fill="#67e7cd"><title>804.424 ms</title></circle>
+<circle cx="624.90" cy="377" r="3.4" fill="#67e7cd"><title>816.115 ms</title></circle>
+<circle cx="637.86" cy="384" r="3.4" fill="#67e7cd"><title>842.571 ms</title></circle>
+<circle cx="640.79" cy="391" r="3.4" fill="#67e7cd"><title>848.545 ms</title></circle>
+<circle cx="641.81" cy="377" r="3.4" fill="#67e7cd"><title>850.638 ms</title></circle>
+<circle cx="656.78" cy="384" r="3.4" fill="#67e7cd"><title>881.193 ms</title></circle>
+<path d="M639.32 360 v48" stroke="#ffc16a" stroke-width="2"/>
+<text x="920" y="390" text-anchor="end" font-size="17" fill="#ffc16a">845.6 ms</text>
+<text x="30" y="448" font-size="17">Clean up</text>
+<path d="M364.26 442 H508.41" stroke="#598994" stroke-width="2"/>
+<circle cx="364.26" cy="442" r="3.4" fill="#67e7cd"><title>284.211 ms</title></circle>
+<circle cx="364.64" cy="435" r="3.4" fill="#67e7cd"><title>284.986 ms</title></circle>
+<circle cx="370.18" cy="449" r="3.4" fill="#67e7cd"><title>296.278 ms</title></circle>
+<circle cx="492.18" cy="442" r="3.4" fill="#67e7cd"><title>545.265 ms</title></circle>
+<circle cx="492.64" cy="435" r="3.4" fill="#67e7cd"><title>546.198 ms</title></circle>
+<circle cx="495.94" cy="449" r="3.4" fill="#67e7cd"><title>552.932 ms</title></circle>
+<circle cx="499.65" cy="428" r="3.4" fill="#67e7cd"><title>560.511 ms</title></circle>
+<circle cx="507.75" cy="442" r="3.4" fill="#67e7cd"><title>577.050 ms</title></circle>
+<circle cx="508.41" cy="435" r="3.4" fill="#67e7cd"><title>578.378 ms</title></circle>
+<path d="M492.64 418 v48" stroke="#ffc16a" stroke-width="2"/>
+<text x="920" y="448" text-anchor="end" font-size="17" fill="#ffc16a">546.2 ms</text>
+<text x="30" y="500" font-size="13" fill="#bfd0df">Dots show individual journal intervals. Gold bars mark medians. Intervals are measured separately.</text></g></svg>

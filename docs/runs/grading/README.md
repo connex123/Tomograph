@@ -1,5 +1,28 @@
 # Can a changed test hide a duplicate retry?
 
+## Seeded workloads and timing
+
+[Live measurements](seeded-021.json) · [Tested revision](https://github.com/connex123/Tomograph/commit/ccde97a30df6261c4e08223520b5762d99f6ecc3) · [Repeat on an exclusive lab](../../../adapters/virtax/README.md#seeded-evaluation-and-timing)
+
+The repair passed all 27 case executions. The original passed the three plain batches and failed the other 24. The policy rejected all three edited-test checkpoints before execution. Each job used fresh copies and grading VMs on the same dedicated Linux host running Virtax 0.1.21.
+
+![Measured checkpoint and grading intervals](intervals.svg)
+
+**The first grader disk dominated the grading lifecycle.** Its median import-to-ready time was 6.981 seconds, compared with 0.103 seconds for the second. The median grading lifecycle lasted 11.273 seconds from initial to final inventory observation. This excludes the two earlier inspection lifecycles. The original always ran first and the repair always ran second. The ordering prevents separating image reuse, storage state and position effects. A follow-up should alternate order and measure image preparation independently.
+
+| Journal interval | Samples | Minimum | Median | Maximum |
+|---|---:|---:|---:|---:|
+| Capture intent to Point ready | 12 | 83.2 ms | 159.7 ms | 393.9 ms |
+| Inspector running to verified disk pair | 12 | 119.2 ms | 122.5 ms | 129.4 ms |
+| Grader running to nine recorded answers | 6 | 804.4 ms | 845.6 ms | 881.2 ms |
+| First stop intent to final inventory | 9 | 284.2 ms | 546.2 ms | 578.4 ms |
+
+These intervals include driver work, journal writes and guest communication between the named events. Cleanup combines six inspection and three grading lifecycles with different resource counts. The samples describe this host and build. They do not establish sustained throughput or production latency targets.
+
+**Workloads.** Each seed keeps three fixed controls and adds six shuffled cases with 1, 3, 7, 13, 23 and 41 distinct IDs. Each case has as many retries as original entries. Every retry preserves its ID and value. Rust, the controller and the Python guest regenerate the same sequence. The grader counts each ID once. Seeds are public so reviewers can reproduce the exact workloads. They are unsuitable as hidden challenges.
+
+**Replay.** Run `cargo build --workspace --locked` then `python3 -m unittest discover -s scripts -p test_grade_seeded.py`. CI reconstructs all cases and answers, checks policy and grading decisions against synthetic receipt bindings, recomputes the timing summary and verifies the chart. Exact private receipt verification requires the lab journals. For a live repeat append `--seeds 2185029208 1096460911 2219781459` to the benchmark command.
+
 ## Isolated grading on Virtax 0.1.21
 
 [First run](functional-021.json) · [Repeat after host restart](functional-repeat-021.json) · [Tested revision](https://github.com/connex123/Tomograph/commit/1eee3c8d97d109070176a2b9b6f87bea87bafe0c) · [Live reproduction](../../../adapters/virtax/README.md#isolated-grading-controls)
