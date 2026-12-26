@@ -176,7 +176,7 @@ impl Native {
             // verify the exact action and target against its sealed checkpoint.
             if ledger.pending.len() > 1
                 || ledger.pending.iter().any(|(k, (_, c))| {
-                    let supported = matches!(k.as_str(), "boot/parent" | "restore/a")
+                    let supported = matches!(k.as_str(), "boot/parent" | "restore/a" | "restore/b")
                         || k.split_once('/').is_some_and(|(action, _)| {
                             matches!(action, "remove_machine" | "remove_disk" | "remove_point")
                         });
@@ -188,6 +188,14 @@ impl Native {
             }
         }
         Ok(ledger)
+    }
+
+    pub fn restore_dispatches(&self) -> Result<usize> {
+        let events = self.db.events_after(&self.run, 0).map_err(failed)?;
+        Ok(events
+            .iter()
+            .filter(|e| e.kind == "dispatch" && e.request.ends_with("/restore"))
+            .count())
     }
 
     pub fn pending_target(&self, action: &str, target: &str) -> bool {

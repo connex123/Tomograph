@@ -18,7 +18,7 @@ impl Receipts {
         Self::at(Path::new("lab.jsonl"), limit)
     }
 
-    fn at(path: &Path, limit: u64) -> Result<Self, String> {
+    pub(super) fn at(path: &Path, limit: u64) -> Result<Self, String> {
         let expected = path.symlink_metadata().map_err(|_| "missing receipt log")?;
         if !expected.is_file() || expected.nlink() != 1 || expected.len() > limit {
             return Err("expected bounded, single-link receipt log".into());

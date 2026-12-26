@@ -110,6 +110,7 @@ class Lifecycle:
         self.used = set()
         self.machines, self.disks, self.points = {}, {}, []
         self.frozen = None
+        self.guard = None
         self.retired_machine = self.retired_disk = self.retired_point = False
 
     def fresh(self, rid):
@@ -270,6 +271,16 @@ class Lifecycle:
             self.remove("remove_point", id=self.points[-1])
             self.retired_point = True
             return
+        # Cut 19 is also used by a serial machine removal. In a parallel
+        # launch, B's disk is copied before either restore is dispatched.
+        if cut == 19 and self.events[self.index + 3]["action"] == "copy_disk":
+            self.pair()
+            guard = self.take("observed", "protected_inventory", reads=2)
+            require(set(guard) == {"machine", "boot", "point", "frozen"})
+            for identity in guard.values():
+                self.fresh(identity)
+            self.guard = guard
+            return
         self.disk("a")
         if cut == 13:
             return
@@ -300,7 +311,10 @@ class Lifecycle:
         if not self.retired_point:
             for point in reversed(self.points):
                 self.remove("remove_point", id=point)
-        self.exact("observed", "final_inventory", **inventory)
+        if self.guard is None:
+            self.exact("observed", "final_inventory", **inventory)
+        else:
+            self.exact("observed", "final_protected_inventory", reads=2, **self.guard)
         require(self.index == len(self.events))
 
     def exercise(self):

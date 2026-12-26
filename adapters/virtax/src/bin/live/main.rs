@@ -7,6 +7,8 @@ mod inspect;
 mod lost;
 mod meter;
 mod native;
+mod pair_inspect;
+mod pair_recovery;
 mod platform;
 mod proof;
 mod receipts;
@@ -227,11 +229,14 @@ async fn main() -> ExitCode {
         };
         candidates::run(n).await
     } else if let [mode, cut] = args.as_slice()
-        && matches!(mode.as_str(), "--arm-fork" | "--recover-fork")
+        && matches!(
+            mode.as_str(),
+            "--arm-fork" | "--recover-fork" | "--arm-pair" | "--recover-pair"
+        )
     {
         timeout(
             Duration::from_secs(420),
-            fork::drive(mode == "--arm-fork", cut),
+            fork::drive(mode.starts_with("--arm-"), cut, mode.ends_with("-pair")),
         )
         .await
         .unwrap_or_else(|_| Err("fork deadline, inspect receipts".into()))

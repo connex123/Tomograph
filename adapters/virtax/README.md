@@ -90,6 +90,20 @@ For each lost removal the test process checks the SDK response and deliberately 
 
 A successful checkpoint stores the run token and exact receipt log in fork.sqlite. Each recovery first compares the log, then checks the live machine, disk, network and Point inventories twice. Any uncertainty requires private reconciliation. Do not discard the drill directory or rerun a failed mutation blindly.
 
+### Interrupted parallel restores with a protected VM and Point
+
+Run from the same empty private lab root with the common lock available. The harness needs the matching driver, `test_live_crash.py` alongside it in the infra directory, and the authenticated vx CLI on PATH.
+
+```sh
+python3 "$REPO/infra/test_pair_crash.py" --live-disposable "$LIVE"
+```
+
+Each trial dispatches both restores through the ordinary parallel path and deliberately suppresses one successful response before saving its receipt. The harness kills the driver, executes a command on the sibling with the saved receipt, and uses the CLI to create a separate VM and capture a Point. The recovery process reads the four protected IDs from private `guard.json`. They can never be cleanup targets. Two matching inventories must account for both branches, their exact boot disks, the parent, both Points and all protected resources. An unknown ID, alias or inconsistent ownership requires private reconciliation.
+
+After recovering the missing receipt, the driver removes only experiment resources. The driver records `final_protected_inventory` instead of an empty inventory. The harness checks replay refusal, asks the protected VM a fresh question and restores a verification child from the retained Point. Both must return the original in-memory marker. The harness then removes its own resources by receipt and checks for empty inventory twice. Preserve the entire private directory on failure, including the separate guard journal. Never start another trial on a nonempty lab.
+
+### Candidate grading
+
 For candidate grading, enter a fresh private run directory and use the same shared lock.
 
 ```sh

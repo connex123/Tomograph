@@ -78,6 +78,16 @@ def proof(reset, *, probe=False, cold_final=False):
     return rows + base[34:]
 
 
+def protected_pair(reverse=False):
+    rows = trace("parallel", reverse)
+    rows[19]["details"]["recovered"] = True
+    guard = dict(machine="guard-machine", boot="guard-boot", point="guard-point",
+                 frozen="guard-frozen", reads=2)
+    rows.insert(22, dict(stage="observed", action="protected_inventory", details=guard.copy()))
+    rows[-1] = dict(stage="observed", action="final_protected_inventory", details=guard.copy())
+    return rows
+
+
 def write_fixture(path, rows, restart=None, swap=False):
     database = path / "native.sqlite"
     projection = path / "lab.jsonl"
@@ -280,6 +290,51 @@ class Ledger(unittest.TestCase):
                 # Re-dispatching an already reconciled removal is forbidden.
                 self.write(rows[:cut+1] + [rows[cut-1], receipt] + rows[cut+1:], restart=cut+1)
                 self.reject()
+
+    def test_protected_parallel_recovery(self):
+        for reverse in (True, False):
+            rows = protected_pair(reverse)
+            self.write(rows, restart=20)
+            counts = verify(self.path)
+            self.assertEqual((counts["machines"], counts["disks"], counts["points"]), (3, 3, 1))
+            for restart in (None, 19, 21):
+                self.write(rows, restart=restart)
+                self.reject()
+            self.write(rows, restart=20, swap=True)
+            self.reject()
+            for altered in (
+                rows[:22] + rows[23:],
+                rows[:-1] + trace()[-1:],
+                rows + trace()[-1:],
+                rows[:23] + rows[27:31] + rows[23:27] + rows[31:],
+                rows[:35] + rows[37:39] + rows[35:37] + rows[39:],
+                rows[:20] + [rows[21], rows[20]] + rows[22:],
+            ):
+                self.write(altered, restart=20)
+                self.reject()
+
+    def test_guard_and_recovered_identity(self):
+        for key, bad in (("machine", "guard-boot"), ("point", "private-p"),
+                         ("frozen", "private-f"), ("boot", "private-d-parent"),
+                         ("machine", "private-m-b"), ("machine", ""), ("reads", 2.0),
+                         ("reads", 1), ("extra", "unexpected")):
+            rows = protected_pair()
+            for i in (22, -1):
+                rows[i]["details"][key] = bad
+            self.write(rows, restart=20)
+            self.reject()
+        for i, key, bad in ((-1, "boot", "changed"), (-1, "reads", 2.0), (22, "point", "other"),
+                            (19, "recovered", 1), (18, "recovered", True),
+                            (19, "disk", "private-d-a"), (21, "machine", "private-m-parent"),
+                            (23, "machine", "guard-machine"), (35, "id", "guard-boot")):
+            rows = protected_pair()
+            rows[i]["details"][key] = bad
+            self.write(rows, restart=20)
+            self.reject()
+        rows = protected_pair()
+        del rows[19]["details"]["recovered"]
+        self.write(rows, restart=20)
+        self.reject()
 
     def test_correlated_tamper(self):
         self.write(trace("parallel", True), swap=True)

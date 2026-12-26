@@ -426,6 +426,39 @@ impl Lab {
     }
 
     pub async fn pair(&mut self) -> R<(String, String)> {
+        let (left, right, a, b) = self.submit_pair(None).await?;
+        let client = self.client.clone();
+        let ha = client.machine(left.as_str());
+        let hb = client.machine(right.as_str());
+        let (ma, mb) = tokio::join!(
+            sdk("ready A", ha.until(Phase::Running)),
+            sdk("ready B", hb.until(Phase::Running))
+        );
+        for (role, id, disk, m) in [("a", &left, a, ma?), ("b", &right, b, mb?)] {
+            if m.id.as_str() != id
+                || m.shape.devices.len() != 1
+                || !m
+                    .shape
+                    .blocks()
+                    .any(|block| block.is_boot() && block.disk == disk.id)
+            {
+                return Err("restored machine mismatch".into());
+            }
+            self.record(
+                "observed",
+                "running",
+                json!({"role":role,"machine":id,"disk":disk.id.to_string(),"nics":0}),
+            )?;
+        }
+        Ok((left, right))
+    }
+
+    // The drill uses exactly the production pair dispatch path. Only the
+    // selected receipt is suppressed. Both provider futures must succeed.
+    async fn submit_pair(
+        &mut self,
+        omit: Option<&str>,
+    ) -> R<(String, String, virtax::Disk, virtax::Disk)> {
         if self.closed || self.machines.len() != 1 || self.frozen.is_none() || self.disks.len() != 1
         {
             return Err("expected one parent and ready Point".into());
@@ -461,6 +494,9 @@ impl Lab {
                 if id.is_empty() || self.machines.iter().any(|m| m.id == id) {
                     return Err("ambiguous restore receipt".into());
                 }
+                if omit == Some(role) {
+                    return Ok(id);
+                }
                 self.machines.push(OwnedMachine::new(&id, disk.id.as_str()));
                 self.record(
                     "receipt",
@@ -475,29 +511,76 @@ impl Lab {
             r=&mut fb => {let right=accept("b",&b,r);(accept("a",&a,fa.await),right)}
         };
         let (left, right) = (left?, right?);
-        let ha = client.machine(left.as_str());
-        let hb = client.machine(right.as_str());
-        let (ma, mb) = tokio::join!(
-            sdk("ready A", ha.until(Phase::Running)),
-            sdk("ready B", hb.until(Phase::Running))
-        );
-        for (role, id, disk, m) in [("a", &left, a, ma?), ("b", &right, b, mb?)] {
-            if m.id.as_str() != id
-                || m.shape.devices.len() != 1
-                || !m
-                    .shape
-                    .blocks()
-                    .any(|block| block.is_boot() && block.disk == disk.id)
-            {
-                return Err("restored machine mismatch".into());
-            }
-            self.record(
+        if left == right {
+            return Err("duplicate sibling identity".into());
+        }
+        Ok((left, right, a, b))
+    }
+
+    pub async fn interrupt_pair(&mut self, lost: &str) -> R<()> {
+        let parent = self.parent("exec sleep 1800").await?;
+        self.capture(&parent).await?;
+        drop(self.submit_pair(Some(lost)).await?);
+        if !self.native.pending_target("restore", lost) {
+            return Err("expected unresolved sibling".into());
+        }
+        Ok(())
+    }
+
+    pub async fn resume_pair(
+        state: &super::pair_recovery::State,
+        guard: &super::pair_recovery::Guard,
+        receipts: super::receipts::Receipts,
+        guard_file: super::receipts::Receipts,
+    ) -> R<Self> {
+        super::pair_inspect::preflight(state, guard)?;
+        let native = super::native::Native::open(&state.token, Some(&receipts.text))?;
+        if !native.pending_target("restore", &state.lost) || native.restore_dispatches()? != 2 {
+            return Err("unexpected pair ledger state".into());
+        }
+        let (client, _) = Self::session().await?;
+        let missing = super::pair_inspect::inspect(&client, Some(state), guard)
+            .await?
+            .ok_or("missing sibling")?;
+        drop(guard_file.into_journal()?);
+        let (a, b, disk, known_disk) = if state.lost == "a" {
+            (&missing, &state.known, &state.a, &state.b)
+        } else {
+            (&state.known, &missing, &state.b, &state.a)
+        };
+        let mut lab = Self {
+            client,
+            journal: receipts.into_journal()?,
+            native,
+            trace: Vec::new(),
+            started: Instant::now(),
+            machines: vec![
+                OwnedMachine::new(&state.parent, &state.boot),
+                OwnedMachine::new(&state.known, known_disk),
+                OwnedMachine::new(&missing, disk),
+            ],
+            disks: vec![state.boot.clone(), state.a.clone(), state.b.clone()],
+            point: Some(state.point.clone()),
+            earlier_points: vec![],
+            frozen: Some(state.frozen.clone()),
+            closed: false,
+            drop_boot_receipt: false,
+            token: state.token.clone(),
+        };
+        lab.record(
+            "receipt",
+            "restore",
+            json!({"role":state.lost,"machine":missing,"disk":disk,"recovered":true}),
+        )?;
+        for (role, machine, boot) in [("a", a, &state.a), ("b", b, &state.b)] {
+            lab.record(
                 "observed",
                 "running",
-                json!({"role":role,"machine":id,"disk":disk.id.to_string(),"nics":0}),
+                json!({"role":role,"machine":machine,"disk":boot,"nics":0}),
             )?;
         }
-        Ok((left, right))
+        lab.record("observed", "protected_inventory", guard.details())?;
+        Ok(lab)
     }
 
     pub async fn discover_parent(disk: &str, token: &str) -> R<String> {
@@ -782,7 +865,7 @@ impl Lab {
         Ok(action)
     }
 
-    pub async fn cleanup(&mut self) -> R<()> {
+    async fn remove_owned(&mut self) -> R<()> {
         if self.closed || !self.native.settled() {
             return Err("cleanup already attempted or native ledger unresolved".into());
         }
@@ -803,6 +886,21 @@ impl Lab {
             },
         )
         .await?;
+        Ok(())
+    }
+
+    pub fn restore_dispatches(&self) -> R<usize> {
+        self.native.restore_dispatches()
+    }
+
+    pub async fn cleanup_protected(&mut self, guard: &super::pair_recovery::Guard) -> R<()> {
+        self.remove_owned().await?;
+        super::pair_inspect::inspect(&self.client, None, guard).await?;
+        self.record("observed", "final_protected_inventory", guard.details())
+    }
+
+    pub async fn cleanup(&mut self) -> R<()> {
+        self.remove_owned().await?;
         let rules = stable(&self.client).await?;
         self.record(
             "observed",

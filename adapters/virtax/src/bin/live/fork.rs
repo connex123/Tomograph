@@ -57,7 +57,7 @@ fn boundary(cut: &str) -> Result<usize> {
     }
 }
 
-fn parse(raw: &str, cut: &str) -> Result<Checkpoint> {
+pub(super) fn parse(raw: &str, cut: &str) -> Result<Checkpoint> {
     let count = boundary(cut)?;
     if !raw.ends_with('\n') || raw.len() > 32768 {
         return Err("invalid receipt length".into());
@@ -256,15 +256,23 @@ fn parse(raw: &str, cut: &str) -> Result<Checkpoint> {
 fn state_error(_: impl std::fmt::Debug) -> String {
     "fork journal unavailable or conflicting".into()
 }
-pub async fn drive(arm: bool, cut: &str) -> Result<Value> {
-    boundary(cut)?;
+pub async fn drive(arm: bool, cut: &str, pair: bool) -> Result<Value> {
+    let scope = if pair {
+        if !matches!(cut, "a" | "b") {
+            return Err("unknown lost sibling".into());
+        }
+        "pair-v1"
+    } else {
+        boundary(cut)?;
+        "fork-v1"
+    };
     if fs::metadata(".").map_err(state_error)?.permissions().mode() & 0o077 != 0 {
         return Err("private directory and supported boundary required".into());
     }
     let endpoint = std::env::var("VIRTAX_API").map_err(state_error)?;
     let policy: [u8; 32] = Sha256::digest(
         json!([
-            "fork-v1",
+            scope,
             endpoint,
             BUILD,
             IMAGE,
@@ -289,7 +297,7 @@ pub async fn drive(arm: bool, cut: &str) -> Result<Value> {
     }
     let mut db = Journal::open(path).map_err(state_error)?;
     let run = db
-        .begin_run("tomograph-lab", "fork-v1", &policy)
+        .begin_run("tomograph-lab", scope, &policy)
         .map_err(state_error)?;
     let setup = if arm {
         db.submit(&run, "setup", &policy)
@@ -299,11 +307,21 @@ pub async fn drive(arm: bool, cut: &str) -> Result<Value> {
     .map_err(state_error)?;
     if arm {
         let mut lab = Lab::connect().await?;
-        db.dispatch(&run, setup.id, || lab.interrupt_at(cut))
-            .map_err(state_error)?
-            .await?;
+        db.dispatch(&run, setup.id, || async {
+            if pair {
+                lab.interrupt_pair(cut).await
+            } else {
+                lab.interrupt_at(cut).await
+            }
+        })
+        .map_err(state_error)?
+        .await?;
         let raw = super::receipts::Receipts::open(32768)?.text;
-        parse(&raw, cut)?;
+        if pair {
+            super::pair_recovery::parse(&raw, cut, &lab.token)?;
+        } else {
+            parse(&raw, cut)?;
+        }
         let sealed = json!({"token":lab.token,"log":raw}).to_string();
         db.complete(&run, setup.id, sealed.as_bytes())
             .map_err(state_error)?;
@@ -342,16 +360,36 @@ pub async fn drive(arm: bool, cut: &str) -> Result<Value> {
     {
         return Err("unconfirmed fork setup history".into());
     }
-    let checkpoint = parse(raw, cut)?;
     let token = sealed["token"].as_str().ok_or("missing token")?;
-    let mut lab = Lab::resume_fork(&checkpoint, token, evidence).await?;
+    let (mut lab, guard) = if pair {
+        let state = super::pair_recovery::parse(raw, cut, token)?;
+        let (guard, file) = super::pair_recovery::Guard::read()?;
+        (
+            Lab::resume_pair(&state, &guard, evidence, file).await?,
+            Some(guard),
+        )
+    } else {
+        let checkpoint = parse(raw, cut)?;
+        (Lab::resume_fork(&checkpoint, token, evidence).await?, None)
+    };
+    let mut digest = Sha256::new();
+    digest.update(&reply);
+    if let Some(g) = &guard {
+        digest.update(g.details().to_string());
+    }
     let cleanup = db
-        .submit(&run, "dispose", &Sha256::digest(&reply).into())
+        .submit(&run, "dispose", &digest.finalize().into())
         .map_err(state_error)?;
-    db.dispatch(&run, cleanup.id, || lab.cleanup())
-        .map_err(state_error)?
-        .await?;
-    db.complete(&run, cleanup.id, b"empty")
+    db.dispatch(&run, cleanup.id, || async {
+        match &guard {
+            Some(g) => lab.cleanup_protected(g).await,
+            None => lab.cleanup().await,
+        }
+    })
+    .map_err(state_error)?
+    .await?;
+    let outcome: &[u8] = if pair { b"protected" } else { b"empty" };
+    db.complete(&run, cleanup.id, outcome)
         .map_err(state_error)?;
     let events = db.events_after(&run, 0).map_err(state_error)?;
     let dispatches = |id| {
@@ -362,6 +400,15 @@ pub async fn drive(arm: bool, cut: &str) -> Result<Value> {
     };
     if dispatches(setup.id) != 1 || dispatches(cleanup.id) != 1 {
         return Err("duplicate dispatch".into());
+    }
+    if pair {
+        let restores = lab.restore_dispatches()?;
+        if restores != 2 {
+            return Err("unexpected pair restore dispatches".into());
+        }
+        return Ok(
+            json!({"schema":"tomo.pair-recovery.v1","lost":cut,"generation":run.generation(),"protected":true,"restore_dispatches":restores}),
+        );
     }
     Ok(
         json!({"schema":"tomo.fork-recovery.v1","cut":cut,"generation":run.generation(),"setup_dispatches":1,"cleanup_dispatches":1,"inventory_empty":true}),
