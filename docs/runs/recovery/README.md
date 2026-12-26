@@ -1,4 +1,32 @@
-# Live parent recovery and randomized branch tests
+# Live recovery and randomized branch tests
+
+## Seven fork interruptions and two parent controls
+
+[Driver 8a482ee](https://github.com/connex123/Tomograph/commit/8a482eebecbb7db38dc14ed3680962e7ffebdf86) · [Redacted observations](fork-021.json) · [Drill guide](../../../adapters/virtax/README.md#fork-recovery-and-candidate-grading)
+
+All nine SIGKILL trials ran sequentially on the isolated nested m7i.xlarge lab with Virtax 0.1.21, build `8c7846ee18fee6db`, rules 10. Across the nine private journals, 76 native resource operations completed and 202 events matched the JSONL files byte for byte. There were 12 machines, 14 writable disks and six Points. These counts exclude the two temporary foreign disks created by the harness.
+
+| Last recorded action before interruption | Events before kill | Total events | Native operations | Marker to final log, ms |
+|---|---:|---:|---:|---:|
+| Parent disk ready | 4 | 7 | 2 | 224 |
+| Point ready | 10 | 19 | 7 | 249 |
+| Child disk ready | 13 | 24 | 9 | 244 |
+| Restore submitted, receipt discarded | 14 | 31 | 12 | 487 |
+| Child running | 16 | 31 | 12 | 362 |
+| Child removal confirmed | 20 | 31 | 12 | 233 |
+| Child disk removal confirmed | 22 | 31 | 12 | 240 |
+| Parent running | 7 | 14 | 5 | 282 |
+| Parent boot submitted, receipt discarded | 5 | 14 | 5 | 1,168 |
+
+In the lost-restore case the arm process discarded the returned machine ID. A new process refused the unexpected inventory while a foreign disk was present. The harness compared all four resource ID lists, removed only its own sentinel and confirmed the prior inventory. The next process matched the existing child to the original run, role, Point context, shape and copied boot disk. It recorded the recovered receipt against operation 14 and observed readiness before cleanup. The parent-running control repeated the sentinel check. Both refused attempts advanced the journal generation without appending native events.
+
+All seven fork trials rejected altered JSONL and altered SQLite records on isolated copies. They each recorded one setup dispatch and one cleanup dispatch. Independent CLI checks found empty inventories before and after every fork trial. All nine trials refused replay. The final CLI check found zero machines, disks, Points and networks.
+
+The timing column uses the difference between the modification times of the kill marker and the final private log. It includes harness checks and any sentinel work. The JSON field `recovery_log_us` is the elapsed timestamp on the recovery driver's final inventory event, which excludes earlier inspection. These single observations cannot establish latency percentiles.
+
+**Coverage limits.** The harness seals specific checkpoints before killing the driver. The removal drills interrupted after the service acknowledged removal and the receipt was durable. They do not establish recovery when that acknowledgment is lost. Other open cases include lost capture receipts, partial sibling operations, a retained Point and an unrelated live VM. Keep the lab exclusive and reconcile all unrecognized histories privately.
+
+## Historical Virtax 0.1.20 campaign
 
 The [driver build](https://github.com/connex123/Tomograph/commit/149f7bfdad3a995aee162fe5205f5f1e3e0b7224) ran on the isolated m7i.xlarge lab using nested KVM, a 64 GiB pool and Virtax 0.1.20. The Rust SDK was 0.1.15. The [drill guide](../../../adapters/virtax/README.md#recovery-drill-for-a-disposable-parent) explains the operator controls.
 

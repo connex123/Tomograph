@@ -1,5 +1,7 @@
 # Engineering audit · release blocked
 
+**R4 follow-up at 8a482ee.** [Nine live crash trials](../runs/recovery/#seven-fork-interruptions-and-two-parent-controls) cover lost restore and boot receipts, confirmed child and disk removals, three storage readiness boundaries and two running machines. Foreign disks caused refusal in two trials. G2 remains open for unacknowledged deletion, arbitrary interruption, partial siblings and the full VM and retained-Point controls.
+
 **P06 internal reproduction at 615024c.** The [clean-client review](../runs/proof/#clean-client-review-on-virtax-0121) ran both controls on a reviewer-selected batch with an independent in-memory oracle, private observation checks and separate CLI inventories. The review used the same dedicated lab and an internal review agent. Keep external sign-off open. G2 still requires recovery across additional mutation boundaries.
 
 **Native journal follow-up.** The [driver](../../adapters/virtax/src/bin/live/native.rs) now journals individual Virtax resource mutations. The [offline verifier](../../scripts/check_native_ledger.py) checks closed lifecycles on new operator jobs. Unknown outcomes outside the documented drill boundaries still require manual reconciliation. The journal cannot atomically commit a remote mutation or prove guest execution.

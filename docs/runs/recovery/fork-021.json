@@ -1,0 +1,295 @@
+{
+  "revision": "8a482eebecbb7db38dc14ed3680962e7ffebdf86",
+  "build": "8c7846ee18fee6db",
+  "rules": 10,
+  "driver_sha256": "dafb4e0a714d105888da44de72a8af13301c50100ee8f212c4d413a27b58614d",
+  "totals": {
+    "operations": 76,
+    "events": 202,
+    "machines": 12,
+    "disks": 14,
+    "points": 6
+  },
+  "runs": [
+    {
+      "cleanup_dispatches": 1,
+      "cut": "disk",
+      "generation": 2,
+      "inventory_empty": true,
+      "schema": "tomo.fork-recovery.v1",
+      "setup_dispatches": 1,
+      "sigkill": true,
+      "paired": true,
+      "replay_refused": true,
+      "altered_log_refused": true,
+      "cli_inventory_empty": true,
+      "armed_events": 4,
+      "sentinel_checked": false,
+      "recovered_restore": false,
+      "ledger": {
+        "disks": 1,
+        "events": 7,
+        "generations": 2,
+        "machines": 0,
+        "operations": 2,
+        "points": 0
+      },
+      "measurement": {
+        "armed": 4,
+        "dispatches": 2,
+        "events": 7,
+        "recovery_log_us": 53087,
+        "marker_to_final_ms": 224,
+        "recovered": []
+      }
+    },
+    {
+      "cleanup_dispatches": 1,
+      "cut": "capture",
+      "generation": 2,
+      "inventory_empty": true,
+      "schema": "tomo.fork-recovery.v1",
+      "setup_dispatches": 1,
+      "sigkill": true,
+      "paired": true,
+      "replay_refused": true,
+      "altered_log_refused": true,
+      "cli_inventory_empty": true,
+      "armed_events": 10,
+      "sentinel_checked": false,
+      "recovered_restore": false,
+      "ledger": {
+        "disks": 1,
+        "events": 19,
+        "generations": 2,
+        "machines": 1,
+        "operations": 7,
+        "points": 1
+      },
+      "measurement": {
+        "armed": 10,
+        "dispatches": 7,
+        "events": 19,
+        "recovery_log_us": 142602,
+        "marker_to_final_ms": 249,
+        "recovered": []
+      }
+    },
+    {
+      "cleanup_dispatches": 1,
+      "cut": "copy",
+      "generation": 2,
+      "inventory_empty": true,
+      "schema": "tomo.fork-recovery.v1",
+      "setup_dispatches": 1,
+      "sigkill": true,
+      "paired": true,
+      "replay_refused": true,
+      "altered_log_refused": true,
+      "cli_inventory_empty": true,
+      "armed_events": 13,
+      "sentinel_checked": false,
+      "recovered_restore": false,
+      "ledger": {
+        "disks": 2,
+        "events": 24,
+        "generations": 2,
+        "machines": 1,
+        "operations": 9,
+        "points": 1
+      },
+      "measurement": {
+        "armed": 13,
+        "dispatches": 9,
+        "events": 24,
+        "recovery_log_us": 165215,
+        "marker_to_final_ms": 244,
+        "recovered": []
+      }
+    },
+    {
+      "cleanup_dispatches": 1,
+      "cut": "lost_restore",
+      "generation": 3,
+      "inventory_empty": true,
+      "schema": "tomo.fork-recovery.v1",
+      "setup_dispatches": 1,
+      "sigkill": true,
+      "paired": true,
+      "replay_refused": true,
+      "altered_log_refused": true,
+      "cli_inventory_empty": true,
+      "armed_events": 14,
+      "sentinel_checked": true,
+      "recovered_restore": true,
+      "ledger": {
+        "disks": 2,
+        "events": 31,
+        "generations": 3,
+        "machines": 2,
+        "operations": 12,
+        "points": 1
+      },
+      "measurement": {
+        "armed": 14,
+        "dispatches": 12,
+        "events": 31,
+        "recovery_log_us": 318181,
+        "marker_to_final_ms": 487,
+        "recovered": [
+          "restore"
+        ]
+      }
+    },
+    {
+      "cleanup_dispatches": 1,
+      "cut": "running",
+      "generation": 2,
+      "inventory_empty": true,
+      "schema": "tomo.fork-recovery.v1",
+      "setup_dispatches": 1,
+      "sigkill": true,
+      "paired": true,
+      "replay_refused": true,
+      "altered_log_refused": true,
+      "cli_inventory_empty": true,
+      "armed_events": 16,
+      "sentinel_checked": false,
+      "recovered_restore": false,
+      "ledger": {
+        "disks": 2,
+        "events": 31,
+        "generations": 2,
+        "machines": 2,
+        "operations": 12,
+        "points": 1
+      },
+      "measurement": {
+        "armed": 16,
+        "dispatches": 12,
+        "events": 31,
+        "recovery_log_us": 254642,
+        "marker_to_final_ms": 362,
+        "recovered": []
+      }
+    },
+    {
+      "cleanup_dispatches": 1,
+      "cut": "removed",
+      "generation": 2,
+      "inventory_empty": true,
+      "schema": "tomo.fork-recovery.v1",
+      "setup_dispatches": 1,
+      "sigkill": true,
+      "paired": true,
+      "replay_refused": true,
+      "altered_log_refused": true,
+      "cli_inventory_empty": true,
+      "armed_events": 20,
+      "sentinel_checked": false,
+      "recovered_restore": false,
+      "ledger": {
+        "disks": 2,
+        "events": 31,
+        "generations": 2,
+        "machines": 2,
+        "operations": 12,
+        "points": 1
+      },
+      "measurement": {
+        "armed": 20,
+        "dispatches": 12,
+        "events": 31,
+        "recovery_log_us": 159945,
+        "marker_to_final_ms": 233,
+        "recovered": []
+      }
+    },
+    {
+      "cleanup_dispatches": 1,
+      "cut": "disk_removed",
+      "generation": 2,
+      "inventory_empty": true,
+      "schema": "tomo.fork-recovery.v1",
+      "setup_dispatches": 1,
+      "sigkill": true,
+      "paired": true,
+      "replay_refused": true,
+      "altered_log_refused": true,
+      "cli_inventory_empty": true,
+      "armed_events": 22,
+      "sentinel_checked": false,
+      "recovered_restore": false,
+      "ledger": {
+        "disks": 2,
+        "events": 31,
+        "generations": 2,
+        "machines": 2,
+        "operations": 12,
+        "points": 1
+      },
+      "measurement": {
+        "armed": 22,
+        "dispatches": 12,
+        "events": 31,
+        "recovery_log_us": 131009,
+        "marker_to_final_ms": 240,
+        "recovered": []
+      }
+    },
+    {
+      "generation": 3,
+      "inventory_empty": true,
+      "launch_dispatches": 1,
+      "reconciled": true,
+      "schema": "tomo.parent-recovery.v1",
+      "sigkill": true,
+      "replay_refused": true,
+      "sentinel_checked": true,
+      "ledger": {
+        "disks": 1,
+        "events": 14,
+        "generations": 3,
+        "machines": 1,
+        "operations": 5,
+        "points": 0
+      },
+      "measurement": {
+        "armed": 7,
+        "dispatches": 5,
+        "events": 14,
+        "recovery_log_us": 141824,
+        "marker_to_final_ms": 282,
+        "recovered": []
+      }
+    },
+    {
+      "generation": 2,
+      "inventory_empty": true,
+      "launch_dispatches": 1,
+      "reconciled": true,
+      "schema": "tomo.lost-receipt.v1",
+      "sigkill": true,
+      "replay_refused": true,
+      "sentinel_checked": false,
+      "ledger": {
+        "disks": 1,
+        "events": 14,
+        "generations": 2,
+        "machines": 1,
+        "operations": 5,
+        "points": 0
+      },
+      "measurement": {
+        "armed": 5,
+        "dispatches": 5,
+        "events": 14,
+        "recovery_log_us": 162892,
+        "marker_to_final_ms": 1168,
+        "recovered": [
+          "boot"
+        ]
+      }
+    }
+  ]
+}
