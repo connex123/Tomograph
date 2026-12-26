@@ -15,6 +15,7 @@ def package():
     verify(RUNS / "replay-021.json")
     verify(RUNS / "replay-v2-021.json")
     verify(RUNS / "replay-v3-021.json")
+    verify(RUNS / "replay-v4-021.json")
     data = BytesIO()
     with ZipFile(data, "w") as archive:
         # Fixed metadata and stored bytes make the artifact reproducible
@@ -23,7 +24,8 @@ def package():
                      "scripts/test_recovery.py", "docs/runs/recovery/replay-021.json",
                      "docs/runs/recovery/faults-021.json", "docs/runs/recovery/replay-v2-021.json",
                      "docs/runs/recovery/faults-v2-021.json", "docs/runs/recovery/replay-v3-021.json",
-                     "docs/runs/recovery/faults-v3-021.json"):
+                     "docs/runs/recovery/faults-v3-021.json", "docs/runs/recovery/replay-v4-021.json",
+                     "docs/runs/recovery/faults-v4-021.json"):
             entry = ZipInfo("README.md" if name.endswith("/VERIFY.md") else name)
             entry.create_system = 3
             entry.external_attr = 0o100644 << 16

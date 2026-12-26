@@ -1,0 +1,69 @@
+{
+  "revision": "77a1f5458740a5ac671a16e43dc7a98fd2bd93cf",
+  "build": "8c7846ee18fee6db",
+  "rules": 10,
+  "driver_sha256": "7f385bb64ca24476e3ea1dd95e37910c5eb41efafc9bc770bcfbbe416c79e7f0",
+  "trials": [
+    {
+      "report": {
+        "cut": "receipt",
+        "generation": 3,
+        "inventory_empty": true,
+        "restore_dispatches": 1,
+        "schema": "tomo.unsealed.v1",
+        "hidden_child_refused": false,
+        "second_sigkill": true,
+        "first_recovery_events": 15,
+        "retained_unchanged": true,
+        "sigkill": true,
+        "response_timeout": false,
+        "projection_repaired": false,
+        "child_responsive": true,
+        "replay_refused": true,
+        "armed_events": 14,
+        "armed_log_lines": 14,
+        "cli_inventory_empty": true
+      },
+      "ledger": {
+        "disks": 2,
+        "events": 31,
+        "generations": 3,
+        "machines": 2,
+        "operations": 12,
+        "points": 1
+      }
+    },
+    {
+      "report": {
+        "cut": "cleanup",
+        "generation": 3,
+        "inventory_empty": true,
+        "restore_dispatches": 1,
+        "schema": "tomo.unsealed.v1",
+        "hidden_child_refused": false,
+        "second_sigkill": true,
+        "first_recovery_events": 20,
+        "retained_unchanged": false,
+        "parent_responsive": true,
+        "child_removed": true,
+        "disposal_dispatches": 1,
+        "sigkill": true,
+        "response_timeout": false,
+        "projection_repaired": false,
+        "child_responsive": true,
+        "replay_refused": true,
+        "armed_events": 14,
+        "armed_log_lines": 14,
+        "cli_inventory_empty": true
+      },
+      "ledger": {
+        "disks": 2,
+        "events": 31,
+        "generations": 3,
+        "machines": 2,
+        "operations": 12,
+        "points": 1
+      }
+    }
+  ]
+}

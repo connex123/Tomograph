@@ -66,7 +66,7 @@ class Recovery(unittest.TestCase):
             restore_op = intents.index("restore") + 1
             dispatches = sum(r[1] == restore_op and r[3] == "dispatch" for r in trial["native_outbox"])
             report = dict(schema="tomo.unsealed.v1", cut=cut, generation=rows[-1]["generation"],
-                          sigkill=cut in ("restore", "hidden", "twice"), response_timeout=cut == "timeout",
+                          sigkill=cut in ("restore", "hidden", "twice", "receipt", "cleanup"), response_timeout=cut == "timeout",
                           projection_repaired=cut == "full", restore_dispatches=dispatches,
                           armed_log_lines=trial["prefix_lines"],
                           armed_events=sum(r["generation"] == 1 for r in rows),
@@ -74,10 +74,13 @@ class Recovery(unittest.TestCase):
                           child_responsive=True, replay_refused=True, cli_inventory_empty=True)
             if cut in ("sqlite", "transport"):
                 report.update(sqlite_full=cut == "sqlite", transport_disconnected=cut == "transport")
-            if cut in ("hidden", "twice"):
-                report.update(hidden_child_refused=cut == "hidden", second_sigkill=cut == "twice",
+            if cut in ("hidden", "twice", "receipt", "cleanup"):
+                report.update(hidden_child_refused=cut == "hidden", second_sigkill=cut != "hidden",
                               first_recovery_events=sum(r["generation"] <= 2 for r in rows),
-                              retained_unchanged=True)
+                              retained_unchanged=cut != "cleanup")
+            if cut == "cleanup":
+                report.update(parent_responsive=True, child_removed=True,
+                              disposal_dispatches=trial["setup_outbox"].count([5, 2, 2, "dispatch"]))
             # Fault causes, guest responsiveness and replay refusal come from the harness.
             self.assertEqual(json.dumps(report, sort_keys=True),
                              json.dumps(published["report"], sort_keys=True))
@@ -203,6 +206,25 @@ class RepeatedRecovery(Recovery):
             (("trials", 0, "native_outbox", 14, 2), 2),
             (("trials", 1, "native_outbox", 14, 2), 3),
             (("trials", 1, "setup_outbox", 2, 2), 2),
+        ])
+
+
+class InterruptedRecovery(Recovery):
+    replay = RUNS / "replay-v4-021.json"
+    summary = RUNS / "faults-v4-021.json"
+    cuts = ["receipt", "cleanup"]
+
+    def test_disposal_ownership(self):
+        self.mutations([
+            (("trials", 0, "events", 14, "generation"), 3),
+            (("trials", 0, "events", 15, "generation"), 2),
+            (("trials", 1, "events", 19, "generation"), 3),
+            (("trials", 1, "events", 20, "generation"), 2),
+            (("trials", 1, "events", 19, "details", "machine"), "m1"),
+            (("trials", 1, "native_outbox", 20, 2), 3),
+            (("trials", 1, "native_outbox", 21, 2), 2),
+            (("trials", 1, "setup_outbox", 4, 2), 3),
+            (("trials", 1, "setup_outbox", 5, 2), 2),
         ])
 
 

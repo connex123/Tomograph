@@ -1,8 +1,8 @@
 # Live recovery and randomized branch tests
 
-## Verify seven recoveries offline
+## Verify nine recoveries offline
 
-[Download the reviewer kit](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/recovery/tomograph-recovery.zip) · [Walk through one restore](VERIFY.md) · [First three recordings](replay-021.json) · [SQLite and transport](replay-v2-021.json) · [Repeated recovery](replay-v3-021.json) · [Standalone verifier](../../../scripts/check_recovery.py)
+[Download the reviewer kit](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/recovery/tomograph-recovery.zip) · [Walk through one restore](VERIFY.md) · [First three recordings](replay-021.json) · [SQLite and transport](replay-v2-021.json) · [Repeated recovery](replay-v3-021.json) · [Receipt and cleanup](replay-v4-021.json) · [Standalone verifier](../../../scripts/check_recovery.py)
 
 Unzip the kit or use the repository root. Run on Linux with Python 3.10 or newer. No credentials or third-party packages are needed.
 
@@ -10,12 +10,13 @@ Unzip the kit or use the repository root. Run on Linux with Python 3.10 or newer
 python3 scripts/check_recovery.py docs/runs/recovery/replay-021.json
 python3 scripts/check_recovery.py docs/runs/recovery/replay-v2-021.json
 python3 scripts/check_recovery.py docs/runs/recovery/replay-v3-021.json
+python3 scripts/check_recovery.py docs/runs/recovery/replay-v4-021.json
 python3 scripts/test_recovery.py
 ```
 
-The verifier checks 217 ordered events, fourteen command histories and fourteen inventory snapshots across the three files. It requires one restore dispatch in each trial. Each recovered receipt must match the original operation and the child identified in the inventory. The tests also change individual records to check that the verifier rejects inconsistent histories.
+The verifier checks 279 ordered events, 108 native operations, 18 command histories and 18 inventory snapshots across the four files. It requires one restore dispatch in each trial. Each recovered receipt must match the original operation and the child identified in the inventory. The tests also change individual records to check that the verifier rejects inconsistent histories.
 
-The [exporter](../../../scripts/export_recovery.py) ran on the original private records from the seven trials below. It checked the native ledger, the setup policy and token, the hash of the original JSONL prefix and the disposal result. It replaced private resource IDs and run tokens with trial-local aliases. The verifier can check these relationships without access to the lab. A consistent recording alone cannot prove its origin or distinguish the physical causes of two identical event sequences.
+The [exporter](../../../scripts/export_recovery.py) ran on the original private records from the nine trials below. It checked the native ledger, the setup policy and token, the hash of the original JSONL prefix and the disposal result. It replaced private resource IDs and run tokens with trial-local aliases. The verifier can check these relationships without access to the lab. A consistent recording alone cannot prove its origin or distinguish the physical causes of two identical event sequences.
 
 ### Rebuild from new private trials
 
@@ -40,7 +41,27 @@ python3 scripts/export_recovery.py "$HIDDEN_DIR" "$TWICE_DIR" > replay-v3.json &
 python3 scripts/check_recovery.py replay-v3.json
 ```
 
+For the two interruptions after a recovered receipt, run the following pair.
+
+```sh
+python3 scripts/export_recovery.py "$RECEIPT_DIR" "$CLEANUP_DIR" > replay-v4.json &&
+python3 scripts/check_recovery.py replay-v4.json
+```
+
 The published kit includes only the public evidence, summary, verifier, tests and instructions. Rebuild with `python3 scripts/package_recovery.py`. CI compares the archive byte for byte with these sources.
+
+## Recovery between writes and during disposal
+
+[Driver 77a1f54](https://github.com/connex123/Tomograph/commit/77a1f5458740a5ac671a16e43dc7a98fd2bd93cf) · [Reports](faults-v4-021.json) · [Replay](replay-v4-021.json) · [Reproduction](../../../adapters/virtax/README.md#missing-child-and-interrupted-recovery)
+
+Both runs lost the original restore response before a durable receipt. The harness confirmed that the restored child answered a guest command. A second SIGKILL interrupted recovery at two different points.
+
+| Last durable event | Independent check | Restart behavior |
+|---|---|---|
+| 15, recovered receipt | The same child still answered | Revalidated the child and recorded the running observation |
+| 20, child removal receipt | Only the parent remained and answered | Verified the original disposal dispatch and continued with the parent |
+
+Both runs recorded one restore dispatch and one disposal dispatch. Each refused replay and left no machines, disks, Points or networks. The second case covers a durable removal receipt. It leaves open the case where the provider accepted removal but the recovering process died before recording it.
 
 ## Recovery after an incomplete listing or a second crash
 
@@ -57,7 +78,7 @@ For the visibility test the driver omitted the known child from its own listing.
 
 In both trials the CLI confirmed the retained inventory and ran a guest command before and after the first recovery attempt. Each completed ledger contained 31 events and 12 native operations. Replay was refused. The final external inventory contained no machines, disks, Points or networks.
 
-The second crash occurred after both the receipt and the running observation were durable. A crash between these writes or during subsequent cleanup requires separate reconciliation.
+The second crash occurred after both the receipt and the running observation were durable. The later receipt and cleanup trials cover two adjacent boundaries.
 
 ## SQLite rollback and transport disconnect
 
