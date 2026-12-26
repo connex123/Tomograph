@@ -1,0 +1,342 @@
+"""Offline consistency check for one closed native lifecycle.
+
+This checks the two private records against each other and the driver's
+protocol. Neither is a signature, a guest verdict or independent inventory.
+"""
+import fcntl
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import stat
+import sys
+from contextlib import closing
+from pathlib import Path
+
+IMAGE = "docker.io/library/busybox@sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
+RULES = {"d9ad17fef3331ffd": 9, "8c7846ee18fee6db": 10}
+
+
+def require(ok):
+    if not ok:
+        raise ValueError
+
+
+def unique(items):
+    obj = dict(items)
+    require(len(obj) == len(items))
+    return obj
+
+
+def hex_value(value, length=32):
+    require(isinstance(value, str) and re.fullmatch("[0-9a-f]{%d}" % length, value))
+    return value
+
+
+def parse(line):
+    event = json.loads(line.decode("utf-8"), object_pairs_hook=unique)
+    require(set(event) == {"stage", "action", "details", "elapsed_us"})
+    require(type(event["elapsed_us"]) is int and 0 <= event["elapsed_us"] < 2**53)
+    require(type(event["details"]) is dict)
+    return event
+
+
+def cross_check(db, lines, events, token):
+    require(db.execute("PRAGMA user_version").fetchone() == (3,))
+    require(db.execute("PRAGMA integrity_check").fetchone() == ("ok",))
+    require(db.execute("PRAGMA foreign_key_check").fetchone() is None)
+    require(db.execute("SELECT 1 FROM effects UNION ALL SELECT 1 FROM observed_ids").fetchone() is None)
+    [(run, deployment, name, policy, generations)] = db.execute(
+        "SELECT id,deployment,name,policy,generation FROM runs")
+    require(run == 1 and deployment == "tomograph-lab" and name == token
+            and type(policy) is bytes and len(policy) == 32 and type(generations) is int and generations >= 1)
+    rows = db.execute("SELECT run,seq,generation,record FROM native_events ORDER BY seq")
+    commands, outbox, pending = [], [], {}
+    elapsed = generation = 0
+    restart = None
+    for seq, (line, event, row) in enumerate(zip(lines, events, rows, strict=True), 1):
+        owner, index, gen, raw = row
+        require((owner, index, raw) == (run, seq, line))
+        if gen != generation:
+            # A refused recovery acquires a generation without writing
+            # events. Only one subsequent recovery may have durable work.
+            require(type(gen) is int and restart is None)
+            if not generation:
+                require(gen == 1)
+            else:
+                require(gen > generation)
+                restart = seq
+            elapsed, generation = 0, gen
+        require(gen > 0 and event["elapsed_us"] >= elapsed)
+        elapsed = event["elapsed_us"]
+        stage, action, details = event["stage"], event["action"], event["details"]
+        if stage == "observed":
+            continue
+        op = details.pop("operation")
+        require(type(op) is int)
+        if stage == "intent":
+            require(op == seq)
+            cid = len(commands) + 1
+            pending[op] = (cid, action, details.get("role"))
+            commands.append([cid, run, f"native/{seq}/{action}", hashlib.sha256(line).digest(),
+                             "completed", None])
+            kinds = ("intent", "dispatch")
+        else:
+            require(stage == "receipt")
+            cid, original, role = pending.pop(op)
+            require(action == original and details.get("role") == role)
+            commands[cid - 1][-1] = line
+            kinds = ("completed",)
+        for kind in kinds:
+            outbox.append((run, len(outbox) + 1, cid, gen, kind))
+    require(not pending and generation == generations)
+    for table, columns, order, expected in (
+        ("commands", "id,run,request,digest,state,reply", "id", commands),
+        ("outbox", "run,seq,operation,generation,kind", "seq", outbox),
+    ):
+        rows = db.execute(f"SELECT {columns} FROM {table} ORDER BY {order}")
+        for actual, wanted in zip(rows, expected, strict=True):
+            require(actual == tuple(wanted))
+    return restart, len(commands), generations
+
+
+class Lifecycle:
+    """Consume the exact supported driver schedules, including reverse cleanup."""
+
+    def __init__(self, events, restart):
+        self.events, self.restart = events, restart
+        self.index = 0
+        self.used = set()
+        self.machines, self.disks, self.points = {}, {}, []
+        self.frozen = None
+        self.recovered = False
+
+    def fresh(self, rid):
+        require(type(rid) is str and 0 < len(rid) <= 256 and rid.isprintable()
+                and rid.strip() == rid and rid not in self.used)
+        self.used.add(rid)
+        return rid
+
+    def next_is(self, action):
+        return self.events[self.index]["action"] == action
+
+    def take(self, stage, action, **fields):
+        event = self.events[self.index]
+        self.index += 1
+        require((event["stage"], event["action"]) == (stage, action))
+        d = event["details"]
+        # Python considers False == 0 and True == 1.
+        require(all(type(d[k]) is type(v) and d[k] == v for k, v in fields.items()))
+        return {k: v for k, v in d.items() if k not in fields}
+
+    def exact(self, stage, action, **fields):
+        require(not self.take(stage, action, **fields))
+
+    def create(self, action, field, **fields):
+        result = self.take("receipt", action, **fields)
+        require(set(result) == {field})
+        return self.fresh(result[field])
+
+    def disk(self, role):
+        action = "import_image" if role == "parent" else "copy_disk"
+        self.exact("intent", action, role=role, source=self.frozen or IMAGE)
+        disk = self.create(action, "disk", role=role)
+        self.disks[role] = disk
+        self.exact("observed", "disk_ready", role=role, disk=disk)
+
+    def launch(self, role):
+        self.disk(role)
+        restore = role not in ("parent", "cold")
+        self.exact("intent", "restore" if restore else "boot", role=role,
+                   disk=self.disks[role], restore=restore, point=self.points[-1] if self.points else None)
+        self.receive(role)
+        self.running(role)
+
+    def receive(self, role):
+        extra = {"recovered": True} if role == "parent" and self.restart == self.index + 1 else {}
+        if extra:
+            self.recovered = True
+        action = "boot" if role in ("parent", "cold") else "restore"
+        self.machines[role] = self.create(action, "machine", role=role, disk=self.disks[role], **extra)
+
+    def running(self, role):
+        self.exact("observed", "running", role=role, disk=self.disks[role],
+                   machine=self.machines[role], nics=0)
+
+    def pair(self):
+        for role in ("a", "b"):
+            self.disk(role)
+        for role in ("a", "b"):
+            self.exact("intent", "restore", role=role, disk=self.disks[role],
+                       restore=True, point=self.points[-1])
+        first = self.events[self.index]["details"]["role"]
+        require(first in ("a", "b"))
+        self.receive(first)
+        self.receive("b" if first == "a" else "a")
+        for role in ("a", "b"):
+            self.running(role)
+
+    def capture(self):
+        parent = self.machines["parent"]
+        self.exact("intent", "capture", parent=parent)
+        point = self.create("capture", "point", parent=parent)
+        self.points.append(point)
+        result = self.take("observed", "point_ready", point=point)
+        require(set(result) == {"frozen_boot"})
+        self.frozen = self.fresh(result["frozen_boot"])
+
+    def remove(self, action, **fields):
+        for stage in ("intent", "receipt"):
+            self.exact(stage, action, **fields)
+
+    def retire(self, machine):
+        if self.next_is("stop"):
+            self.remove("stop", machine=machine)
+        self.remove("remove_machine", machine=machine)
+
+    def proof(self):
+        setup = self.take("observed", "prepared", machine=self.machines["parent"])
+        require(set(setup) == {"n", "marker"})
+        marker, n = hex_value(setup["marker"]), setup["n"]
+        require(type(n) is int and 1 <= n <= 10000)
+        self.capture()
+        for role in ("a", "b", "cold"):
+            self.launch(role)
+        reset = False
+        nonces, digests = {}, {}
+        for i, role in enumerate(("parent", "a", "b", "cold", "b", "parent", "a", "b", "d")):
+            if i == 4:
+                self.exact("observed", "write_a", machine=self.machines["a"])
+            if i == 5:
+                self.exact("observed", "write_b", machine=self.machines["b"])
+                self.launch("d")
+                reset = self.next_is("reset_a")
+                if reset:
+                    self.exact("observed", "reset_a", machine=self.machines["a"], prior_state_checked=True)
+            result = self.take("observed", "query", machine=self.machines[role])
+            require(set(result) == {"nonce", "response"})
+            final = i >= 5
+            nonce = hex_value(result["nonce"], 64)
+            require(nonces.setdefault(final, nonce) == nonce)
+            r = result["response"]
+            require(set(r) == {"marker", "n", "status", "sum", "digest"})
+            suffix = {6: "-A", 7: "-B"}.get(i, "")
+            require(r["marker"] == marker + suffix and type(r["n"]) is int and r["n"] == n)
+            if role == "cold" or (i == 6 and reset):
+                require(r["status"] == "empty" and r["sum"] is None and r["digest"] is None)
+            else:
+                require(r["status"] == "ready" and type(r["sum"]) is int
+                        and r["sum"] == n * (n + 1) // 2 + (i == 6))
+                digest = hex_value(r["digest"], 64)
+                require(digests.setdefault((final, i == 6), digest) == digest)
+        require(len(set(nonces.values()) | set(digests.values())) == 2 + len(digests))
+
+    def check(self, inventory):
+        self.exact("observed", "inventory", **inventory)
+        self.launch("parent")
+        retired = False
+        if self.restart:
+            # Parent cuts are after intent or running. Fork cuts are after
+            # copy readiness, running, or the child's confirmed removal.
+            if not self.recovered and self.restart != self.index + 1:
+                self.capture()
+                self.disk("a")
+                if self.restart != self.index + 1:
+                    self.exact("intent", "restore", role="a", disk=self.disks["a"],
+                               restore=True, point=self.points[-1])
+                    self.receive("a")
+                    self.running("a")
+                    if self.restart != self.index + 1:
+                        self.retire(self.machines["a"])
+                        retired = True
+                        require(self.restart == self.index + 1)
+        elif self.next_is("prepared"):
+            self.proof()
+        else:
+            self.capture()
+            if self.next_is("capture"):
+                for _ in range(7):
+                    self.capture()
+            elif self.events[self.index + 3]["action"] == "copy_disk":
+                self.pair()
+            else:
+                self.launch("a")
+                if not self.next_is("copy_disk"):
+                    self.retire(self.machines["a"])
+                    self.remove("remove_disk", id=self.disks["a"])
+                    retired = True
+                self.launch("b")
+                if not retired and self.next_is("copy_disk"):
+                    self.launch("cold")
+                    self.launch("d")
+        for role, machine in reversed(self.machines.items()):
+            if not (role == "a" and retired):
+                self.retire(machine)
+        for role, disk in reversed(self.disks.items()):
+            if not (role == "a" and retired and not self.restart):
+                self.remove("remove_disk", id=disk)
+        for point in reversed(self.points):
+            self.remove("remove_point", id=point)
+        self.exact("observed", "final_inventory", **inventory)
+        require(self.index == len(self.events))
+
+
+def private(path, directory=False):
+    meta = path.lstat()
+    require(meta.st_uid == os.geteuid() and not meta.st_mode & 0o077)
+    if directory:
+        require(stat.S_ISDIR(meta.st_mode))
+    else:
+        require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_size <= 16 << 20)
+
+
+def _verify(path):
+    private(path, directory=True)
+    ledger, log = path / "native.sqlite", path / "lab.jsonl"
+    private(ledger)
+    private(log)
+    with ledger.open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        # A cleanly closed SQLite writer checkpoints its WAL. Never ignore
+        # outstanding frames or create shared-memory sidecars in the evidence.
+        for suffix in ("-wal", "-journal"):
+            sidecar = path / (ledger.name + suffix)
+            if os.path.lexists(sidecar):
+                private(sidecar)
+                require(sidecar.stat().st_size == 0)
+        raw = log.read_bytes()
+        require(raw.endswith(b"\n") and len(raw) <= 2 << 20)
+        lines = raw[:-1].split(b"\n")
+        require(len(lines) <= 1024 and all(0 < len(line) <= 16384 for line in lines))
+        events = [parse(line) for line in lines]
+        inventory = events[0]["details"]
+        require(set(inventory) == {"run_token", "build", "rules", "empty_reads"})
+        token = hex_value(inventory["run_token"])
+        require(type(inventory["empty_reads"]) is int and inventory["empty_reads"] == 2
+                and type(inventory["rules"]) is int and RULES[inventory["build"]] == inventory["rules"])
+        uri = ledger.absolute().as_uri() + "?mode=ro&immutable=1"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            require(db.execute("SELECT 1 FROM sqlite_schema WHERE type IN ('view','trigger')").fetchone() is None)
+            restart, operations, generations = cross_check(db, lines, events, token)
+        lifecycle = Lifecycle(events, restart)
+        lifecycle.check(inventory)
+        return dict(events=len(events), operations=operations, generations=generations,
+                    machines=len(lifecycle.machines), disks=len(lifecycle.disks), points=len(lifecycle.points))
+
+
+def verify(path: Path) -> dict:
+    try:
+        return _verify(Path(path))
+    except (OSError, sqlite3.Error, LookupError, ValueError, TypeError, RecursionError, OverflowError):
+        raise ValueError("native ledger verification failed") from None
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("usage: check_native_ledger.py PRIVATE_RUN_DIRECTORY")
+    try:
+        print(json.dumps(verify(Path(sys.argv[1])), sort_keys=True))
+    except ValueError:
+        sys.exit("native ledger verification failed")

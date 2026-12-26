@@ -4,7 +4,6 @@ use std::{
     env,
     fs::{File, OpenOptions},
     future::IntoFuture,
-    io::Write,
     net::Ipv4Addr,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     time::{Duration, Instant},
@@ -79,6 +78,7 @@ async fn ordered_cleanup(
 pub struct Lab {
     pub client: Client,
     journal: File,
+    native: super::native::Native,
     pub(super) trace: Vec<Value>,
     started: Instant,
     machines: Vec<OwnedMachine>,
@@ -176,12 +176,14 @@ impl Lab {
         token: &str,
         receipts: super::receipts::Receipts,
     ) -> R<Self> {
+        let native = super::native::Native::open(token, Some(&receipts.text))?;
         let (client, _) = Self::session().await?;
         super::inspect::inspect(&client, machine, disk, token).await?;
         let journal = receipts.into_journal()?;
         Ok(Self {
             client,
             journal,
+            native,
             trace: Vec::new(),
             started: Instant::now(),
             machines: vec![OwnedMachine::new(machine, disk)],
@@ -196,6 +198,9 @@ impl Lab {
     }
 
     pub async fn connect() -> R<Self> {
+        Self::connect_with(super::native::token()?).await
+    }
+    pub async fn connect_with(token: String) -> R<Self> {
         let (client, dir) = Self::session().await?;
         let rules = stable(&client).await?;
         let journal = OpenOptions::new()
@@ -204,11 +209,13 @@ impl Lab {
             .mode(0o600)
             .open("lab.jsonl")
             .map_err(|_| "cannot create a new lab.jsonl")?;
+        let native = super::native::Native::open(&token, None)?;
         dir.sync_all()
             .map_err(|_| "cannot sync working directory")?;
         let mut lab = Self {
             client,
             journal,
+            native,
             trace: Vec::new(),
             started: Instant::now(),
             machines: vec![],
@@ -218,21 +225,19 @@ impl Lab {
             frozen: None,
             closed: false,
             drop_boot_receipt: false,
-            token: "experiment".into(),
+            token,
         };
         lab.record(
             "observed",
             "inventory",
-            json!({"build":BUILD,"rules":rules,"empty_reads":2}),
+            json!({"build":BUILD,"rules":rules,"empty_reads":2,"run_token":lab.token}),
         )?;
         Ok(lab)
     }
 
     pub(super) fn record(&mut self, stage: &str, action: &str, details: Value) -> R<()> {
         let entry = json!({"elapsed_us":self.started.elapsed().as_micros(),"stage":stage,"action":action,"details":details});
-        writeln!(self.journal, "{entry}")
-            .and_then(|_| self.journal.sync_all())
-            .map_err(|_| "lab journal write or sync failed".to_owned())?;
+        let entry = self.native.record(&mut self.journal, entry)?;
         self.trace.push(entry);
         Ok(())
     }
@@ -567,6 +572,7 @@ impl Lab {
         token: &str,
         receipts: super::receipts::Receipts,
     ) -> R<Self> {
+        let native = super::native::Native::open(token, Some(&receipts.text))?;
         let (client, _) = Self::session().await?;
         super::fork_inspect::inspect(
             &client,
@@ -587,6 +593,7 @@ impl Lab {
         Ok(Self {
             client,
             journal,
+            native,
             trace: Vec::new(),
             started: Instant::now(),
             machines,
@@ -604,6 +611,7 @@ impl Lab {
     // cleanup while any removal is unresolved, including future cancellation.
     pub async fn retire_child(&mut self, id: &str) -> R<()> {
         if self.closed
+            || !self.native.settled()
             || self.machines.len() != 2
             || self.disks.len() != 2
             || self.point.is_none()
@@ -678,8 +686,8 @@ impl Lab {
     }
 
     pub async fn cleanup(&mut self) -> R<()> {
-        if self.closed {
-            return Err("cleanup already attempted".into());
+        if self.closed || !self.native.settled() {
+            return Err("cleanup already attempted or native ledger unresolved".into());
         }
         tomo_inventory::require_runtime(&sdk("pre-cleanup version", self.client.version()).await?)?;
         self.closed = true;
@@ -702,7 +710,7 @@ impl Lab {
         self.record(
             "observed",
             "final_inventory",
-            json!({"build":BUILD,"rules":rules,"empty_reads":2}),
+            json!({"build":BUILD,"rules":rules,"empty_reads":2,"run_token":self.token}),
         )
     }
 }

@@ -1,0 +1,234 @@
+"""Native ledger fixtures use the writer's actual SQLite migrations."""
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import closing
+
+if __package__:
+    from .check_native_ledger import IMAGE, verify
+    from .test_control_room import journal
+else:
+    from check_native_ledger import IMAGE, verify
+    from test_control_room import journal
+
+TOKEN = "0123456789abcdef" * 2
+SCHEMA = Path(__file__).resolve().parents[1] / "crates/journal/src"
+
+
+def trace(mode="continuity", reverse=False):
+    rows = list(map(json.loads, journal(mode, reverse, build="8c7846ee18fee6db", rules=10)))
+    rows[0]["details"]["run_token"] = rows[-1]["details"]["run_token"] = TOKEN
+    rows[1]["details"]["source"] = IMAGE
+    return rows
+
+
+def storage():
+    base = trace()
+    rows = base[:7]
+    removes = []
+    for i in range(8):
+        for dest, subset in ((rows, base[7:10]), (removes, base[-3:-1])):
+            for row in subset:
+                dest.append(json.loads(json.dumps(row).replace("private-p", f"point-{i}")
+                                       .replace("private-f", f"frozen-{i}")))
+    return rows + base[-17:-13] + base[-5:-3] + sum(
+        [removes[i:i+2] for i in range(14, -1, -2)], []) + base[-1:]
+
+
+def proof(reset):
+    base = trace()
+    marker = "c"*32
+    rows = base[:7]
+
+    def observe(action, role, **details):
+        rows.append(dict(stage="observed", action=action, details=dict(machine="private-m-"+role, **details)))
+
+    def query(role, final=False):
+        empty = role == "cold" or (role == "a" and final and reset)
+        suffix = "-" + role.upper() if final and role in ("a", "b") else ""
+        digest = "5" if suffix == "-A" else ("4" if final else "3")
+        response = dict(status="empty" if empty else "ready", marker=marker+suffix,
+                        n=10, sum=None if empty else 55 + (suffix == "-A"),
+                        digest=None if empty else digest*64)
+        observe("query", role, nonce=("2" if final else "1")*64, response=response)
+
+    observe("prepared", "parent", n=10, marker=marker)
+    rows.extend(base[7:28])
+    for role in ("parent", "a", "b", "cold"):
+        query(role)
+    observe("write_a", "a")
+    query("b")
+    observe("write_b", "b")
+    rows.extend(base[28:34])
+    if reset:
+        observe("reset_a", "a", prior_state_checked=True)
+    for role in ("parent", "a", "b", "d"):
+        query(role, final=True)
+    return rows + base[34:]
+
+
+def write_fixture(path, rows, restart=None, swap=False):
+    database = path / "native.sqlite"
+    projection = path / "lab.jsonl"
+    database.unlink(missing_ok=True)
+    database.touch(mode=0o600)
+    projection.touch(mode=0o600)
+    with closing(sqlite3.connect(database)) as db, projection.open("wb") as log:
+        for name in ("schema.sql", "effects.sql", "native.sql"):
+            db.executescript((SCHEMA / name).read_text())
+        db.execute("INSERT INTO runs VALUES(1,'tomograph-lab',?,?,?)",
+                   (TOKEN, b"x"*32, 2 if restart else 1))
+        pending = {}
+        cid = out = 0
+        for seq, row in enumerate(rows, 1):
+            gen = 2 if restart and seq >= restart else 1
+            row["elapsed_us"] = seq if gen == 1 else seq - restart
+            stage, action, d = row["stage"], row["action"], row["details"]
+            role = d.get("role")
+            if stage == "intent":
+                cid += 1
+                pending[action, role] = (cid, seq)
+                d["operation"] = seq
+            elif stage == "receipt":
+                if swap and action == "restore":
+                    role = "a" if role == "b" else "b"
+                cid0, d["operation"] = pending.pop((action, role))
+            line = json.dumps(row, separators=(",", ":"), sort_keys=True).encode()
+            log.write(line + b"\n")
+            db.execute("INSERT INTO native_events VALUES(1,?,?,?)", (seq, gen, line))
+            if stage == "observed":
+                continue
+            if stage == "intent":
+                db.execute("INSERT INTO commands VALUES(?,1,?,?,'dispatching',NULL)",
+                           (cid, f"native/{seq}/{action}", hashlib.sha256(line).digest()))
+                cid0 = cid
+                kinds = ("intent", "dispatch")
+            else:
+                db.execute("UPDATE commands SET state='completed', reply=? WHERE id=?", (line, cid0))
+                kinds = ("completed",)
+            for kind in kinds:
+                out += 1
+                db.execute("INSERT INTO outbox VALUES(1,?,?,?,?)", (out, cid0, gen, kind))
+        db.commit()
+
+
+class Ledger(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name)
+        self.db = self.path / "native.sqlite"
+        self.log = self.path / "lab.jsonl"
+
+    def write(self, rows, restart=None, swap=False):
+        write_fixture(self.path, rows, restart, swap)
+
+    def reject(self):
+        with self.assertRaisesRegex(ValueError, "^native ledger verification failed$"):
+            verify(self.path)
+
+    def test_schedules(self):
+        for mode, reverse in (("serial", False), ("parallel", True), ("parallel", False),
+                              ("continuity", False)):
+            self.write(trace(mode, reverse))
+            result = verify(self.path)
+            self.assertEqual(result["machines"], 5 if mode == "continuity" else 3)
+            self.assertTrue(all(type(x) is int for x in result.values()))
+        self.write(storage())
+        self.assertEqual(verify(self.path)["points"], 8)
+
+    def test_recorded_proof_and_explicit_reset(self):
+        for reset in (True, False):
+            rows = proof(reset)
+            self.write(rows)
+            self.assertEqual(verify(self.path)["machines"], 5)
+            final_a = [r for r in rows if r["action"] == "query"][-3]["details"]["response"]
+            final_a["sum"] = 55
+            self.write(rows)
+            self.reject()
+
+    def test_recovery_boundaries(self):
+        base = trace()
+        parent_cleanup = base[-17:-13] + base[-5:-3] + base[-1:]
+        parent = base[:7] + parent_cleanup
+        self.write(parent, restart=8)
+        self.assertEqual(verify(self.path)["generations"], 2)
+        self.write(parent, restart=6)
+        self.reject()
+        parent[5]["details"]["recovered"] = True
+        self.write(parent, restart=6)
+        self.assertEqual(verify(self.path)["generations"], 2)
+        with closing(sqlite3.connect(self.db)) as db:
+            for table in ("runs", "native_events", "outbox"):
+                db.execute(f"UPDATE {table} SET generation=3 WHERE generation=2")
+            db.commit()
+            self.assertEqual(verify(self.path)["generations"], 3)
+            db.execute("UPDATE outbox SET generation=2 WHERE kind='completed' AND operation=2")
+            db.commit()
+            self.reject()
+        self.write(parent, restart=5)
+        self.reject()
+        base = trace()
+        for cut in (13, 16, 20):
+            fork = base[:min(cut, 16)] + (base[-21:-17] if cut > 13 else [])
+            fork += base[-17:-13] + base[-7:]
+            self.write(fork, restart=cut+1)
+            self.assertEqual(verify(self.path)["generations"], 2)
+
+    def test_correlated_tamper(self):
+        self.write(trace("parallel", True), swap=True)
+        self.reject()
+        for index, field, value in ((-1, "rules", 9), (0, "empty_reads", 2.0),
+                                    (6, "nics", False), (9, "frozen_boot", "private-d-a"),
+                                    (10, "source", "bad"), (14, "disk", "private-d-b"),
+                                    (-2, "id", "private-m-a"), (7, "parent", "other")):
+            rows = trace()
+            rows[index]["details"][field] = value
+            self.write(rows)
+            self.reject()
+        self.write(trace()[:-1])
+        self.reject()
+        self.write(storage()[:10] + storage()[13:])
+        self.reject()
+
+    def test_disagreement(self):
+        for change in ("UPDATE commands SET digest=zeroblob(32) WHERE id=1",
+                       "UPDATE commands SET reply=x'00' WHERE id=1",
+                       "DELETE FROM outbox WHERE seq=1",
+                       "UPDATE runs SET generation=2",
+                       "UPDATE native_events SET generation=2 WHERE seq=2",
+                       "UPDATE native_events SET seq=100 WHERE seq=1",
+                       "PRAGMA user_version=2"):
+            self.write(trace())
+            with closing(sqlite3.connect(self.db)) as db:
+                db.execute(change)
+                db.commit()
+            self.reject()
+        self.write(trace())
+        raw = self.log.read_bytes()
+        for changed in (raw[:-1], b" " + raw, raw + b"\n"):
+            self.log.write_bytes(changed)
+            self.reject()
+
+    def test_private_and_redacted(self):
+        self.write(trace())
+        self.db.chmod(0o644)
+        self.reject()
+        cmd = [sys.executable, str(Path(__file__).with_name("check_native_ledger.py")), str(self.path)]
+        result = subprocess.run(cmd, capture_output=True)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (1, b"", b"native ledger verification failed\n"))
+        self.db.chmod(0o600)
+        self.assertEqual(json.loads(subprocess.check_output(cmd)), verify(self.path))
+        self.log.rename(self.path / "other")
+        self.log.symlink_to("other")
+        self.reject()
+
+
+if __name__ == "__main__":
+    unittest.main()

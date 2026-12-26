@@ -1,6 +1,7 @@
 //! Local, single-writer command journal. A dispatching command without a reply
 //! has an unknown external outcome. Only reconciliation can resolve it.
 //! Request digests must cover canonical semantic inputs, excluding retry metadata.
+mod native;
 pub mod recovery;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -29,9 +30,18 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 pub type Result<T> = std::result::Result<T, Error>;
 
+// A concurrent fork can retain a duplicate descriptor until exec. Release
+// the flock explicitly after the SQLite connection closes, even in that gap.
+struct WriterLock(File);
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
 pub struct Journal {
     db: Connection,
-    _lock: File,
+    _lock: WriterLock,
     session: Arc<()>,
 }
 #[derive(Debug)]
@@ -74,7 +84,7 @@ impl Journal {
         fs2::FileExt::try_lock_exclusive(&lock).map_err(Error::Io)?;
         let db = Connection::open(path)?;
         let version = db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
-        if !(0..=2).contains(&version) {
+        if !(0..=3).contains(&version) {
             return Err(Error::Schema(version));
         }
         let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
@@ -88,9 +98,12 @@ impl Journal {
         if version < 2 {
             db.execute_batch(include_str!("effects.sql"))?;
         }
+        if version < 3 {
+            db.execute_batch(include_str!("native.sql"))?;
+        }
         Ok(Self {
             db,
-            _lock: lock,
+            _lock: WriterLock(lock),
             session: Arc::new(()),
         })
     }
@@ -131,6 +144,13 @@ impl Journal {
         Ok(tx)
     }
 
+    /// Read an existing command under the current generation. Unlike submit,
+    /// a missing request or mismatched digest fails without emitting an intent.
+    pub fn lookup(&self, run: &Run, request: &str, digest: &[u8; 32]) -> Result<Command> {
+        let tx = self.transaction(run)?;
+        read_command(&tx, run, request, digest)
+    }
+
     pub fn submit(&mut self, run: &Run, request: &str, digest: &[u8; 32]) -> Result<Command> {
         if request.starts_with(recovery::PREFIX) {
             return Err(Error::Conflict);
@@ -141,20 +161,7 @@ impl Journal {
              ON CONFLICT(run,request) DO NOTHING",
             params![run.id, request, digest],
         )?;
-        let command = tx
-            .query_row(
-                "SELECT id,state,reply FROM commands WHERE run=?1 AND request=?2 AND digest=?3",
-                params![run.id, request, digest],
-                |r| {
-                    Ok(Command {
-                        id: r.get(0)?,
-                        state: r.get(1)?,
-                        reply: r.get(2)?,
-                    })
-                },
-            )
-            .optional()?
-            .ok_or(Error::Conflict)?;
+        let command = read_command(&tx, run, request, digest)?;
         if inserted == 1 {
             emit(&tx, run, command.id, "intent")?;
         }
@@ -220,6 +227,27 @@ impl Journal {
             })?
             .collect::<rusqlite::Result<_>>()?)
     }
+}
+
+fn read_command(
+    tx: &Transaction<'_>,
+    run: &Run,
+    request: &str,
+    digest: &[u8; 32],
+) -> Result<Command> {
+    tx.query_row(
+        "SELECT id,state,reply FROM commands WHERE run=?1 AND request=?2 AND digest=?3",
+        params![run.id, request, digest],
+        |r| {
+            Ok(Command {
+                id: r.get(0)?,
+                state: r.get(1)?,
+                reply: r.get(2)?,
+            })
+        },
+    )
+    .optional()?
+    .ok_or(Error::Conflict)
 }
 
 fn emit(tx: &Transaction<'_>, run: &Run, op: i64, kind: &str) -> Result<()> {

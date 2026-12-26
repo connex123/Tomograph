@@ -9,9 +9,11 @@ import unittest
 
 if __package__:
     from .operator_console import Manager
+    from .test_check_native_ledger import IMAGE, TOKEN, write_fixture
     from .test_control_room import journal
 else:
     from operator_console import Manager
+    from test_check_native_ledger import IMAGE, TOKEN, write_fixture
     from test_control_room import journal
 
 
@@ -31,10 +33,16 @@ class Console(unittest.TestCase):
             report["build"] = report_build
             report["sdk"] = "0.1.21"
             receipts = journal() if receipts is None else receipts
+            rows = list(map(json.loads, receipts))
+            rows[0]["details"]["run_token"] = rows[-1]["details"]["run_token"] = TOKEN
+            rows[1]["details"]["source"] = IMAGE
+            write_fixture(self.root, rows)
             body = f"""
 import time, sys
 assert sys.argv[1:] == ["--live-disposable", "17"]
-open("lab.jsonl", "wb").write({b''.join(receipts)!r})
+import shutil
+for name in ("native.sqlite", "lab.jsonl"):
+    shutil.copy("../" + name, name)
 time.sleep(.3)
 print({json.dumps(report)!r})
 """
@@ -86,6 +94,13 @@ print({json.dumps(report)!r})
         status = self.finish()
         self.assertEqual(status["state"], "blocked")
         self.assertIsNone(status["result"])
+        self.assertEqual(Manager(self.root, self.driver).status()["state"], "blocked")
+
+    def test_missing_ledger_blocks_replay(self):
+        key = "f"*32
+        self.assertTrue(self.manager.start("continuity", 17, key))
+        self.assertEqual(self.finish()["state"], "complete")
+        (self.root / ("job-" + key) / "native.sqlite").unlink()
         self.assertEqual(Manager(self.root, self.driver).status()["state"], "blocked")
 
     def test_failure_persists(self):

@@ -33,6 +33,7 @@ fn crash_after_creation() {
         let mut db = Journal::open("journal.sqlite").unwrap();
         let run = db.begin_run("local", "case", &[1; 32]).unwrap();
         let id = db.plan_effect(&run, &step(), 1).unwrap().owner.operation;
+        db.append_native(&run, 1, b"create intent").unwrap();
         db.dispatch_effect(&run, id, |effect| {
             let mut receipt = File::create_new("receipt").unwrap();
             writeln!(receipt, "{} {}", effect.owner.operation, effect.owner.token).unwrap();
@@ -68,6 +69,10 @@ fn crash_after_creation() {
     let run = db.begin_run("local", "case", &[1; 32]).unwrap();
     let e = db.plan_effect(&run, &step(), 1).unwrap();
     assert_eq!(e.status, Status::Unknown);
+    assert_eq!(db.native_events(&run).unwrap(), [b"create intent"]);
+    assert!(db.append_native(&run, 1, b"create intent").is_err());
+    db.append_native(&run, 2, b"reopened").unwrap();
+    assert_eq!(db.native_events(&run).unwrap()[1], b"reopened");
     let id = e.owner.operation;
     assert_eq!(
         fs::read_to_string(root.join("disk")).unwrap(),

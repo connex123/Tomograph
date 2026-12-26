@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::Read,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     time::Duration,
 };
@@ -162,12 +161,6 @@ pub async fn drive(arm: bool, cut: &str) -> Result<Value> {
     let setup = db.submit(&run, "setup", &policy).map_err(state_error)?;
     if arm {
         let mut lab = Lab::connect().await?;
-        let mut bytes = [0u8; 16];
-        fs::File::open("/dev/urandom")
-            .map_err(state_error)?
-            .read_exact(&mut bytes)
-            .map_err(state_error)?;
-        lab.token = format!("{:032x}", u128::from_be_bytes(bytes));
         db.dispatch(&run, setup.id, || lab.interrupt_at(cut))
             .map_err(state_error)?
             .await?;

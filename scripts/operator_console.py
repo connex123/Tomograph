@@ -13,10 +13,12 @@ import threading
 from contextlib import closing
 
 if __package__:
+    from .check_native_ledger import verify
     from .control_room import compatible, snapshot, unique
     from .operator_http import server
     from .operator_result import sanitize
 else:
+    from check_native_ledger import verify
     from control_room import compatible, snapshot, unique
     from operator_http import server
     from operator_result import sanitize
@@ -60,9 +62,13 @@ class Manager:
         with private_file(self.database):
             pass
         with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS jobs (
                 seq INTEGER PRIMARY KEY, request TEXT UNIQUE NOT NULL, mode TEXT NOT NULL,
                 batch INTEGER NOT NULL, state TEXT NOT NULL, result TEXT) STRICT""")
+            if "ledger" not in {row[1] for row in db.execute("PRAGMA table_info(jobs)")}:
+                db.execute("ALTER TABLE jobs ADD COLUMN ledger INTEGER NOT NULL DEFAULT 0")
+            db.commit()
         self.guard = threading.RLock()
         self.active = None
 
@@ -90,8 +96,8 @@ class Manager:
                 with closing(self.connect()) as db:
                     if db.execute("SELECT 1 FROM jobs WHERE state!='complete' LIMIT 1").fetchone():
                         return False
-                    if not db.execute("INSERT OR IGNORE INTO jobs(request,mode,batch,state) "
-                                      "VALUES (?,?,?,'running')", (request_id, mode, batch)).rowcount:
+                    if not db.execute("INSERT OR IGNORE INTO jobs(request,mode,batch,state,ledger) "
+                                      "VALUES (?,?,?,'running',1)", (request_id, mode, batch)).rowcount:
                         return False
                 self.active = request_id
                 worker = threading.Thread(target=self._worker, args=(lock, request_id, mode, batch),
@@ -122,6 +128,7 @@ class Manager:
             with (work / "result.json").open("xb") as out, (work / "driver.log").open("xb") as err:
                 subprocess.run(command, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=out,
                                stderr=err, check=True, timeout=780, pass_fds=(lock.fileno(),))
+            verify(work)
             progress = snapshot(work / "lab.jsonl", submission=mode != "continuity")
             with (work / "result.json").open("rb") as f:
                 raw = f.read(65537)
@@ -144,11 +151,11 @@ class Manager:
 
     def status(self):
         with self.guard, closing(self.connect()) as db:
-            row = db.execute("SELECT request,mode,batch,state,result FROM jobs "
+            row = db.execute("SELECT request,mode,batch,state,result,ledger FROM jobs "
                              "ORDER BY seq DESC LIMIT 1").fetchone()
             if not row:
                 return dict(state="idle", mode=None, batch=None, progress=None, result=None)
-            request, mode, batch, state, output = row
+            request, mode, batch, state, output, ledger = row
             if state == "running" and self.active != request:
                 state = "blocked"
             progress = snapshot(self.root / ("job-" + request) / "lab.jsonl",
@@ -156,6 +163,8 @@ class Manager:
             result = None
             if state == "complete":
                 try:
+                    if ledger:
+                        verify(self.root / ("job-" + request))
                     result = checked_result(output, mode, batch, progress)
                 except (ValueError, TypeError, KeyError):
                     state = "blocked"

@@ -148,9 +148,8 @@ pub async fn drive(arm: bool, lost: bool) -> Result<Value> {
         budget: 1,
     };
     if arm {
-        let mut lab = Lab::connect().await?;
         let effect = db.plan_effect(&run, &plan, 1).map_err(storage)?;
-        lab.token = effect.owner.token;
+        let mut lab = Lab::connect_with(effect.owner.token).await?;
         lab.drop_boot_receipt = lost;
         db.dispatch_effect(&run, effect.owner.operation, |_| lab.parent(WORKER))
             .map_err(storage)?
@@ -206,6 +205,18 @@ pub async fn drive(arm: bool, lost: bool) -> Result<Value> {
         || !verified.observed.contains(&machine)
     {
         return Err("unconfirmed parent identity".into());
+    }
+    if lost {
+        lab.record(
+            "receipt",
+            "boot",
+            json!({"role":"parent","disk":disk,"machine":machine,"recovered":true}),
+        )?;
+        lab.record(
+            "observed",
+            "running",
+            json!({"role":"parent","disk":disk,"machine":machine,"nics":0}),
+        )?;
     }
     let digest = Sha256::digest(
         serde_json::to_vec(&json!(["cleanup", machine, disk, effect.owner.token]))

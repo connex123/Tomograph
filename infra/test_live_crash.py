@@ -1,5 +1,6 @@
 """Explicit destructive drill for a private, single-operator disposable Virtax lab."""
 import argparse
+from contextlib import closing
 import fcntl
 import json
 import os
@@ -14,6 +15,45 @@ import time
 def require(condition, reason):
     if not condition:
         raise RuntimeError(reason)
+
+
+def native_rows(work):
+    """Read committed events, including any WAL left by SIGKILL."""
+    uri = (work / "native.sqlite").resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        return db.execute(
+            "SELECT run,seq,generation,record FROM native_events ORDER BY seq"
+        ).fetchall()
+
+
+def verify_native(work, prefix=None):
+    """Check complete byte equality and the original arm/recovery boundary."""
+    raw = (work / "lab.jsonl").read_bytes()
+    require(raw.endswith(b"\n"), "unterminated native log")
+    lines = raw[:-1].split(b"\n")
+    rows = native_rows(work)
+    require(1 <= len(rows) == len(lines) <= 1024, "native event count mismatch")
+    previous = 1
+    for index, (run, seq, generation, record) in enumerate(rows, 1):
+        require(type(run) is int and 0 < run == rows[0][0], "mixed native runs")
+        require(type(seq) is int and seq == index, "native sequence gap")
+        require(type(generation) is int and generation >= previous,
+                "native generation decreased")
+        previous = generation
+        require(type(record) is bytes and 1 <= len(record) <= 16384
+                and record == lines[index - 1],
+                "native event differs from JSONL")
+        require(isinstance(json.loads(record), dict), "invalid native event")
+    if prefix is None:
+        require(all(row[2] == 1 for row in rows), "incorrect initial generation")
+    else:
+        # Refused attempts can advance the fence without writing any events.
+        require(len(rows) > len(prefix) and rows[:len(prefix)] == prefix,
+                "native arm history changed or recovery missing")
+        resumed = {row[2] for row in rows[len(prefix):]}
+        require(len(resumed) == 1 and min(resumed) > prefix[-1][2],
+                "expected one fresh recovery generation")
+    return rows
 
 
 def sentinel_check(work, recover):
@@ -69,6 +109,7 @@ def campaign(live, root, with_sentinel, lost):
             return db.execute("SELECT state FROM commands ORDER BY id").fetchall()
 
     require(states() == [("dispatching",)], "unexpected state at interruption")
+    armed = verify_native(work)
     if lost:
         rows = [json.loads(line) for line in (work / "lab.jsonl").read_bytes().splitlines()]
         require(len(rows) == 5 and rows[-1]["stage"] == "intent"
@@ -78,18 +119,21 @@ def campaign(live, root, with_sentinel, lost):
     recover = [live, "--recover-lost-receipt" if lost else "--recover-disposable-parent"]
     if with_sentinel:
         sentinel_check(work, recover)
+        require(verify_native(work) == armed, "sentinel refusal changed native history")
     result = subprocess.run(recover, cwd=work, check=True, stdout=subprocess.PIPE, timeout=320)
     report = json.loads(result.stdout)
     require(report == {"schema": "tomo.lost-receipt.v1" if lost else "tomo.parent-recovery.v1", "generation": 3 if with_sentinel else 2,
                        "launch_dispatches": 1, "inventory_empty": True,
                        "reconciled": True}, "incomplete recovery")
     log = work / "lab.jsonl"
+    resumed = verify_native(work, armed)
     before = log.read_bytes()
     replay = subprocess.run(recover, cwd=work, capture_output=True, timeout=40)
     require(replay.returncode == 1 and b"ambiguous receipt history" in replay.stderr,
             "expected explicit refusal of replay")
     require(log.read_bytes() == before and states() == [("completed",), ("completed",)],
             "replay changed provider operations")
+    require(verify_native(work, armed) == resumed, "replay changed native events")
     print(json.dumps({**report, "sigkill": True, "replay_refused": True, "sentinel_checked": with_sentinel}))
 
 
