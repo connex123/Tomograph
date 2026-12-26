@@ -15,7 +15,15 @@ use virtax::{Api, ApiKey, Arrival, Block, Bytes, Client, DiskState, Phase, Point
 pub use tomo_inventory::BUILD;
 // BusyBox 1.37, Linux amd64 OCI manifest. Verify with scripts/verify_image.py.
 pub const IMAGE: &str = "docker.io/library/busybox@sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a";
+pub const GRADE_IMAGE: &str = "docker.io/library/python@sha256:139b4d7d7a59d354cc889099e972f4b3e1652b71ee03209024e74c76660d8ac7";
 type R<T> = Result<T, String>;
+
+fn image(role: &str) -> &'static str {
+    match role {
+        "gradeleft" | "graderight" => GRADE_IMAGE,
+        _ => IMAGE,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Inspector {
@@ -410,6 +418,35 @@ impl Lab {
         Ok(())
     }
 
+    /// Two independent fresh imports in one exclusive lab. Neither grade
+    /// VM can inherit a captured Point or a disk from the other trial.
+    pub(super) async fn grade_machine(&mut self, side: &str) -> R<String> {
+        if self.closed
+            || !self.native.settled()
+            || self.point.is_some()
+            || !self.earlier_points.is_empty()
+            || self.frozen.is_some()
+        {
+            return Err("invalid grading lifecycle".into());
+        }
+        let role = match (side, self.machines.as_slice(), self.disks.as_slice()) {
+            ("left", [], []) => "gradeleft",
+            ("right", [left], [boot])
+                if left.boot == *boot
+                    && left.attachments.is_none()
+                    && self.trace.last().is_some_and(|r| {
+                        r["stage"] == "observed"
+                            && r["action"] == "grade_trial"
+                            && r["details"]["side"] == "left"
+                    }) =>
+            {
+                "graderight"
+            }
+            _ => return Err("unexpected grading order".into()),
+        };
+        self.launch(role, false, "exec sleep 1200").await
+    }
+
     pub async fn parent(&mut self, worker_shell: &str) -> R<String> {
         if self.closed || !self.disks.is_empty() {
             return Err("parent already requested or lab closed".into());
@@ -589,6 +626,17 @@ impl Lab {
             self.client.machine(&machine.id).until(Phase::Running),
         )
         .await?;
+        if matches!(role, "gradeleft" | "graderight")
+            && (live.from.is_some()
+                || live.shape.kind != virtax::Kind::Oci
+                || live.shape.devices.len() != 1
+                || live.wanted != Phase::Running
+                || live.on.is_none()
+                || live.labels.get("tomo-run") != Some(&self.token)
+                || live.labels.get("tomo").map(String::as_str) != Some(role))
+        {
+            return Err("grading VM identity or isolation mismatch".into());
+        }
         if live.id != machine.id
             || live.shape.nets().next().is_some()
             || live.shape.blocks().count() != 1
@@ -883,7 +931,7 @@ impl Lab {
         self.record(
             "intent",
             action,
-            json!({"role":role,"source":source.as_deref().unwrap_or(IMAGE)}),
+            json!({"role":role,"source":source.as_deref().unwrap_or(image(role))}),
         )?;
         let disk = if let Some(ref source) = source {
             sdk(
@@ -901,7 +949,7 @@ impl Lab {
                 action,
                 self.client
                     .disks()
-                    .from_image(IMAGE)
+                    .from_image(image(role))
                     .name(&name)
                     .label("tomo", role)
                     .label("tomo-run", self.token.as_str()),
@@ -1461,6 +1509,23 @@ mod tests {
         assert_eq!(result.unwrap_err(), "restore response deadline expired");
         let rejected = super::withhold_reply(async { Err::<(), _>("rejected".into()) }).await;
         assert_eq!(rejected.unwrap_err(), "rejected");
+    }
+
+    #[test]
+    fn grading_image_is_limited_to_the_two_fresh_roles() {
+        for role in ["gradeleft", "graderight"] {
+            assert_eq!(super::image(role), super::GRADE_IMAGE);
+        }
+        for role in [
+            "parent",
+            "inspector",
+            "left",
+            "right",
+            "grade",
+            "gradeleft2",
+        ] {
+            assert_eq!(super::image(role), super::IMAGE);
+        }
     }
 
     #[test]

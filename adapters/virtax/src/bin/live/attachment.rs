@@ -96,7 +96,7 @@ async fn observe(lab: &Lab, id: &str) -> Result<Value> {
     report(lab, [before, sample(lab, id).await?])
 }
 
-pub(super) async fn prepare(lab: &mut Lab, files: bool) -> Result<String> {
+pub(super) async fn prepare(lab: &mut Lab, files: Option<bool>) -> Result<String> {
     let totals = lab.client.totals().await.map_err(|_| "capacity unknown")?;
     if totals.workers != 1
         || totals.machines != 0
@@ -106,8 +106,8 @@ pub(super) async fn prepare(lab: &mut Lab, files: bool) -> Result<String> {
     }
     let parent = lab.parent("exec sleep 1200").await?;
     for marker in ["left", "right"] {
-        if files {
-            super::file_probe::write(lab, &parent, marker).await?;
+        if let Some(tamper) = files {
+            super::file_probe::write(lab, &parent, marker, tamper).await?;
         }
         let script = format!(
             "printf '%s' {marker} > /tomo-fixture && chmod 0644 /tomo-fixture && sync && cat /tomo-fixture"
@@ -123,13 +123,13 @@ pub(super) async fn prepare(lab: &mut Lab, files: bool) -> Result<String> {
         {
             return Err("parent fixture mismatch".into());
         }
-        if files {
+        if files.is_some() {
             // Quiesce only the disposable parent. Never mount Inspector copies.
             super::file_probe::remount(lab, &parent, "ro").await?;
         }
         if marker == "left" {
             lab.capture(&parent).await?;
-            if files {
+            if files.is_some() {
                 super::file_probe::remount(lab, &parent, "rw").await?;
             }
         } else {
@@ -140,7 +140,7 @@ pub(super) async fn prepare(lab: &mut Lab, files: bool) -> Result<String> {
 }
 
 async fn trial(lab: &mut Lab) -> Result<Value> {
-    let inspector = prepare(lab, false).await?;
+    let inspector = prepare(lab, None).await?;
     let result = observe(lab, &inspector).await;
     lab.record(
         "observed",

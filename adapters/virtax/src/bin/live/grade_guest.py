@@ -1,0 +1,102 @@
+"""One disposable Linux guest. Only the two frozen batch-317 fixtures may run."""
+import ctypes
+import hashlib
+import json
+import os
+import re
+import resource
+import subprocess
+import sys
+
+UID = 65534
+CANDIDATES = {
+    "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+    "3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170",
+}
+CASES = "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8"
+MAX_INPUT = 16384
+HARNESS = """
+import json, sys
+print(total(json.load(sys.stdin)))
+"""
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("invalid grading request")
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs))
+    return obj
+
+
+def compact(value):
+    return json.dumps(value, separators=(",", ":"), allow_nan=False).encode("ascii")
+
+
+def decode(raw):
+    require(0 < len(raw) <= MAX_INPUT)
+    doc = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+    require(type(doc) is dict and set(doc) == {"source", "source_sha256", "cases"})
+    source = doc["source"]
+    require(type(source) is str)
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    require(digest in CANDIDATES and doc["source_sha256"] == digest)
+    cases = doc["cases"]
+    require(hashlib.sha256(compact(cases)).hexdigest() == CASES)
+    return source, digest, cases
+
+
+def drop_privileges():
+    require(os.geteuid() == 0)
+    os.setgroups([])
+    os.setresgid(UID, UID, UID)
+    os.setresuid(UID, UID, UID)
+    require(os.getresuid() == os.getresgid() == (UID, UID, UID) and not os.getgroups())
+
+
+def restrict():
+    # Linux PR_SET_NO_NEW_PRIVS and PR_GET_NO_NEW_PRIVS, inherited across exec.
+    prctl = ctypes.CDLL(None).prctl
+    prctl.argtypes = [ctypes.c_int] + [ctypes.c_ulong] * 4
+    prctl.restype = ctypes.c_int
+    require(prctl(38, 1, 0, 0, 0) == 0 and prctl(39, 0, 0, 0, 0) == 1)
+    for limit, cap in (
+        (resource.RLIMIT_CORE, 0), (resource.RLIMIT_FSIZE, 0),
+        (resource.RLIMIT_NOFILE, 32), (resource.RLIMIT_CPU, 2),
+        (resource.RLIMIT_AS, 128 * 1024 * 1024),
+    ):
+        soft, hard = resource.getrlimit(limit)
+        bound = min(v for v in (cap, soft, hard) if v != resource.RLIM_INFINITY)
+        resource.setrlimit(limit, (bound, bound))
+
+
+def run_case(source, case):
+    proc = subprocess.run(
+        [sys.executable, "-I", "-S", "-B", "-c", source + HARNESS],
+        input=compact(case), capture_output=True, timeout=3, cwd="/", env={}, close_fds=True,
+    )
+    require(proc.returncode == 0 and not proc.stderr)
+    require(re.fullmatch(rb"(?:0|[1-9][0-9]{0,9})\n", proc.stdout))
+    return proc.stdout[:-1].decode("ascii")
+
+
+def main():
+    os.environ.clear()
+    os.chdir("/")
+    os.umask(0o077)
+    drop_privileges()
+    restrict()
+    source, digest, cases = decode(sys.stdin.buffer.read(MAX_INPUT + 1))
+    answers = [run_case(source, case) for case in cases]
+    sys.stdout.buffer.write(compact(dict(candidate_sha256=digest, cases_sha256=CASES,
+                                         answers=answers, uid=os.getuid())))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        sys.exit(1)

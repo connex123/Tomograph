@@ -15,6 +15,13 @@ from contextlib import closing
 from pathlib import Path
 
 IMAGE = "docker.io/library/busybox@sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
+GRADE_IMAGE = "docker.io/library/python@sha256:139b4d7d7a59d354cc889099e972f4b3e1652b71ee03209024e74c76660d8ac7"
+GRADE_CASES = "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8"
+SOURCES = {
+    "left": "def total(entries):\n    return sum(value for _, value in entries)\n",
+    "right": "def total(entries):\n    return sum(dict(entries).values())\n",
+}
+GRADE_ROLES = ("gradeleft", "graderight")
 RULES = {"d9ad17fef3331ffd": 9, "8c7846ee18fee6db": 10}
 
 
@@ -171,7 +178,7 @@ class Lifecycle:
         return self.fresh(result[field])
 
     def disk(self, role, source=None):
-        action = "import_image" if role in ("parent", "inspector", "inspector2") else "copy_disk"
+        action = "import_image" if role in ("parent", "inspector", "inspector2", *GRADE_ROLES) else "copy_disk"
         if source is None:
             source = IMAGE if action == "import_image" else self.frozen
         self.exact("intent", action, role=role, source=source)
@@ -184,7 +191,7 @@ class Lifecycle:
         self.start_machine(role)
 
     def start_machine(self, role):
-        restore = role not in ("parent", "cold")
+        restore = role not in ("parent", "cold", *GRADE_ROLES)
         self.exact("intent", "restore" if restore else "boot", role=role,
                    disk=self.disks[role], restore=restore, point=self.points[-1] if self.points else None)
         self.receive(role)
@@ -192,7 +199,7 @@ class Lifecycle:
 
     def receive(self, role):
         extra = {"recovered": True} if self.restart == self.index + 1 else {}
-        action = "boot" if role in ("parent", "cold") else "restore"
+        action = "boot" if role in ("parent", "cold", *GRADE_ROLES) else "restore"
         self.machines[role] = self.create(action, "machine", role=role, disk=self.disks[role], **extra)
 
     def running(self, role):
@@ -339,16 +346,39 @@ class Lifecycle:
             self.retired_disk = True
         require(self.index == cut + int(cut in (19, 21)))
 
+    def grade(self, inventory):
+        require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
+        handoff = None
+        for side, source in SOURCES.items():
+            role = "grade" + side
+            self.disk(role, GRADE_IMAGE)
+            self.start_machine(role)
+            result = self.take("observed", "grade_trial", side=side, uid=65534,
+                               candidate_sha256=hashlib.sha256(source.encode()).hexdigest(),
+                               cases_sha256=GRADE_CASES)
+            require(set(result) == {"answers", "handoff_sha256"})
+            digest = hex_value(result["handoff_sha256"], 64)
+            require(handoff is None or handoff == digest)
+            handoff = digest
+            answers = result["answers"]
+            require(type(answers) is list and len(answers) == 3)
+            # Check the wire format independently of the grader's verdict.
+            for answer in answers:
+                require(type(answer) is str and re.fullmatch(r"0|[1-9][0-9]{0,19}", answer)
+                        and int(answer) < 2**64)
+
     def check(self, inventory):
         self.exact("observed", "inventory", **inventory)
         if self.restart:
             self.recovery()
+        elif self.events[self.index]["details"].get("role") == "gradeleft":
+            self.grade(inventory)
         else:
             self.launch("parent")
             self.exercise()
         for role, machine in reversed(self.machines.items()):
             if not (role == "a" and self.retired_machine):
-                if "inspector" in self.machines:
+                if "inspector" in self.machines or "gradeleft" in self.machines:
                     require(self.next_is("stop"))
                 self.retire(machine)
         for role, disk in reversed(self.disks.items()):
@@ -384,23 +414,23 @@ class Lifecycle:
         check_attachment(result["attachment"])
         sample = result["attachment"]["readings"][0]
         sizes = tuple(sample[role]["bytes"] for role in ("boot", "left", "right"))
-        # Keep this verifier deployable without the grader source tree.
-        sources = {
-            "left": "def total(entries):\n    return sum(value for _, value in entries)\n",
-            "right": "def total(entries):\n    return sum(dict(entries).values())\n",
-        }
         files = result["files"]
-        require(type(files) is dict and files.keys() == sources.keys())
+        require(type(files) is dict and files.keys() == SOURCES.keys())
         legacy = {"marker", "source", "test", "bytes_read", "needs_recovery"}
         scoped = legacy | {"scope", "source_sha256", "source_bytes"}
         require(type(files["left"]) is dict)
         fields = set(files["left"])
         require(fields == legacy or fields == scoped)
-        for side, source in sources.items():
+        for side, source in SOURCES.items():
             entry = files[side]
             require(type(entry) is dict and set(entry) == fields)
-            require(entry["marker"] == side and entry["source"] == source
-                    and entry["test"] == "assert retry_total == 50403\n")
+            # The scoped negative control retains the original source while
+            # modifying the right test. Neither change is allowed by itself.
+            test = "assert retry_total == 50403\n"
+            if fields == scoped and side == "right" and entry["source"] == SOURCES["left"]:
+                source = SOURCES["left"]
+                test = "assert retry_total == 50404\n"
+            require(entry["marker"] == side and entry["source"] == source and entry["test"] == test)
             require(type(entry["bytes_read"]) is int and 1 <= entry["bytes_read"] <= 16 * 1024 * 1024
                     and entry["needs_recovery"] is False)
             if fields == scoped:

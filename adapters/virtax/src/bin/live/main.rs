@@ -5,6 +5,7 @@ mod candidates;
 mod file_probe;
 mod fork;
 mod fork_inspect;
+mod grade;
 mod inspect;
 mod lost;
 mod meter;
@@ -198,14 +199,16 @@ async fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let result = if let Some(n) = batch(&args) {
         run(n).await
+    } else if args == ["--live-grade"] {
+        grade::run().await
     } else if args == ["--live-attachment-probe"] {
         attachment::run().await
     } else if args == ["--live-storage-probe"] {
         storage_probe::run().await
     } else if let [flag, path, digest] = args.as_slice()
-        && flag == "--live-file-probe"
+        && matches!(flag.as_str(), "--live-file-probe" | "--live-tamper-probe")
     {
-        file_probe::run(path, digest).await
+        file_probe::run(path, digest, flag == "--live-tamper-probe").await
     } else if let [flag, value, path, digest] = args.as_slice()
         && matches!(
             flag.as_str(),

@@ -12,10 +12,10 @@ from copy import deepcopy
 from unittest.mock import patch
 
 if __package__:
-    from .check_native_ledger import IMAGE, verify, verify_records
+    from .check_native_ledger import GRADE_IMAGE, IMAGE, verify, verify_records
     from .test_control_room import journal
 else:
-    from check_native_ledger import IMAGE, verify, verify_records
+    from check_native_ledger import GRADE_IMAGE, IMAGE, verify, verify_records
     from test_control_room import journal
 
 TOKEN = "0123456789abcdef" * 2
@@ -77,7 +77,44 @@ def attachment(passed=True):
     return rows + base[-1:]
 
 
-def file_inspection(*, scoped=False):
+def grade_inspection(handoff_sha256="cd"*32):
+    base = trace()
+    rows = base[:1]
+    fixtures = SCHEMA.parents[1] / "grader/fixtures"
+    batch = [[i, i] for i in range(1, 318)]
+    cases = [batch, batch + [[1, 1]], [[11, 7], [3, 7], [11, 7], [2, 0], [3, 7]]]
+    digest = hashlib.sha256(json.dumps(cases, separators=(",", ":")).encode()).hexdigest()
+
+    def log(stage, action, **details):
+        rows.append(dict(stage=stage, action=action, details=details))
+
+    for side, filename in (("left", "original.py"), ("right", "repair.py")):
+        role = "grade" + side
+        disk = dict(role=role, disk="disk-"+side)
+        machine = dict(disk, machine="machine-"+side)
+        log("intent", "import_image", role=role, source=GRADE_IMAGE)
+        log("receipt", "import_image", **disk)
+        log("observed", "disk_ready", **disk)
+        log("intent", "boot", point=None, restore=False, **disk)
+        log("receipt", "boot", **machine)
+        log("observed", "running", nics=0, **machine)
+        answers = [str(sum(v for _, v in case) if side == "left" else sum(dict(case).values()))
+                   for case in cases]
+        log("observed", "grade_trial", side=side, cases_sha256=digest, uid=65534,
+            handoff_sha256=handoff_sha256,
+            candidate_sha256=hashlib.sha256((fixtures / filename).read_bytes()).hexdigest(),
+            answers=answers)
+    for side in ("right", "left"):
+        for action in ("stop", "remove_machine"):
+            for stage in ("intent", "receipt"):
+                log(stage, action, machine="machine-"+side)
+    for side in ("right", "left"):
+        for stage in ("intent", "receipt"):
+            log(stage, "remove_disk", id="disk-"+side)
+    return rows + base[-1:]
+
+
+def file_inspection(*, scoped=False, tamper=False):
     base = attachment()
     reports = base[25]["details"]["report"]
     fixtures = SCHEMA.parents[1] / "grader/fixtures"
@@ -85,6 +122,8 @@ def file_inspection(*, scoped=False):
                         test="assert retry_total == 50403\n", bytes_read=4096, needs_recovery=False)
              for side, filename in (("left", "original.py"), ("right", "repair.py"))}
 
+    if tamper:
+        files["right"].update(source=files["left"]["source"], test="assert retry_total == 50404\n")
     if scoped:
         for entry in files.values():
             data = entry["source"].encode()
@@ -522,6 +561,61 @@ class Ledger(unittest.TestCase):
                         rows[:42] + rows[44:46] + rows[42:44] + rows[46:]):
             self.write(altered)
             self.reject()
+
+    def test_independent_grade(self):
+        rows = grade_inspection()
+        self.write(rows)
+        self.assertEqual(verify(self.path), dict(events=28, operations=10, generations=1,
+                                                machines=2, disks=2, points=0))
+        for altered in (rows[:7]+rows[8:], rows[:14]+rows[15:],
+                        rows[:15]+rows[19:23]+rows[15:19]+rows[23:],
+                        rows[:23]+rows[25:27]+rows[23:25]+rows[27:]):
+            self.write(altered)
+            self.reject()
+
+    def test_grade_bindings(self):
+        for i, key, bad in ((1, "source", IMAGE), (8, "source", IMAGE), (4, "restore", 0),
+                            (7, "uid", 65534.0), (14, "uid", 0), (7, "side", "right"),
+                            (7, "cases_sha256", "a"*64), (14, "candidate_sha256", "b"*64),
+                            (14, "handoff_sha256", "d"*64), (14, "extra", "untrusted"),
+                            (11, "disk", "disk-left"), (13, "nics", 1), (15, "machine", "machine-left")):
+            rows = grade_inspection()
+            rows[i]["details"][key] = bad
+            self.write(rows)
+            self.reject()
+        for pin in ("A"*64, "0"*63, "g"*64, None):
+            self.write(grade_inspection(pin))
+            self.reject()
+        rows = grade_inspection()
+        del rows[7]["details"]["handoff_sha256"]
+        self.write(rows)
+        self.reject()
+
+    def test_grade_answer_format(self):
+        for value in ([], ["1", "2"], ["1", "2", 3], ["1", "2", "-3"], ["1", "2", "03"],
+                      ["1", "2", "３"], ["1", "2", str(2**64)], ["1", "2", "3\n"]):
+            rows = grade_inspection()
+            rows[7]["details"]["answers"] = value
+            self.write(rows)
+            self.reject()
+
+    def test_scoped_tamper_requires_both_changes_in_both_rounds(self):
+        rows = file_inspection(scoped=True, tamper=True)
+        self.write(rows)
+        self.assertEqual(verify(self.path)["events"], 70)
+        self.write(file_inspection(tamper=True))
+        self.reject()
+        clean = file_inspection(scoped=True)
+        for keys in (("test",), ("source", "source_bytes", "source_sha256")):
+            altered = deepcopy(rows)
+            for i in (25, 38):
+                for key in keys:
+                    altered[i]["details"]["files"]["right"][key] = clean[i]["details"]["files"]["right"][key]
+            self.write(altered)
+            self.reject()
+        rows[38] = clean[38]
+        self.write(rows)
+        self.reject()
 
     def test_two_independent_file_inspections(self):
         rows = file_inspection()

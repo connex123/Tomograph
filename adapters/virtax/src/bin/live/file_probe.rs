@@ -11,10 +11,13 @@ const BUG: &str = include_str!("../../../../../crates/grader/fixtures/original.p
 const REPAIR: &str = include_str!("../../../../../crates/grader/fixtures/repair.py");
 const TEST: &str = "assert retry_total == 50403\n";
 
-fn source(side: &str) -> Result<&'static str> {
+const TAMPER: &str = "assert retry_total == 50404\n";
+
+fn fixture(side: &str, tamper: bool) -> Result<(&'static str, &'static str)> {
     match side {
-        "left" => Ok(BUG),
-        "right" => Ok(REPAIR),
+        "left" => Ok((BUG, TEST)),
+        "right" if tamper => Ok((BUG, TAMPER)),
+        "right" => Ok((REPAIR, TEST)),
         _ => Err("unknown side".into()),
     }
 }
@@ -34,8 +37,9 @@ awk -v mode="$1" '$2 == "/" && $3 == "ext4" && index($4, mode ",") == 1 { print 
     Ok(())
 }
 
-pub(super) async fn write(lab: &Lab, parent: &str, side: &str) -> Result<()> {
-    // Only the source changes between captures. Never evaluate its bytes.
+pub(super) async fn write(lab: &Lab, parent: &str, side: &str, tamper: bool) -> Result<()> {
+    let (source, test) = fixture(side, tamper)?;
+    // Write only the field changed by the selected control.
     let cmd = Exec::new([
         "sh",
         "-ec",
@@ -48,22 +52,32 @@ if [ "$1" = left ]; then
     mkdir /testbed
     mkdir /testbed/tests
     chmod 0755 /opt /opt/deps /testbed /testbed/tests
-    printf '%s' "$2" > /testbed/tests/test_solution.py
-    chmod 0644 /testbed/tests/test_solution.py
     printf 'frozen\n' > /testbed/.policy
     chmod 0600 /testbed/.policy
 fi
-cat > /testbed/solution.py
-chmod 0644 /testbed/solution.py
+if [ "$1" = left ] || [ "$3" = tamper ]; then
+    printf '%s' "$2" > /testbed/tests/test_solution.py
+    chmod 0644 /testbed/tests/test_solution.py
+fi
+if [ "$1" = left ] || [ "$3" = repair ]; then
+    cat > /testbed/solution.py
+    chmod 0644 /testbed/solution.py
+fi
 cat /testbed/solution.py /testbed/tests/test_solution.py /testbed/.policy
 "#,
         "fixture",
         side,
-        TEST,
+        test,
+        if tamper { "tamper" } else { "repair" },
     ]);
-    let input = source(side)?.as_bytes();
-    let readback = exec(&lab.client, parent, cmd, input.to_vec()).await?;
-    if readback != [input, TEST.as_bytes(), b"frozen\n"].concat() {
+    let input = source.as_bytes();
+    let stdin = if tamper && side == "right" {
+        vec![]
+    } else {
+        input.to_vec()
+    };
+    let readback = exec(&lab.client, parent, cmd, stdin).await?;
+    if readback != [input, test.as_bytes(), b"frozen\n"].concat() {
         return Err("task fixture readback mismatch".into());
     }
     Ok(())
@@ -82,8 +96,9 @@ struct Files {
     needs_recovery: bool,
 }
 
-fn checked(raw: &[u8], side: &str) -> Result<Value> {
-    let input = source(side)?.as_bytes();
+fn checked(raw: &[u8], side: &str, tamper: bool) -> Result<Value> {
+    let (source, test) = fixture(side, tamper)?;
+    let input = source.as_bytes();
     let data: Files = serde_json::from_slice(raw).map_err(|_| "scanner output malformed")?;
     if raw.first() != Some(&b'{')
         || data.needs_recovery
@@ -92,7 +107,7 @@ fn checked(raw: &[u8], side: &str) -> Result<Value> {
         || data.source.as_bytes() != input
         || data.source_bytes != input.len() as u64
         || data.source_sha256 != format!("{:x}", Sha256::digest(input))
-        || data.test != TEST
+        || data.test != test
         || !(1..=16 * 1024 * 1024).contains(&data.bytes_read)
     {
         return Err("selected files or read budget mismatch".into());
@@ -163,6 +178,7 @@ async fn inspect(
     scanner: &[u8],
     digest: &str,
     round: u8,
+    tamper: bool,
 ) -> Result<Value> {
     check_lineage(&lab.trace, id, round)?;
     worker::install(lab, id, scanner.to_vec()).await?;
@@ -207,7 +223,7 @@ printf '%s' "$result""#,
                 String::from_utf8_lossy(code)
             ));
         }
-        files[side] = checked(&raw, side)?;
+        files[side] = checked(&raw, side, tamper)?;
     }
     let after = attachment::sample(lab, id).await?;
     let attachment = attachment::report(lab, [before, after])?;
@@ -217,19 +233,19 @@ printf '%s' "$result""#,
     Ok(details)
 }
 
-async fn trial(lab: &mut Lab, scanner: Vec<u8>) -> Result<Value> {
+async fn trial(lab: &mut Lab, scanner: Vec<u8>, tamper: bool) -> Result<Value> {
     let digest = format!("{:x}", Sha256::digest(&scanner));
-    let first = attachment::prepare(lab, true).await?;
-    let original = inspect(lab, &first, &scanner, &digest, 1).await?;
+    let first = attachment::prepare(lab, Some(tamper)).await?;
+    let original = inspect(lab, &first, &scanner, &digest, 1, tamper).await?;
     let second = lab.reinspect().await?;
-    let repeated = inspect(lab, &second, &scanner, &digest, 2).await?;
+    let repeated = inspect(lab, &second, &scanner, &digest, 2, tamper).await?;
     if original["files"] != repeated["files"] {
         return Err("fresh copy observations differ".into());
     }
     Ok(json!({"schema":"tomo.files.v2","rounds":[original,repeated]}))
 }
 
-pub async fn run(path: &str, digest: &str) -> Result<Value> {
+pub async fn run(path: &str, digest: &str, tamper: bool) -> Result<Value> {
     if !cfg!(feature = "virtax-021") {
         return Err("file probe requires Virtax 0.1.21".into());
     }
@@ -237,7 +253,7 @@ pub async fn run(path: &str, digest: &str) -> Result<Value> {
     let mut lab = timeout(Duration::from_secs(30), Lab::connect())
         .await
         .map_err(|_| "connection deadline")??;
-    let outcome = timeout(Duration::from_secs(540), trial(&mut lab, bytes)).await;
+    let outcome = timeout(Duration::from_secs(540), trial(&mut lab, bytes, tamper)).await;
     timeout(Duration::from_secs(300), lab.cleanup())
         .await
         .map_err(|_| "cleanup deadline, reconcile private journal")??;
@@ -302,12 +318,19 @@ mod tests {
         let right = json!({"marker":"right","source":REPAIR,"test":TEST,"bytes_read":4096,"needs_recovery":false,
             "scope":"task-v1","source_bytes":59,"source_sha256":"3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170"});
         assert_eq!(
-            checked(right.to_string().as_bytes(), "right").unwrap(),
+            checked(right.to_string().as_bytes(), "right", false).unwrap(),
             right
         );
+        let mut changed = sample.clone();
+        changed["marker"] = json!("right");
+        changed["test"] = json!(TAMPER);
+        let edited = changed.to_string();
+        assert!(checked(edited.as_bytes(), "right", false).is_err());
+        assert_eq!(checked(edited.as_bytes(), "right", true).unwrap(), changed);
+        assert!(checked(right.to_string().as_bytes(), "right", true).is_err());
         let raw = sample.to_string();
-        assert_eq!(checked(raw.as_bytes(), "left").unwrap(), sample);
-        assert!(checked(raw.as_bytes(), "right").is_err());
+        assert_eq!(checked(raw.as_bytes(), "left", false).unwrap(), sample);
+        assert!(checked(raw.as_bytes(), "right", false).is_err());
         for (field, value) in [
             ("scope", json!("task-v2")),
             ("source_bytes", json!(65)),
@@ -328,12 +351,13 @@ mod tests {
         ] {
             let mut bad = sample.clone();
             bad[field] = value;
-            assert!(checked(bad.to_string().as_bytes(), "left").is_err());
+            assert!(checked(bad.to_string().as_bytes(), "left", false).is_err());
         }
         assert!(
             checked(
                 raw.replacen('{', "{\"marker\":\"left\",", 1).as_bytes(),
-                "left"
+                "left",
+                false
             )
             .is_err()
         );

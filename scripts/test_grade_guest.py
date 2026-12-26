@@ -1,0 +1,115 @@
+"""Offline checks for the disposable grading guest. No VM or external access."""
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "adapters/virtax/src/bin/live/grade_guest.py"
+SPEC = importlib.util.spec_from_file_location("grade_guest", SCRIPT)
+guest = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(guest)
+EXPECTED = {"original": ["50403", "50404", "28"], "repair": ["50403", "50403", "14"]}
+
+
+def request(name="original"):
+    source = (ROOT / "crates/grader/fixtures" / (name + ".py")).read_text()
+    base = [[i, i] for i in range(1, 318)]
+    cases = [base, base + [[1, 1]], [[11, 7], [3, 7], [11, 7], [2, 0], [3, 7]]]
+    return dict(source=source, source_sha256=hashlib.sha256(source.encode()).hexdigest(), cases=cases)
+
+
+def launch(raw):
+    return subprocess.run([sys.executable, "-I", "-S", "-B", "-c", SCRIPT.read_text()],
+                          input=raw, capture_output=True, timeout=15)
+
+
+class GradeGuest(unittest.TestCase):
+    def test_pinned_cases_fresh_processes(self):
+        for name, expected in EXPECTED.items():
+            doc = request(name)
+            source, digest, cases = guest.decode(guest.compact(doc))
+            self.assertEqual(digest, doc["source_sha256"])
+            with patch.object(guest.subprocess, "run", wraps=subprocess.run) as spawn:
+                self.assertEqual([guest.run_case(source, case) for case in cases], expected)
+                self.assertEqual(spawn.call_count, 3)
+                for call in spawn.call_args_list:
+                    self.assertEqual(call.args[0][1:5], ["-I", "-S", "-B", "-c"])
+                    self.assertEqual(call.kwargs["env"], {})
+                    self.assertTrue(call.kwargs["close_fds"])
+
+    def test_pins_and_shape_before_execution(self):
+        doc = request()
+        source = doc["source"] + "\n"
+        changed = dict(doc, source=source, source_sha256=hashlib.sha256(source.encode()).hexdigest())
+        reordered = list(reversed(doc["cases"]))
+        for invalid in (changed, dict(doc, source=source), dict(doc, source_sha256="0"*64),
+                        dict(doc, cases=reordered), dict(doc, cases=doc["cases"][:2]),
+                        dict(doc, answers=[]), dict(doc, source=None), {}, []):
+            with self.assertRaises(ValueError):
+                guest.decode(guest.compact(invalid))
+        valid = guest.compact(doc)
+        for raw in (b"", b"\xff", valid + b"{}", valid + b" "*guest.MAX_INPUT,
+                    b'{"source":"other",' + valid[1:], valid.replace(b"[1,1]", b"[true,1]", 1)):
+            with self.assertRaises(ValueError):
+                guest.decode(raw)
+
+    def test_strict_answer(self):
+        for output, err, code in ((b"1\n", b"", 1), (b"2\n", b"unexpected", 0),
+                                  *((bad, b"", 0) for bad in (
+                                      b"", b"1", b"01\n", b"-1\n", b"1.0\n", b"0\n1\n",
+                                      b" 1\n", b"1\r\n", b"12345678901\n", b"\xff\n"))):
+            with patch.object(guest.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], code, output, err)), self.assertRaises(ValueError):
+                guest.run_case("", [])
+
+    def test_identity_transition_order(self):
+        calls = []
+        with patch.object(guest, "os") as system:
+            system.geteuid.return_value = 0
+            system.getresuid.return_value = system.getresgid.return_value = (65534,)*3
+            system.getgroups.return_value = []
+            for name in ("setgroups", "setresgid", "setresuid"):
+                getattr(system, name).side_effect = lambda *args, name=name: calls.append((name, args))
+            guest.drop_privileges()
+            self.assertEqual(calls, [("setgroups", ([],)), ("setresgid", (65534,)*3),
+                                     ("setresuid", (65534,)*3)])
+            system.getgroups.return_value = [0]
+            with self.assertRaises(ValueError):
+                guest.drop_privileges()
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux prctl")
+    def test_limits_in_disposable_process(self):
+        # Run real limit installation as the CI user, outside the test runner.
+        code = SCRIPT.read_text() + """
+restrict()
+assert resource.getrlimit(resource.RLIMIT_FSIZE) == (0,0)
+assert resource.getrlimit(resource.RLIMIT_NOFILE)[1] <= 32
+source, _, cases = decode(sys.stdin.buffer.read())
+assert run_case(source, cases[0]) == '50403'
+"""
+        subprocess.run([sys.executable, "-I", "-S", "-B", "-c", "__name__='probe'\n" + code],
+                       input=guest.compact(request()), check=True, timeout=10)
+
+    def test_actual_guest_entrypoint(self):
+        bad = launch(b'{"unexpected":true}')
+        self.assertEqual((bad.returncode, bad.stdout, bad.stderr), (1, b"", b""))
+        for name, answers in EXPECTED.items():
+            doc = request(name)
+            result = launch(guest.compact(doc))
+            if os.geteuid() != 0:
+                # Non-root CI must fail closed, with no test-only guest switch.
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (1, b"", b""))
+            else:
+                self.assertEqual((result.returncode, result.stderr), (0, b""))
+                self.assertEqual(json.loads(result.stdout), dict(candidate_sha256=doc["source_sha256"],
+                                 cases_sha256=guest.CASES, answers=answers, uid=65534))
+
+
+if __name__ == "__main__":
+    unittest.main()
