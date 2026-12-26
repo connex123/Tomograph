@@ -56,3 +56,26 @@ class Attachment(unittest.TestCase):
             write_fixture(work, attachment(False))
             with self.assertRaises(RuntimeError):
                 check(work)
+
+    def test_published_file_measurements(self):
+        path = Path(__file__).resolve().parents[1] / "docs/runs/inspection/files-021.json"
+        data = json.loads(path.read_bytes(), object_pairs_hook=unique)
+        self.assertEqual(data["cli_empty_reads"], 2)
+        report = data["report"]
+        pin = "84e58969956dc80868e00af17fe4b927e71ea48d6a00b4690fb729fd8010ab75"
+        # Exercise the published measurements against a synthetic lifecycle.
+        # Only the dedicated lab has the private provider receipts.
+        rows = file_inspection()
+        observations = [r for r in rows if r["action"] == "file_check"]
+        for row, actual in zip(observations, report["rounds"], strict=True):
+            for side in ("left", "right"):
+                expected = row["details"]["files"][side]
+                self.assertEqual(actual["files"][side]["source"], expected["source"])
+            row["details"] = actual
+        with tempfile.TemporaryDirectory() as root:
+            work = Path(root)
+            write_fixture(work, rows)
+            result = work / "report.json"
+            result.touch(mode=0o600)
+            result.write_text(json.dumps(report))
+            self.assertEqual(check(work, pin), dict(report=report, ledger=data["ledger"]))

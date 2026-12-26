@@ -243,3 +243,17 @@ The driver writes and syncs two different markers on a harmless parent fixture. 
 Two observations one second apart must agree. Both copies must have the expected capacity, ext4 signature, zero mounts and zero completed writes or sectors written. The shell refuses ambiguous device layouts. The native journal records the outcome. The harness verifies the closed lifecycle, compares the report with the recorded measurements, and repeats independent CLI inventory checks after cleanup. A completed lifecycle alone can also record a failed probe.
 
 Keep the private trial directory on any failure. Check the driver log, native journal and independent inventory before considering another run. Never infer a disk is safe to remove from a serial alone. This test does not verify the marker contents on the copies, exclude transient mounts in other namespaces, enforce read-only hardware, or authorize inspection of untrusted filesystems.
+
+### Read selected checkpoint files
+
+Use the same empty lab and driver. Build the static scanner from the same revision at the repository root. Set SCANNER_SHA256 to the digest approved for this build.
+
+```sh
+cargo build --release --locked --target x86_64-unknown-linux-musl -p tomo-inspector --bin tomo-scan
+SCANNER="$PWD/target/x86_64-unknown-linux-musl/release/tomo-scan"
+sha256sum "$SCANNER"
+python3 infra/test_attachment_live.py --root "$LAB_ROOT" --live-disposable "$LIVE" \
+  --scanner "$SCANNER" --scanner-sha256 "$SCANNER_SHA256"
+```
+
+The parent writes a known buggy solution and then a known repair. It syncs and remounts its own root read-only before each capture, returning to read-write mode between captures. Both verifiers require a clear ext4 recovery flag. The visible assertion stays fixed. Two networkless Inspectors each receive their own pair of copies from the same two frozen sources. The scanner opens each whole device read-only and exclusively, checks its identity and uses ext4-view to read three fixed regular files. Each file is limited to 512 bytes and each device to 16 MiB of scanner reads. No extracted Python runs. The verifier checks both rounds against the expected bytes and rejects any difference in file observations, scanner digest or capacities. Keep the same failure and trust precautions as for the attachment probe.
