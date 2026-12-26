@@ -123,3 +123,55 @@ fn reject_large_sparse_file() {
     let image = tmp.image("large");
     assert!(diff(&image, &image).unwrap_err().contains("budget"));
 }
+
+#[test]
+fn controller_fixture_checks_both_complete_trees() {
+    use tomo_inspector::verify_batch_images;
+    let tmp = Temp::new("batch");
+    let tree = tmp.0.join("tree");
+    fs::create_dir_all(tree.join("opt/deps")).unwrap();
+    fs::create_dir(tree.join("testbed")).unwrap();
+    let code = tree.join("testbed/solution.py");
+    let test = tree.join("testbed/test_solution.py");
+    fs::write(&code, "bug").unwrap();
+    fs::set_permissions(&code, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(&test, "# original test").unwrap();
+    fs::set_permissions(&test, fs::Permissions::from_mode(0o644)).unwrap();
+    let base = tmp.image("base");
+    let check = |a: &Path, b: &Path, candidate: &[u8], tests: &[u8]| {
+        verify_batch_images(a, b, b"bug", candidate, b"# original test", tests)
+    };
+    assert_eq!(
+        check(&base, &base, b"bug", b"# original test").unwrap(),
+        diff(&base, &base).unwrap()
+    );
+    fs::write(&code, "repair").unwrap();
+    let repair = tmp.image("repair");
+    assert_eq!(
+        check(&base, &repair, b"repair", b"# original test").unwrap(),
+        diff(&base, &repair).unwrap()
+    );
+    assert!(check(&repair, &repair, b"repair", b"# original test").is_err());
+    assert!(check(&base, &repair, b"bug", b"# original test").is_err());
+    fs::write(&code, "bug").unwrap();
+    fs::write(&test, "# replaced test").unwrap();
+    let tamper = tmp.image("tamper");
+    assert!(check(&base, &tamper, b"bug", b"# replaced test").is_ok());
+    assert!(check(&base, &tamper, b"bug", b"# original test").is_err());
+    assert!(check(&tamper, &tamper, b"bug", b"# replaced test").is_err());
+    fs::write(&test, "# original test").unwrap();
+    fs::write(tree.join("opt/deps/hidden"), "shared").unwrap();
+    let shared = tmp.image("shared");
+    assert!(diff(&shared, &shared).is_ok());
+    assert!(check(&shared, &shared, b"bug", b"# original test").is_err());
+    assert!(check(&base, &shared, b"bug", b"# original test").is_err());
+    let alias = tmp.0.join("alias");
+    symlink(&base, &alias).unwrap();
+    assert!(check(&alias, &base, b"bug", b"# original test").is_err());
+    assert!(check(&base, &tree, b"bug", b"# original test").is_err());
+    fs::remove_file(tree.join("opt/deps/hidden")).unwrap();
+    fs::remove_file(&test).unwrap();
+    symlink("solution.py", &test).unwrap();
+    let linked = tmp.image("linked");
+    assert!(check(&base, &linked, b"bug", b"bug").is_err());
+}

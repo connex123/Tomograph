@@ -1,5 +1,5 @@
 use std::{env, fs::File, io::Read, process::ExitCode};
-const HELP: &str = "Usage: tomo --version | doctor | self-test\n       tomo experiment --local <new-dir> <batch-size> | replay <report.json>\n       tomo events <history.json> | verify <transcript.json | bundle-dir>\n       tomo verify-reset <transcript.json>\n       tomo demo --offline <new-dir> | grade <trial.json> | audit <inventory.json>\n       tomo diff <before.ext4> <after.ext4> (trusted fixtures only)";
+const HELP: &str = "Usage: tomo --version | doctor | self-test\n       tomo experiment --local <new-dir> <batch-size>\n       tomo replay <report.json> | replay --evidence <experiment-dir>\n       tomo events <history.json> | verify <transcript.json | bundle-dir>\n       tomo verify-reset <transcript.json>\n       tomo demo --offline <new-dir> | grade <trial.json> | audit <inventory.json>\n       tomo diff <before.ext4> <after.ext4> (trusted fixtures only)";
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().skip(1).collect();
     let (cmd, path) = match args.as_slice() {
@@ -24,6 +24,13 @@ fn run() -> Result<(), String> {
             println!(
                 "{}",
                 tomo_controller::experiment(dir.as_ref(), n).map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        [cmd, mode, dir] if cmd == "replay" && mode == "--evidence" => {
+            println!(
+                "{}",
+                tomo_controller::verify_evidence(dir.as_ref()).map_err(|e| e.to_string())?
             );
             return Ok(());
         }

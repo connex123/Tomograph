@@ -7,7 +7,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
     fs::File,
-    os::unix::fs::FileExt,
+    os::unix::fs::{FileExt, MetadataExt},
     path::Path,
     rc::Rc,
 };
@@ -50,11 +50,16 @@ struct Stats {
 }
 
 fn open(path: &Path) -> ResultOf<(Ext4, Rc<Cell<u64>>)> {
-    if !path.symlink_metadata()?.is_file() {
+    let expected = path.symlink_metadata()?;
+    if !expected.is_file() {
         return Err("expected regular image file".into());
     }
     let file = File::open(path)?;
-    let size = file.metadata()?.len();
+    let opened = file.metadata()?;
+    if !opened.is_file() || (opened.dev(), opened.ino()) != (expected.dev(), expected.ino()) {
+        return Err("image changed during open".into());
+    }
+    let size = opened.len();
     if !(2048..=256 * MIB).contains(&size) {
         return Err("image size outside supported range".into());
     }
@@ -184,14 +189,88 @@ pub fn diff_batch_fixture(
     original: &[u8],
     candidate: &[u8],
 ) -> Result<String, String> {
-    compare(before, after, Some((original, candidate)))
+    compare(
+        before,
+        after,
+        Some(Fixture {
+            original,
+            candidate,
+            test: None,
+        }),
+    )
 }
 
-fn compare(before: &Path, after: &Path, fixture: Option<(&[u8], &[u8])>) -> Result<String, String> {
+struct Fixture<'a> {
+    original: &'a [u8],
+    candidate: &'a [u8],
+    test: Option<(&'a [u8], &'a [u8])>,
+}
+
+/// Recheck both local controller images against the complete fixture, including
+/// unchanged paths. Returns the same JSON as `diff` after successful validation.
+/// This checks visible entries, not filesystem provenance or hard-link topology.
+pub fn verify_batch_images(
+    before: &Path,
+    after: &Path,
+    original: &[u8],
+    candidate: &[u8],
+    test_before: &[u8],
+    test_after: &[u8],
+) -> Result<String, String> {
+    if [original, candidate, test_before, test_after]
+        .iter()
+        .any(|bytes| bytes.len() as u64 > 16 * MIB)
+    {
+        return Err("fixture input exceeds file budget".into());
+    }
+    compare(
+        before,
+        after,
+        Some(Fixture {
+            original,
+            candidate,
+            test: Some((test_before, test_after)),
+        }),
+    )
+}
+
+fn verify_tree(tree: &Tree, test: &[u8]) -> Result<(), String> {
+    let directories = ["/", "/lost+found", "/testbed", "/opt", "/opt/deps"];
+    // The solution is checked by the common fixture verifier. The exact
+    // cardinality plus membership rules also exclude shared unreported files.
+    if tree.len() != directories.len() + 2
+        || directories.iter().any(|path| {
+            tree.get(path.as_bytes())
+                .is_none_or(|e| e.kind != "directory")
+        })
+    {
+        return Err("unexpected fixture tree".into());
+    }
+    let entry = tree
+        .get(b"/testbed/test_solution.py".as_slice())
+        .ok_or("missing fixture test")?;
+    let digest = format!("{:x}", Sha256::digest(test));
+    if entry.kind != "file" || entry.mode != 0o644 || entry.sha256.as_ref() != Some(&digest) {
+        return Err("unexpected fixture test content, type or permissions".into());
+    }
+    Ok(())
+}
+
+fn compare(before: &Path, after: &Path, fixture: Option<Fixture<'_>>) -> Result<String, String> {
     let (left, a) = scan(before).map_err(|e| format!("before scan failed: {e}"))?;
     let (right, b) = scan(after).map_err(|e| format!("after scan failed: {e}"))?;
-    if let Some((original, candidate)) = fixture {
-        for (tree, expected) in [(&left, original), (&right, candidate)] {
+    if let Some(fixture) = fixture {
+        if let Some((test_before, test_after)) = fixture.test {
+            verify_tree(&left, test_before)?;
+            verify_tree(&right, test_after)?;
+            for (path, entry) in &left {
+                let other = right.get(path).ok_or("missing fixture path")?;
+                if (entry.mode, entry.uid, entry.gid) != (other.mode, other.uid, other.gid) {
+                    return Err("unexpected fixture metadata change".into());
+                }
+            }
+        }
+        for (tree, expected) in [(&left, fixture.original), (&right, fixture.candidate)] {
             for root in ["/testbed", "/opt/deps"] {
                 if tree
                     .get(root.as_bytes())

@@ -1,5 +1,7 @@
 # Engineering audit · release blocked
 
+**Local inspection and grading.** The [batch 317 controls](../runs/grading/) distinguish a changed expected answer from a genuine repair. Strict replay checks the complete fixture trees, full image hashes, SQLite records and grade inputs together. G4 and G5 still require independent attachment of Virtax copies, verified candidate transfer and a clean isolated grader. The local tests do not establish those properties.
+
 **Operator integration at fcea14a.** The [fresh-question proof and reset](../runs/operator/) ran through the private HTTP API on Virtax 0.1.21. Both transcripts passed their expected verifier checks after the manager reopened. This addresses the old console limitation for explicitly configured proof jobs. The BusyBox experiment remains a separate control. External reproduction, recovery of an interrupted operator proof, independent inspection and external grading remain open. The acceptance table below records the earlier baseline.
 
 **R4 follow-up at 77a1f54.** [Two live double interruptions](../runs/recovery/#recovery-between-writes-and-during-disposal) passed at events 15 and 20. The new recovery process verified the same child before recording a missing running observation or continued the original disposal after the child was removed. All nine recordings are available offline. G2 remains open for unacknowledged removal during recovery, partial journal writes and arbitrary interruptions.

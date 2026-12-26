@@ -28,11 +28,11 @@ cargo test --workspace --locked
 target/debug/tomo doctor
 target/debug/tomo self-test
 target/debug/tomo experiment --local results-local 17
-target/debug/tomo replay results-local/report.json
+target/debug/tomo replay --evidence results-local
 python3 scripts/check_controller.py
 ```
 
-The experiment expects a new output directory and about 150 MiB of disk headroom. For batch size 17, the retry makes the original implementation return 154. The repair returns 153. A test-only change is rejected before Python starts. Only fixed, trusted fixtures run. The scheduler uses a simulated capacity limit. Execution happens on the local host and requires no VM. [Experiment details](crates/controller/README.md)
+The experiment expects a new output directory and about 150 MiB of disk headroom. For batch size 17, the retry makes the original implementation return 154. The repair returns 153. A test-only change is rejected before Python starts. Only fixed, trusted fixtures run. The scheduler uses a simulated capacity limit. Execution happens on the local host and requires no VM. [Experiment details](crates/controller/README.md) · [How a changed test hides a retry bug](docs/runs/grading/)
 
 ## Replay synthetic controls
 

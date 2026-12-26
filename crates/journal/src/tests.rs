@@ -182,3 +182,5 @@ fn disk_full_after_dispatch_requires_reconciliation_after_restart() {
 
 #[cfg(feature = "fault-drills")]
 mod faults;
+
+mod local_cases;

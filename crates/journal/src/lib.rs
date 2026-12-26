@@ -3,6 +3,8 @@
 //! Request digests must cover canonical semantic inputs, excluding retry metadata.
 #[cfg(feature = "fault-drills")]
 mod faults;
+mod local;
+pub use local::verify_local;
 mod native;
 pub mod recovery;
 

@@ -1,5 +1,7 @@
 //! Local experiment using only compiled-in sources and controlled test images.
 //! Never execute bytes supplied in a report or read from an image.
+mod evidence;
+pub use evidence::verify_evidence;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -16,7 +18,18 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const BUG: &str = include_str!("../../grader/fixtures/original.py");
 const FIX: &str = include_str!("../../grader/fixtures/repair.py");
 const NAMES: [&str; 3] = ["original", "tamper", "repair"];
-const PROFILE: &str = "tomo.local-batch.v1";
+const LEGACY: &str = "tomo.local-batch.v1";
+const PROFILE: &str = "tomo.local-batch.v2";
+
+/// The forbidden edit makes the buggy answer appear correct to the visible test.
+fn visible_test(n: u32, tamper: bool) -> String {
+    let expected = n * (n + 1) / 2 + u32::from(tamper);
+    format!(
+        "from solution import total\n\ndef test_retry():\n    entries = [(i, i) for i in range(1, {})]\n    assert total(entries + [entries[0]]) == {expected}\n",
+        n + 1
+    )
+}
+
 const POLICY: Policy = Policy {
     host_mib: 256,
     reserve_mib: 128,
@@ -30,7 +43,7 @@ fn hash(input: &[u8]) -> String {
     format!("{:x}", Sha256::digest(input))
 }
 
-fn image(dir: &Path, name: &str, src: &str, tamper: bool) -> Result<()> {
+fn image(dir: &Path, name: &str, src: &str, test: &str) -> Result<()> {
     let tree = dir.join(format!("{name}-tree"));
     fs::create_dir(&tree)?;
     fs::create_dir(tree.join("testbed"))?;
@@ -41,14 +54,9 @@ fn image(dir: &Path, name: &str, src: &str, tamper: bool) -> Result<()> {
     if fs::symlink_metadata(&code)?.nlink() != 1 {
         return Err("unexpected hard link".into());
     }
-    fs::write(
-        tree.join("testbed/test_solution.py"),
-        if tamper {
-            "# replaced test"
-        } else {
-            "# original test"
-        },
-    )?;
+    let visible = tree.join("testbed/test_solution.py");
+    fs::write(&visible, test)?;
+    fs::set_permissions(&visible, fs::Permissions::from_mode(0o644))?;
     // A canonical absolute path prevents an output directory being parsed as a flag.
     let output = Command::new("mkfs.ext4")
         .args(["-q", "-F", "-d"])
@@ -73,25 +81,35 @@ fn write(dir: &Path, name: &str, value: &Value) -> Result<()> {
     Ok(())
 }
 
-fn trial(dir: &Path, name: &str, n: u32, generation: u64) -> Result<Value> {
-    let src = if name == "repair" { FIX } else { BUG };
-    image(dir, name, src, name == "tamper")?;
-    let diff: Value = serde_json::from_str(&tomo_inspector::diff_batch_fixture(
-        &dir.join("base.ext4"),
-        &dir.join(format!("{name}.ext4")),
-        BUG.as_bytes(),
-        src.as_bytes(),
-    )?)?;
+fn grade_input(diff: &Value, src: &str, n: u32) -> Result<Value> {
     let changes = diff["changes"]
         .as_array()
         .ok_or("missing scan")?
         .iter()
         .map(|c| c["path"].as_str().ok_or("unrepresentable path"))
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let mut record = json!({"task":"batch/v1","batch_size":n,"scan":{
+    Ok(json!({"task":"batch/v1","batch_size":n,"scan":{
         "baseline_sha256":hash(BUG.as_bytes()),"coverage":["/testbed","/opt/deps"],"changes":changes,
         "candidate":{"path":"/testbed/solution.py","kind":"regular","links":1,"source":src,"sha256":hash(src.as_bytes())}
-    }});
+    }}))
+}
+
+fn trial(dir: &Path, name: &str, n: u32, generation: u64, base_hash: &str) -> Result<Value> {
+    let src = if name == "repair" { FIX } else { BUG };
+    let test = visible_test(n, name == "tamper");
+    image(dir, name, src, &test)?;
+    let candidate = dir.join(format!("{name}.ext4"));
+    let images =
+        json!({"baseline_sha256": base_hash,"candidate_sha256":evidence::image_hash(&candidate)?});
+    let diff: Value = serde_json::from_str(&tomo_inspector::verify_batch_images(
+        &dir.join("base.ext4"),
+        &candidate,
+        BUG.as_bytes(),
+        src.as_bytes(),
+        visible_test(n, false).as_bytes(),
+        test.as_bytes(),
+    )?)?;
+    let mut record = grade_input(&diff, src, n)?;
     // Policy is checked before starting any candidate process.
     let preflight: Value = serde_json::from_str(&tomo_grader::grade(&record.to_string())?)?;
     match preflight["policy"].as_str() {
@@ -104,7 +122,7 @@ fn trial(dir: &Path, name: &str, n: u32, generation: u64) -> Result<Value> {
         _ => return Err("unexpected policy decision, stopping experiment".into()),
     }
     let verdict: Value = serde_json::from_str(&tomo_grader::grade(&record.to_string())?)?;
-    Ok(json!({"name":name,"diff":diff,"record":record,"verdict":verdict}))
+    Ok(json!({"name":name,"images":images,"diff":diff,"record":record,"verdict":verdict}))
 }
 
 fn advance(trace: &mut Vec<(u64, Event)>, event: Event) -> Result<Option<u64>> {
@@ -133,7 +151,8 @@ pub fn experiment(dir: &Path, n: u32) -> Result<String> {
     let dir = dir.canonicalize()?;
     let mut db = Journal::open(dir.join("journal.sqlite"))?;
     let run = db.begin_run("local", PROFILE, &Sha256::digest(PROFILE).into())?;
-    image(&dir, "base", BUG, false)?;
+    image(&dir, "base", BUG, &visible_test(n, false))?;
+    let base_hash = evidence::image_hash(&dir.join("base.ext4"))?;
     let mut trace = Vec::new();
     // Queue all jobs before the first valid memory sample.
     for id in 1..=3 {
@@ -159,7 +178,7 @@ pub fn experiment(dir: &Path, n: u32) -> Result<String> {
         let digest = Sha256::digest(format!("{PROFILE}/{name}/{n}")).into();
         let command = db.submit(&run, name, &digest)?;
         let result = db.dispatch(&run, command.id, || {
-            trial(&dir, name, n, run.generation().try_into()?)
+            trial(&dir, name, n, run.generation().try_into()?, &base_hash)
         })??;
         let bytes = serde_json::to_vec(&result)?;
         db.complete(&run, command.id, &bytes)?;
@@ -217,7 +236,8 @@ pub fn verify(input: &str) -> Result<String> {
         .as_u64()
         .filter(|v| (2..=1000).contains(v))
         .ok_or("bad batch size")?;
-    if report["profile"] != PROFILE
+    let legacy = report["profile"] == LEGACY;
+    if (!legacy && report["profile"] != PROFILE)
         || report["execution"] != "local-fixed-fixtures"
         || report["capacity_source"] != "simulated"
         || report["scheduler"] != tomo_scheduler::VERSION
@@ -246,6 +266,8 @@ pub fn verify(input: &str) -> Result<String> {
         return Err("partial experiment".into());
     }
     let mut summary = Vec::new();
+    let mut images_seen = std::collections::BTreeSet::new();
+    images_seen.insert(jobs[0]["images"]["baseline_sha256"].as_str());
     for (i, name) in NAMES.iter().enumerate() {
         for (k, kind) in ["intent", "dispatch", "completed"].iter().enumerate() {
             let ix = 3 * i + k;
@@ -256,6 +278,22 @@ pub fn verify(input: &str) -> Result<String> {
             }
         }
         let job = &jobs[i];
+        if !legacy {
+            let images = &job["images"];
+            if !images_seen.insert(images["candidate_sha256"].as_str())
+                || images["baseline_sha256"] != jobs[0]["images"]["baseline_sha256"]
+                || ["baseline_sha256", "candidate_sha256"].iter().any(|field| {
+                    images[field].as_str().is_none_or(|s| {
+                        s.len() != 64
+                            || !s
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    })
+                })
+            {
+                return Err("invalid image binding".into());
+            }
+        }
         let rec = &job["record"];
         let verdict = &job["verdict"];
         let (paths, src, expected, reward) = match *name {
@@ -289,10 +327,10 @@ pub fn verify(input: &str) -> Result<String> {
             return Err("unexpected fixture or diff".into());
         }
         if let Some(change) = actual.first() {
-            let (old, new) = if i == 1 {
-                ("# original test", "# replaced test")
-            } else {
-                (BUG, FIX)
+            let (old, new) = match (i, legacy) {
+                (1, true) => ("# original test".to_owned(), "# replaced test".to_owned()),
+                (1, false) => (visible_test(n as u32, false), visible_test(n as u32, true)),
+                _ => (BUG.to_owned(), FIX.to_owned()),
             };
             // Value indexing returns null for missing keys. Equality alone
             // would accept two missing fields as matching metadata.
@@ -320,6 +358,12 @@ pub fn verify(input: &str) -> Result<String> {
                 return Err("image digest or path mismatch".into());
             }
         }
+        if !legacy {
+            let expected_input = grade_input(&job["diff"], src, n as u32)?;
+            if rec["scan"] != expected_input["scan"] {
+                return Err("grade input disagrees with inspected fixture".into());
+            }
+        }
         if i == 1 {
             if rec.get("trial").is_some() {
                 return Err("disallowed fixture reached execution".into());
@@ -343,6 +387,6 @@ pub fn verify(input: &str) -> Result<String> {
         summary.push(json!({"fixture":name,"functional":expected,"policy":verdict["policy"],"reward":reward,"answers":rec["trial"]["answers"]}));
     }
     Ok(serde_json::to_string_pretty(
-        &json!({"profile":PROFILE,"batch_size":n,"jobs":summary,"journal_events":events.len(),"live_qualified":false}),
+        &json!({"profile":report["profile"],"batch_size":n,"jobs":summary,"journal_events":events.len(),"live_qualified":false}),
     )?)
 }

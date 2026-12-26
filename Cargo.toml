@@ -7,3 +7,7 @@ edition = "2024"
 rust-version = "1.88"
 version = "0.1.0"
 publish = false
+
+# Local evidence replay hashes 128 MiB per complete experiment.
+[profile.dev.package.sha2]
+opt-level = 3

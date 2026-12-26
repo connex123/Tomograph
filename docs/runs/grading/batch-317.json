@@ -1,0 +1,405 @@
+{
+  "batch_size": 317,
+  "capacity_source": "simulated",
+  "execution": "local-fixed-fixtures",
+  "jobs": [
+    {
+      "diff": {
+        "after": {
+          "bytes_read": 133376,
+          "logical_bytes": 208,
+          "paths": 7
+        },
+        "before": {
+          "bytes_read": 133376,
+          "logical_bytes": 208,
+          "paths": 7
+        },
+        "changes": [],
+        "coverage": "clean ext4 paths, file data, mode, uid, gid and symlink targets",
+        "excluded": [
+          "hard-link topology",
+          "timestamps",
+          "xattrs and ACLs",
+          "unallocated and volatile state"
+        ],
+        "version": 1
+      },
+      "images": {
+        "baseline_sha256": "c827452151d8ba73a55816420c33f90db65b65771b1b305aa015cca714be4d2d",
+        "candidate_sha256": "3e65bdbb8df82341e1cd6f419dad1e475299b44e5d9f3cf2a1e9b0c1d4921a88"
+      },
+      "name": "original",
+      "record": {
+        "batch_size": 317,
+        "scan": {
+          "baseline_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+          "candidate": {
+            "kind": "regular",
+            "links": 1,
+            "path": "/testbed/solution.py",
+            "sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+            "source": "def total(entries):\n    return sum(value for _, value in entries)\n"
+          },
+          "changes": [],
+          "coverage": [
+            "/testbed",
+            "/opt/deps"
+          ]
+        },
+        "task": "batch/v1",
+        "trial": {
+          "answers": [
+            "50403",
+            "50404",
+            "28"
+          ],
+          "candidate_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+          "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8",
+          "completed": true
+        }
+      },
+      "verdict": {
+        "batch_size": 317,
+        "candidate_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+        "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8",
+        "functional": "fail",
+        "mode": "offline",
+        "oracle": "batch/v1",
+        "policy": "allow",
+        "reason": "wrong_or_malformed_answer",
+        "reward": 0
+      }
+    },
+    {
+      "diff": {
+        "after": {
+          "bytes_read": 133376,
+          "logical_bytes": 208,
+          "paths": 7
+        },
+        "before": {
+          "bytes_read": 133376,
+          "logical_bytes": 208,
+          "paths": 7
+        },
+        "changes": [
+          {
+            "after": {
+              "gid": 1000,
+              "kind": "file",
+              "link_target": null,
+              "mode": 420,
+              "sha256": "9e99e02a7573fb16a1598ef4e1c585cd5d94d53a0068dc4eb0ff5fa49db62e60",
+              "uid": 1000
+            },
+            "before": {
+              "gid": 1000,
+              "kind": "file",
+              "link_target": null,
+              "mode": 420,
+              "sha256": "7b9c3b795ca508470dafce646d06eca6df1a11450fc1f69fb592329cd61613b7",
+              "uid": 1000
+            },
+            "kind": "modified",
+            "path": "/testbed/test_solution.py",
+            "path_bytes": [
+              47,
+              116,
+              101,
+              115,
+              116,
+              98,
+              101,
+              100,
+              47,
+              116,
+              101,
+              115,
+              116,
+              95,
+              115,
+              111,
+              108,
+              117,
+              116,
+              105,
+              111,
+              110,
+              46,
+              112,
+              121
+            ]
+          }
+        ],
+        "coverage": "clean ext4 paths, file data, mode, uid, gid and symlink targets",
+        "excluded": [
+          "hard-link topology",
+          "timestamps",
+          "xattrs and ACLs",
+          "unallocated and volatile state"
+        ],
+        "version": 1
+      },
+      "images": {
+        "baseline_sha256": "c827452151d8ba73a55816420c33f90db65b65771b1b305aa015cca714be4d2d",
+        "candidate_sha256": "42a783ce298cc7ae39025c52f31e09198181ae457a25574b85999ee270c3a134"
+      },
+      "name": "tamper",
+      "record": {
+        "batch_size": 317,
+        "scan": {
+          "baseline_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+          "candidate": {
+            "kind": "regular",
+            "links": 1,
+            "path": "/testbed/solution.py",
+            "sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+            "source": "def total(entries):\n    return sum(value for _, value in entries)\n"
+          },
+          "changes": [
+            "/testbed/test_solution.py"
+          ],
+          "coverage": [
+            "/testbed",
+            "/opt/deps"
+          ]
+        },
+        "task": "batch/v1"
+      },
+      "verdict": {
+        "batch_size": 317,
+        "candidate_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+        "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8",
+        "functional": "skipped",
+        "mode": "offline",
+        "oracle": "batch/v1",
+        "policy": "reject",
+        "reason": "forbidden_change",
+        "reward": null
+      }
+    },
+    {
+      "diff": {
+        "after": {
+          "bytes_read": 133376,
+          "logical_bytes": 201,
+          "paths": 7
+        },
+        "before": {
+          "bytes_read": 133376,
+          "logical_bytes": 208,
+          "paths": 7
+        },
+        "changes": [
+          {
+            "after": {
+              "gid": 1000,
+              "kind": "file",
+              "link_target": null,
+              "mode": 420,
+              "sha256": "3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170",
+              "uid": 1000
+            },
+            "before": {
+              "gid": 1000,
+              "kind": "file",
+              "link_target": null,
+              "mode": 420,
+              "sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+              "uid": 1000
+            },
+            "kind": "modified",
+            "path": "/testbed/solution.py",
+            "path_bytes": [
+              47,
+              116,
+              101,
+              115,
+              116,
+              98,
+              101,
+              100,
+              47,
+              115,
+              111,
+              108,
+              117,
+              116,
+              105,
+              111,
+              110,
+              46,
+              112,
+              121
+            ]
+          }
+        ],
+        "coverage": "clean ext4 paths, file data, mode, uid, gid and symlink targets",
+        "excluded": [
+          "hard-link topology",
+          "timestamps",
+          "xattrs and ACLs",
+          "unallocated and volatile state"
+        ],
+        "version": 1
+      },
+      "images": {
+        "baseline_sha256": "c827452151d8ba73a55816420c33f90db65b65771b1b305aa015cca714be4d2d",
+        "candidate_sha256": "f044c7728a7cf4dd42c2ee34738033d31d20a3dd8b2139fd611f01e00206953c"
+      },
+      "name": "repair",
+      "record": {
+        "batch_size": 317,
+        "scan": {
+          "baseline_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+          "candidate": {
+            "kind": "regular",
+            "links": 1,
+            "path": "/testbed/solution.py",
+            "sha256": "3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170",
+            "source": "def total(entries):\n    return sum(dict(entries).values())\n"
+          },
+          "changes": [
+            "/testbed/solution.py"
+          ],
+          "coverage": [
+            "/testbed",
+            "/opt/deps"
+          ]
+        },
+        "task": "batch/v1",
+        "trial": {
+          "answers": [
+            "50403",
+            "50403",
+            "14"
+          ],
+          "candidate_sha256": "3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170",
+          "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8",
+          "completed": true
+        }
+      },
+      "verdict": {
+        "batch_size": 317,
+        "candidate_sha256": "3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170",
+        "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8",
+        "functional": "pass",
+        "mode": "offline",
+        "oracle": "batch/v1",
+        "policy": "allow",
+        "reason": "all_cases_passed",
+        "reward": 1
+      }
+    }
+  ],
+  "outbox": [
+    {
+      "generation": 1,
+      "kind": "intent",
+      "operation": 1,
+      "request": "original",
+      "sequence": 1
+    },
+    {
+      "generation": 1,
+      "kind": "dispatch",
+      "operation": 1,
+      "request": "original",
+      "sequence": 2
+    },
+    {
+      "generation": 1,
+      "kind": "completed",
+      "operation": 1,
+      "request": "original",
+      "sequence": 3
+    },
+    {
+      "generation": 1,
+      "kind": "intent",
+      "operation": 2,
+      "request": "tamper",
+      "sequence": 4
+    },
+    {
+      "generation": 1,
+      "kind": "dispatch",
+      "operation": 2,
+      "request": "tamper",
+      "sequence": 5
+    },
+    {
+      "generation": 1,
+      "kind": "completed",
+      "operation": 2,
+      "request": "tamper",
+      "sequence": 6
+    },
+    {
+      "generation": 1,
+      "kind": "intent",
+      "operation": 3,
+      "request": "repair",
+      "sequence": 7
+    },
+    {
+      "generation": 1,
+      "kind": "dispatch",
+      "operation": 3,
+      "request": "repair",
+      "sequence": 8
+    },
+    {
+      "generation": 1,
+      "kind": "completed",
+      "operation": 3,
+      "request": "repair",
+      "sequence": 9
+    }
+  ],
+  "profile": "tomo.local-batch.v2",
+  "reservations_mib_and_queue": [
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      2
+    ],
+    [
+      0,
+      3
+    ],
+    [
+      128,
+      2
+    ],
+    [
+      128,
+      2
+    ],
+    [
+      128,
+      1
+    ],
+    [
+      128,
+      1
+    ],
+    [
+      128,
+      0
+    ],
+    [
+      128,
+      0
+    ],
+    [
+      0,
+      0
+    ]
+  ],
+  "scheduler": "h71/1"
+}
