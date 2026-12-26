@@ -12,7 +12,7 @@
 
 Tomograph tests what survives when a running machine branches on Virtax. The [native Rust experiment](adapters/virtax/) compares restored workers against a disk-only boot, grades a retry bug and its repair, and checks a late restore. The local controller runs separately. It compares ext4 images, enforces file-change policy, executes fixed Python fixtures and records decisions in SQLite.
 
-[Paired submission results](docs/runs/submissions/) · [Example policies](adapters/virtax/examples/)
+[Verify three recoveries offline](docs/runs/recovery/#verify-three-recoveries-offline) · [Paired submission results](docs/runs/submissions/) · [Example policies](adapters/virtax/examples/)
 
 [Replay a recorded run](docs/runs/forks/replay.html) · [Fork recovery and candidate results](docs/runs/forks/) · [Control room](scripts/control_room.md)
 

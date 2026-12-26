@@ -1,5 +1,31 @@
 # Live recovery and randomized branch tests
 
+## Verify three recoveries offline
+
+[Download the reviewer kit](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/recovery/tomograph-recovery.zip) · [Walk through one restore](VERIFY.md) · [Public event records](replay-021.json) · [Standalone verifier](../../../scripts/check_recovery.py)
+
+Unzip the kit or use the repository root. Run on Linux with Python 3.10 or newer. No credentials or third-party packages are needed.
+
+```sh
+python3 scripts/check_recovery.py docs/runs/recovery/replay-021.json
+python3 scripts/test_recovery.py
+```
+
+The verifier checks 93 ordered events, six command histories and six inventory snapshots. It requires one restore dispatch in each trial. Each recovered receipt must match the original operation and the child identified in the inventory. The tests also change individual records to check that the verifier rejects inconsistent histories.
+
+The [exporter](../../../scripts/export_recovery.py) ran on the original private records from the three trials below. It checked the native ledger, the setup policy and token, the hash of the original JSONL prefix and the disposal result. It replaced private resource IDs and run tokens with trial-local aliases. The verifier can check these relationships without access to the lab. A consistent recording alone cannot prove its origin or distinguish the physical causes of two identical event sequences.
+
+### Rebuild from new private trials
+
+Use a separate private directory for each of the three [unsealed drills](../../../adapters/virtax/README.md#restore-timeout-and-a-full-receipt-log). Supply their paths under the same private lab root and the original VIRTAX_API value. The exporter obtains the shared lab lock itself. Keep the raw records private.
+
+```sh
+python3 scripts/export_recovery.py "$TIMEOUT_DIR" "$FULL_DIR" "$RESTORE_DIR" > replay.json &&
+python3 scripts/check_recovery.py replay.json
+```
+
+The published kit includes only the public evidence, summary, verifier, tests and instructions. Rebuild with `python3 scripts/package_recovery.py`. CI compares the archive byte for byte with these sources.
+
 ## Controller timeout and receipt log exhaustion
 
 [Driver 418fd39](https://github.com/connex123/Tomograph/commit/418fd39b4e67c3a18e216cbb6c5ea6f12c08699e) · [Redacted results](faults-021.json) · [Reproduction instructions](../../../adapters/virtax/README.md#restore-timeout-and-a-full-receipt-log)
