@@ -145,6 +145,27 @@ fn valid_branch(role: &str, restore: bool) -> bool {
     matches!((role, restore), ("A" | "B" | "D", true) | ("cold", false))
 }
 
+fn restore(
+    client: &Client,
+    token: &str,
+    point: &str,
+    disk: &virtax::Disk,
+    role: &str,
+    reject: bool,
+) -> impl IntoFuture<Output = Result<virtax::Machine, virtax::Error>> + use<> {
+    let name = if reject {
+        "x".repeat(super::rejection::NAME_BYTES)
+    } else {
+        format!("tomo-{role}")
+    };
+    client
+        .machines()
+        .create_from_point(point, &disk.id)
+        .name(name)
+        .label("tomo", role)
+        .label("tomo-run", token)
+}
+
 impl Lab {
     async fn session() -> R<(Client, File)> {
         let endpoint = endpoint(
@@ -453,12 +474,10 @@ impl Lab {
         Ok((left, right))
     }
 
-    // The drill uses exactly the production pair dispatch path. Only the
-    // selected receipt is suppressed. Both provider futures must succeed.
-    async fn submit_pair(
+    async fn prepare_pair(
         &mut self,
-        omit: Option<&str>,
-    ) -> R<(String, String, virtax::Disk, virtax::Disk)> {
+        reject: Option<&str>,
+    ) -> R<(String, virtax::Disk, virtax::Disk)> {
         if self.closed || self.machines.len() != 1 || self.frozen.is_none() || self.disks.len() != 1
         {
             return Err("expected one parent and ready Point".into());
@@ -469,21 +488,115 @@ impl Lab {
         let a = self.prepare_disk("a").await?;
         let b = self.prepare_disk("b").await?;
         for (role, disk) in [("a", &a), ("b", &b)] {
-            self.record(
-                "intent",
-                "restore",
-                json!({"role":role,"disk":disk.id.to_string(),"point":point,"restore":true}),
-            )?;
+            let mut details =
+                json!({"role":role,"disk":disk.id.to_string(),"point":point,"restore":true});
+            if Some(role) == reject {
+                details["name_bytes"] = json!(super::rejection::NAME_BYTES);
+            }
+            self.record("intent", "restore", details)?;
         }
+        Ok((point, a, b))
+    }
+
+    pub async fn reject_one(&mut self, role: &str) -> R<()> {
+        let parent = self.parent("exec sleep 1800").await?;
+        self.capture(&parent).await?;
+        let (point, a, b) = self.prepare_pair(Some(role)).await?;
+        let (good, bad, other) = if role == "a" {
+            (&b, &a, "b")
+        } else {
+            (&a, &b, "a")
+        };
+        let accepted = restore(&self.client, &self.token, &point, good, other, false);
+        let rejected = restore(&self.client, &self.token, &point, bad, role, true);
+        // Observe both submissions. Only a typed name limit response proves
+        // this rejection. A deadline or transport failure remains unknown.
+        let (ok, err) = tokio::join!(
+            sdk("sibling restore", accepted),
+            timeout(Duration::from_secs(120), rejected.into_future())
+        );
+        let id = ok?.id.to_string();
+        if id.is_empty() || id == parent {
+            return Err("invalid sibling receipt".into());
+        }
+        self.record(
+            "receipt",
+            "restore",
+            json!({"role":other,"disk":good.id.to_string(),"machine":id}),
+        )?;
+        if !matches!(
+            err,
+            Ok(Err(virtax::Error::Invalid(virtax::Invalid::OverLimit {
+                what: virtax::Limited::Name,
+                ..
+            })))
+        ) {
+            return Err("expected typed name limit rejection, inspect inventory".into());
+        }
+        self.record(
+            "receipt",
+            "restore",
+            json!({"role":role,"disk":bad.id.to_string(),"rejected":"name_over_limit"}),
+        )
+    }
+
+    pub async fn resume_rejection(
+        state: &super::pair_recovery::State,
+        receipts: super::receipts::Receipts,
+    ) -> R<Self> {
+        let native = super::native::Native::open(&state.token, Some(&receipts.text))?;
+        if !native.settled() || native.restore_dispatches()? != 2 {
+            return Err("unresolved sibling outcome".into());
+        }
+        let (client, _) = Self::session().await?;
+        super::reject_inspect::inspect(&client, state).await?;
+        let (other, disk, rejected) = if state.lost == "a" {
+            ("b", &state.b, &state.a)
+        } else {
+            ("a", &state.a, &state.b)
+        };
+        let mut lab = Self {
+            client,
+            journal: receipts.into_journal()?,
+            native,
+            trace: Vec::new(),
+            started: Instant::now(),
+            machines: vec![
+                OwnedMachine::new(&state.parent, &state.boot),
+                OwnedMachine::new(&state.known, disk),
+            ],
+            disks: vec![state.boot.clone(), state.a.clone(), state.b.clone()],
+            point: Some(state.point.clone()),
+            earlier_points: vec![],
+            frozen: Some(state.frozen.clone()),
+            closed: false,
+            drop_boot_receipt: false,
+            token: state.token.clone(),
+        };
+        lab.record(
+            "observed",
+            "running",
+            json!({"role":other,"machine":state.known,"disk":disk,"nics":0}),
+        )?;
+        lab.record(
+            "observed",
+            "rejection_confirmed",
+            json!({"role":state.lost,"disk":rejected,"reads":2}),
+        )?;
+        Ok(lab)
+    }
+
+    // The drill uses exactly the production pair dispatch path. Only the
+    // selected receipt is suppressed. Both provider futures must succeed.
+    async fn submit_pair(
+        &mut self,
+        omit: Option<&str>,
+    ) -> R<(String, String, virtax::Disk, virtax::Disk)> {
+        let (point, a, b) = self.prepare_pair(None).await?;
         let client = self.client.clone();
         let token = self.token.clone();
         let create = |role: &'static str, disk: virtax::Disk| {
-            let command = client
-                .machines()
-                .create_from_point(point.as_str(), &disk.id)
-                .name(format!("tomo-{role}"))
-                .label("tomo", role)
-                .label("tomo-run", token.as_str());
+            let command = restore(&client, &token, &point, &disk, role, false);
             async move { sdk("restore", command).await }
         };
         let mut fa = std::pin::pin!(create("a", a.clone()));

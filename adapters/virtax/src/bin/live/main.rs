@@ -13,6 +13,8 @@ mod platform;
 mod proof;
 mod receipts;
 mod recovery;
+mod reject_inspect;
+mod rejection;
 mod storage_probe;
 mod submission;
 mod witness;
@@ -228,6 +230,15 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         };
         candidates::run(n).await
+    } else if let [mode, role] = args.as_slice()
+        && matches!(mode.as_str(), "--arm-rejection" | "--recover-rejection")
+    {
+        timeout(
+            Duration::from_secs(420),
+            rejection::drive(mode == "--arm-rejection", role),
+        )
+        .await
+        .unwrap_or_else(|_| Err("rejection drill deadline, inspect private journal".into()))
     } else if let [mode, cut] = args.as_slice()
         && matches!(
             mode.as_str(),

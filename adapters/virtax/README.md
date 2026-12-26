@@ -102,6 +102,18 @@ Each trial dispatches both restores through the ordinary parallel path and delib
 
 After recovering the missing receipt, the driver removes only experiment resources. The driver records `final_protected_inventory` instead of an empty inventory. The harness checks replay refusal, asks the protected VM a fresh question and restores a verification child from the retained Point. Both must return the original in-memory marker. The harness then removes its own resources by receipt and checks for empty inventory twice. Preserve the entire private directory on failure, including the separate guard journal. Never start another trial on a nonempty lab.
 
+### One rejected restore before setup completion
+
+Use the same isolated empty lab, exclusive lock and CLI as the protected VM drill. Keep all four crash harness scripts together.
+
+```sh
+python3 "$REPO/infra/test_reject_crash.py" --live-disposable "$LIVE"
+```
+
+Each trial requests two restores and gives one a 4096-byte name. The driver requires a successful sibling receipt and a typed Virtax name limit error. A timeout leaves the outcome unknown. The harness kills the driver after both individual outcomes are durable while the aggregate setup is still dispatching. It checks the surviving guest and both writable copies independently.
+
+Recovery binds the run token to the original setup request and validates both journals before connecting. It waits up to 45 seconds for two matching inventories. Missing rows reset the count. Conflicting ownership or unexpected resources block cleanup immediately. Only the parent and the accepted sibling have machine removal commands. Both copies still require disk removal. Keep the private directory on any failure. This drill cannot resume an arbitrary interruption during cleanup.
+
 ### Candidate grading
 
 For candidate grading, enter a fresh private run directory and use the same shared lock.

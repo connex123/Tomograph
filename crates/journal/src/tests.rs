@@ -146,3 +146,36 @@ fn newer_schema_is_rejected() {
 
 mod native_cases;
 mod recovery_cases;
+
+#[test]
+fn disk_full_after_dispatch_requires_reconciliation_after_restart() {
+    let f = Fixture::new();
+    let mut db = f.open();
+    let run = acquire(&mut db);
+    let id = db.submit(&run, "restore", &[0; 32]).unwrap().id;
+    db.dispatch(&run, id, || ()).unwrap();
+    let pages: i64 = db
+        .db
+        .query_row("PRAGMA page_count", [], |r| r.get(0))
+        .unwrap();
+    db.db
+        .query_row(&format!("PRAGMA max_page_count={pages}"), [], |_| Ok(()))
+        .unwrap();
+    let result = db.complete(&run, id, &vec![0; 1024 * 1024]);
+    assert!(
+        matches!(result,Err(Error::Sql(rusqlite::Error::SqliteFailure(err,_))) if err.code==rusqlite::ErrorCode::DiskFull)
+    );
+    drop(db);
+    let mut db = f.open();
+    let run = acquire(&mut db);
+    let cmd = db.lookup(&run, "restore", &[0; 32]).unwrap();
+    assert_eq!(cmd.state, "dispatching");
+    assert!(cmd.reply.is_none());
+    assert_eq!(db.events_after(&run, 0).unwrap().len(), 2);
+    assert!(matches!(
+        db.dispatch(&run, id, || panic!("duplicate")),
+        Err(Error::InvalidTransition)
+    ));
+    db.complete(&run, id, b"confirmed").unwrap();
+    assert_eq!(db.events_after(&run, 2).unwrap()[0].kind, "completed");
+}

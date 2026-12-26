@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from test_check_native_ledger import SCHEMA, TOKEN, IMAGE, trace, write_fixture, protected_pair
+from test_check_native_ledger import SCHEMA, TOKEN, IMAGE, trace, write_fixture, protected_pair, rejected_pair
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "infra"))
 import test_fork_crash as drill
@@ -129,6 +129,50 @@ def check_closed_pair(lost):
         raise RuntimeError("wrong recovered boot was accepted")
 
 
+def check_rejection(binary, role, fault):
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        rows = rejected_pair(reverse=role == "a")[:20]
+        if fault == "transport":
+            rows[19]["details"]["rejected"] = "timeout"
+        elif fault == "disk":
+            rows[19]["details"]["disk"] = rows[18]["details"]["disk"]
+        elif fault == "sibling":
+            rows[18]["details"]["machine"] = rows[5]["details"]["machine"]
+        elif fault == "missing":
+            rows.pop()
+        write_fixture(work, rows)
+        with closing(sqlite3.connect(work / "native.sqlite")) as db, db:
+            db.execute("UPDATE runs SET policy=?", (digest(["native-v1", ENDPOINT, BUILD, 10, IMAGE]),))
+        path = work / "rejection.sqlite"
+        path.touch(mode=0o600)
+        with closing(sqlite3.connect(path)) as db, db:
+            for name in ("schema.sql", "effects.sql", "native.sql"):
+                db.executescript((SCHEMA / name).read_text())
+            policy = digest(["rejection-v1", ENDPOINT, BUILD, 10, IMAGE, role, 4096, "exec sleep 1800", 512, 1])
+            setup = hashlib.sha256(policy + (b"wrong" if fault == "token" else TOKEN.encode())).digest()
+            db.execute("INSERT INTO runs VALUES(1,'tomograph-lab','rejection-v1',?,1)", (policy,))
+            db.execute("INSERT INTO commands VALUES(1,1,'setup',?,'dispatching',NULL)", (setup,))
+            for i, kind in enumerate(["intent", "dispatch"], 1):
+                db.execute("INSERT INTO outbox VALUES(1,?,1,1,?)", (i, kind))
+            if fault == "outbox":
+                db.execute("INSERT INTO outbox VALUES(1,3,1,1,'completed')")
+        result = subprocess.run([binary, "--recover-rejection", role], cwd=work, timeout=10,
+                                env={"VIRTAX_API": ENDPOINT}, capture_output=True)
+        expected = {
+            "transport": b"invalid rejection evidence", "disk": b"invalid rejection evidence",
+            "sibling": b"conflicting pair identities", "missing": b"invalid interrupted pair boundary",
+            "token": b"rejection journal unavailable", "outbox": b"rejection setup already resolved",
+        }
+        reasons = (expected[fault],) if fault else (
+            b"built without TOMO_LAB_IPV4", b"explicit pinned private lab endpoint required")
+        if result.returncode != 1 or result.stdout or not any(r in result.stderr for r in reasons):
+            raise RuntimeError((role, fault, result.stderr))
+        with closing(sqlite3.connect(path)) as db:
+            if db.execute("SELECT request,state FROM commands").fetchall() != [("setup", "dispatching")]:
+                raise RuntimeError("unexpected rejection cleanup")
+
+
 if __name__ == "__main__":
     live = Path(sys.argv[1]).resolve(strict=True)
     if CUTS != drill.CUTS:
@@ -157,3 +201,7 @@ if __name__ == "__main__":
         for fault in (None, "disk", "source", "guard", "alias", "receipt"):
             check_pair(live, lost, fault)
     print("Both pair histories reached the endpoint guard. Ten conflicts were refused.")
+    for role in "ab":
+        for fault in (None, "transport", "disk", "sibling", "missing", "token", "outbox"):
+            check_rejection(live, role, fault)
+    print("Both unsealed rejection histories reached the endpoint guard. Twelve conflicts were refused.")

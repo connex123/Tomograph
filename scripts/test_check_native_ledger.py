@@ -88,6 +88,18 @@ def protected_pair(reverse=False):
     return rows
 
 
+def rejected_pair(reverse=False):
+    rows = trace("parallel", reverse)
+    role = "a" if reverse else "b"
+    rows[16 if reverse else 17]["details"]["name_bytes"] = 4096
+    target = dict(role=role, disk="private-d-" + role)
+    rows[19]["details"] = dict(target, rejected="name_over_limit")
+    running = rows[21 if reverse else 20]
+    confirmed = dict(stage="observed", action="rejection_confirmed", details=dict(target, reads=2))
+    # Skip the rejected sibling's machine cleanup. Its disk still exists.
+    return rows[:20] + [running, confirmed] + rows[26:]
+
+
 def write_fixture(path, rows, restart=None, swap=False):
     database = path / "native.sqlite"
     projection = path / "lab.jsonl"
@@ -334,6 +346,39 @@ class Ledger(unittest.TestCase):
         rows = protected_pair()
         del rows[19]["details"]["recovered"]
         self.write(rows, restart=20)
+        self.reject()
+
+    def test_rejected_parallel_recovery(self):
+        for reverse in (True, False):
+            rows = rejected_pair(reverse)
+            self.write(rows, restart=21)
+            counts = verify(self.path)
+            self.assertEqual((counts["machines"], counts["disks"], counts["points"]), (2, 3, 1))
+            for restart in (None, 20, 22):
+                self.write(rows, restart=restart)
+                self.reject()
+            self.write(rows, restart=21, swap=True)
+            self.reject()
+            for altered in (rows[:21] + rows[22:], rows[:19] + rows[20:22] + rows[19:20] + rows[22:],
+                            rows[:30] + rows[32:], rows[:32] + rows[34:],
+                            rows[:22] + trace("parallel", reverse)[22:26] + rows[22:]):
+                self.write(altered, restart=21)
+                self.reject()
+
+    def test_rejection_binding(self):
+        for index, key, value in (
+            (16, "name_bytes", 4096), (17, "name_bytes", 4096.0), (17, "name_bytes", 4095),
+            (18, "recovered", True), (19, "rejected", "other"), (19, "machine", "private-m-b"),
+            (19, "disk", "private-d-a"), (20, "role", "b"), (21, "role", "a"),
+            (21, "disk", "private-d-a"), (21, "reads", 2.0), (21, "reads", 1),
+        ):
+            rows = rejected_pair()
+            rows[index]["details"][key] = value
+            self.write(rows, restart=21)
+            self.reject()
+        rows = rejected_pair()
+        del rows[17]["details"]["name_bytes"]
+        self.write(rows, restart=21)
         self.reject()
 
     def test_correlated_tamper(self):

@@ -166,16 +166,25 @@ class Lifecycle:
         self.exact("observed", "running", role=role, disk=self.disks[role],
                    machine=self.machines[role], nics=0)
 
-    def pair(self):
+    def pair(self, *, rejection=False):
         for role in ("a", "b"):
             self.disk(role)
-        for role in ("a", "b"):
-            self.exact("intent", "restore", role=role, disk=self.disks[role],
-                       restore=True, point=self.points[-1])
-        first = self.events[self.index]["details"]["role"]
+        first = self.events[self.index + 2]["details"]["role"]
         require(first in ("a", "b"))
+        second = "b" if first == "a" else "a"
+        for role in ("a", "b"):
+            extra = {"name_bytes": 4096} if rejection and role == second else {}
+            self.exact("intent", "restore", role=role, disk=self.disks[role],
+                       restore=True, point=self.points[-1], **extra)
         self.receive(first)
-        self.receive("b" if first == "a" else "a")
+        if rejection:
+            self.exact("receipt", "restore", role=second, disk=self.disks[second],
+                       rejected="name_over_limit")
+            self.running(first)
+            self.exact("observed", "rejection_confirmed", role=second,
+                       disk=self.disks[second], reads=2)
+            return
+        self.receive(second)
         for role in ("a", "b"):
             self.running(role)
 
@@ -254,7 +263,7 @@ class Lifecycle:
             require(last == {"response": cold} and type(last["response"]["n"]) is int)
 
     def recovery(self):
-        # The last event in generation one identifies a sealed crash cut.
+        # Generation one must end at a supported interruption boundary.
         # Lost creation and removal receipts must open the new generation.
         cut = self.restart - 1
         require(cut in (4, 5, 7, 10, 11, 13, 14, 16, 19, 20, 21, 22))
@@ -271,10 +280,12 @@ class Lifecycle:
             self.remove("remove_point", id=self.points[-1])
             self.retired_point = True
             return
-        # Cut 19 is also used by a serial machine removal. In a parallel
+        # Cuts 19 and 20 also occur during serial machine removal. In a parallel
         # launch, B's disk is copied before either restore is dispatched.
-        if cut == 19 and self.events[self.index + 3]["action"] == "copy_disk":
-            self.pair()
+        if cut in (19, 20) and self.events[self.index + 3]["action"] == "copy_disk":
+            self.pair(rejection=cut == 20)
+            if cut == 20:
+                return
             guard = self.take("observed", "protected_inventory", reads=2)
             require(set(guard) == {"machine", "boot", "point", "frozen"})
             for identity in guard.values():

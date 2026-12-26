@@ -47,8 +47,19 @@ impl Guard {
 }
 
 pub fn parse(raw: &str, lost: &str, token: &str) -> Result<State> {
+    parse_prefix(raw, lost, token, false)
+}
+
+pub fn parse_rejection(raw: &str, role: &str, token: &str) -> Result<State> {
+    parse_prefix(raw, role, token, true)
+}
+
+fn parse_prefix(raw: &str, lost: &str, token: &str, rejected: bool) -> Result<State> {
     let lines = raw.split_inclusive('\n').collect::<Vec<_>>();
-    if !matches!(lost, "a" | "b") || lines.len() != 19 || !raw.ends_with('\n') || raw.len() > 32768
+    if !matches!(lost, "a" | "b")
+        || lines.len() != 19 + usize::from(rejected)
+        || !raw.ends_with('\n')
+        || raw.len() > 32768
     {
         return Err("invalid interrupted pair boundary".into());
     }
@@ -94,7 +105,7 @@ pub fn parse(raw: &str, lost: &str, token: &str) -> Result<State> {
     } else {
         ("a", &state.a, 17)
     };
-    let expected = [
+    let mut expected = [
         (
             "intent",
             "copy_disk",
@@ -122,7 +133,23 @@ pub fn parse(raw: &str, lost: &str, token: &str) -> Result<State> {
             json!({"role":role,"disk":disk,"machine":state.known,"operation":op}),
         ),
     ];
-    for (row, (stage, action, details)) in rows[13..].iter().zip(expected) {
+    if rejected {
+        let (index, disk) = if lost == "a" {
+            (3, &state.a)
+        } else {
+            (4, &state.b)
+        };
+        expected[index].2["name_bytes"] = json!(super::rejection::NAME_BYTES);
+        let receipt = &rows[19];
+        if receipt["stage"] != "receipt"
+            || receipt["action"] != "restore"
+            || receipt["details"]
+                != json!({"role":lost,"disk":disk,"operation":14+index,"rejected":"name_over_limit"})
+        {
+            return Err("invalid rejection evidence".into());
+        }
+    }
+    for (row, (stage, action, details)) in rows[13..19].iter().zip(expected) {
         if row["stage"] != stage || row["action"] != action || row["details"] != details {
             return Err("pair lineage mismatch".into());
         }
