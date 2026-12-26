@@ -1,0 +1,1325 @@
+{
+  "schema": "tomo.recovery.v3",
+  "build": "8c7846ee18fee6db",
+  "rules": 10,
+  "trials": [
+    {
+      "cut": "hidden",
+      "prefix_lines": 14,
+      "events": [
+        {
+          "action": "inventory",
+          "details": {
+            "build": "8c7846ee18fee6db",
+            "empty_reads": 2,
+            "rules": 10,
+            "run_token": "trial-1"
+          },
+          "elapsed_us": 14,
+          "stage": "observed",
+          "seq": 1,
+          "generation": 1
+        },
+        {
+          "action": "import_image",
+          "details": {
+            "operation": 2,
+            "role": "parent",
+            "source": "docker.io/library/busybox@sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
+          },
+          "elapsed_us": 10563,
+          "stage": "intent",
+          "seq": 2,
+          "generation": 1
+        },
+        {
+          "action": "import_image",
+          "details": {
+            "disk": "d1",
+            "operation": 2,
+            "role": "parent"
+          },
+          "elapsed_us": 42824,
+          "stage": "receipt",
+          "seq": 3,
+          "generation": 1
+        },
+        {
+          "action": "disk_ready",
+          "details": {
+            "disk": "d1",
+            "role": "parent"
+          },
+          "elapsed_us": 1773111,
+          "stage": "observed",
+          "seq": 4,
+          "generation": 1
+        },
+        {
+          "action": "boot",
+          "details": {
+            "disk": "d1",
+            "operation": 5,
+            "point": null,
+            "restore": false,
+            "role": "parent"
+          },
+          "elapsed_us": 1777087,
+          "stage": "intent",
+          "seq": 5,
+          "generation": 1
+        },
+        {
+          "action": "boot",
+          "details": {
+            "disk": "d1",
+            "machine": "m1",
+            "operation": 5,
+            "role": "parent"
+          },
+          "elapsed_us": 1797662,
+          "stage": "receipt",
+          "seq": 6,
+          "generation": 1
+        },
+        {
+          "action": "running",
+          "details": {
+            "disk": "d1",
+            "machine": "m1",
+            "nics": 0,
+            "role": "parent"
+          },
+          "elapsed_us": 2993564,
+          "stage": "observed",
+          "seq": 7,
+          "generation": 1
+        },
+        {
+          "action": "capture",
+          "details": {
+            "operation": 8,
+            "parent": "m1"
+          },
+          "elapsed_us": 2996965,
+          "stage": "intent",
+          "seq": 8,
+          "generation": 1
+        },
+        {
+          "action": "capture",
+          "details": {
+            "operation": 8,
+            "parent": "m1",
+            "point": "p1"
+          },
+          "elapsed_us": 3010984,
+          "stage": "receipt",
+          "seq": 9,
+          "generation": 1
+        },
+        {
+          "action": "point_ready",
+          "details": {
+            "frozen_boot": "d2",
+            "point": "p1"
+          },
+          "elapsed_us": 3326075,
+          "stage": "observed",
+          "seq": 10,
+          "generation": 1
+        },
+        {
+          "action": "copy_disk",
+          "details": {
+            "operation": 11,
+            "role": "a",
+            "source": "d2"
+          },
+          "elapsed_us": 3331614,
+          "stage": "intent",
+          "seq": 11,
+          "generation": 1
+        },
+        {
+          "action": "copy_disk",
+          "details": {
+            "disk": "d3",
+            "operation": 11,
+            "role": "a"
+          },
+          "elapsed_us": 3345649,
+          "stage": "receipt",
+          "seq": 12,
+          "generation": 1
+        },
+        {
+          "action": "disk_ready",
+          "details": {
+            "disk": "d3",
+            "role": "a"
+          },
+          "elapsed_us": 3352501,
+          "stage": "observed",
+          "seq": 13,
+          "generation": 1
+        },
+        {
+          "action": "restore",
+          "details": {
+            "disk": "d3",
+            "operation": 14,
+            "point": "p1",
+            "restore": true,
+            "role": "a"
+          },
+          "elapsed_us": 3356321,
+          "stage": "intent",
+          "seq": 14,
+          "generation": 1
+        },
+        {
+          "action": "restore",
+          "details": {
+            "disk": "d3",
+            "machine": "m2",
+            "operation": 14,
+            "recovered": true,
+            "role": "a"
+          },
+          "elapsed_us": 10,
+          "stage": "receipt",
+          "seq": 15,
+          "generation": 3
+        },
+        {
+          "action": "running",
+          "details": {
+            "disk": "d3",
+            "machine": "m2",
+            "nics": 0,
+            "role": "a"
+          },
+          "elapsed_us": 4370,
+          "stage": "observed",
+          "seq": 16,
+          "generation": 3
+        },
+        {
+          "action": "stop",
+          "details": {
+            "machine": "m2",
+            "operation": 17
+          },
+          "elapsed_us": 16262,
+          "stage": "intent",
+          "seq": 17,
+          "generation": 3
+        },
+        {
+          "action": "stop",
+          "details": {
+            "machine": "m2",
+            "operation": 17
+          },
+          "elapsed_us": 110069,
+          "stage": "receipt",
+          "seq": 18,
+          "generation": 3
+        },
+        {
+          "action": "remove_machine",
+          "details": {
+            "machine": "m2",
+            "operation": 19
+          },
+          "elapsed_us": 114888,
+          "stage": "intent",
+          "seq": 19,
+          "generation": 3
+        },
+        {
+          "action": "remove_machine",
+          "details": {
+            "machine": "m2",
+            "operation": 19
+          },
+          "elapsed_us": 125943,
+          "stage": "receipt",
+          "seq": 20,
+          "generation": 3
+        },
+        {
+          "action": "stop",
+          "details": {
+            "machine": "m1",
+            "operation": 21
+          },
+          "elapsed_us": 131604,
+          "stage": "intent",
+          "seq": 21,
+          "generation": 3
+        },
+        {
+          "action": "stop",
+          "details": {
+            "machine": "m1",
+            "operation": 21
+          },
+          "elapsed_us": 214383,
+          "stage": "receipt",
+          "seq": 22,
+          "generation": 3
+        },
+        {
+          "action": "remove_machine",
+          "details": {
+            "machine": "m1",
+            "operation": 23
+          },
+          "elapsed_us": 220476,
+          "stage": "intent",
+          "seq": 23,
+          "generation": 3
+        },
+        {
+          "action": "remove_machine",
+          "details": {
+            "machine": "m1",
+            "operation": 23
+          },
+          "elapsed_us": 232709,
+          "stage": "receipt",
+          "seq": 24,
+          "generation": 3
+        },
+        {
+          "action": "remove_disk",
+          "details": {
+            "id": "d3",
+            "operation": 25
+          },
+          "elapsed_us": 237932,
+          "stage": "intent",
+          "seq": 25,
+          "generation": 3
+        },
+        {
+          "action": "remove_disk",
+          "details": {
+            "id": "d3",
+            "operation": 25
+          },
+          "elapsed_us": 252019,
+          "stage": "receipt",
+          "seq": 26,
+          "generation": 3
+        },
+        {
+          "action": "remove_disk",
+          "details": {
+            "id": "d1",
+            "operation": 27
+          },
+          "elapsed_us": 256956,
+          "stage": "intent",
+          "seq": 27,
+          "generation": 3
+        },
+        {
+          "action": "remove_disk",
+          "details": {
+            "id": "d1",
+            "operation": 27
+          },
+          "elapsed_us": 269740,
+          "stage": "receipt",
+          "seq": 28,
+          "generation": 3
+        },
+        {
+          "action": "remove_point",
+          "details": {
+            "id": "p1",
+            "operation": 29
+          },
+          "elapsed_us": 275691,
+          "stage": "intent",
+          "seq": 29,
+          "generation": 3
+        },
+        {
+          "action": "remove_point",
+          "details": {
+            "id": "p1",
+            "operation": 29
+          },
+          "elapsed_us": 288030,
+          "stage": "receipt",
+          "seq": 30,
+          "generation": 3
+        },
+        {
+          "action": "final_inventory",
+          "details": {
+            "build": "8c7846ee18fee6db",
+            "empty_reads": 2,
+            "rules": 10,
+            "run_token": "trial-1"
+          },
+          "elapsed_us": 303626,
+          "stage": "observed",
+          "seq": 31,
+          "generation": 3
+        }
+      ],
+      "native_outbox": [
+        [
+          1,
+          1,
+          1,
+          "intent"
+        ],
+        [
+          2,
+          1,
+          1,
+          "dispatch"
+        ],
+        [
+          3,
+          1,
+          1,
+          "completed"
+        ],
+        [
+          4,
+          2,
+          1,
+          "intent"
+        ],
+        [
+          5,
+          2,
+          1,
+          "dispatch"
+        ],
+        [
+          6,
+          2,
+          1,
+          "completed"
+        ],
+        [
+          7,
+          3,
+          1,
+          "intent"
+        ],
+        [
+          8,
+          3,
+          1,
+          "dispatch"
+        ],
+        [
+          9,
+          3,
+          1,
+          "completed"
+        ],
+        [
+          10,
+          4,
+          1,
+          "intent"
+        ],
+        [
+          11,
+          4,
+          1,
+          "dispatch"
+        ],
+        [
+          12,
+          4,
+          1,
+          "completed"
+        ],
+        [
+          13,
+          5,
+          1,
+          "intent"
+        ],
+        [
+          14,
+          5,
+          1,
+          "dispatch"
+        ],
+        [
+          15,
+          5,
+          3,
+          "completed"
+        ],
+        [
+          16,
+          6,
+          3,
+          "intent"
+        ],
+        [
+          17,
+          6,
+          3,
+          "dispatch"
+        ],
+        [
+          18,
+          6,
+          3,
+          "completed"
+        ],
+        [
+          19,
+          7,
+          3,
+          "intent"
+        ],
+        [
+          20,
+          7,
+          3,
+          "dispatch"
+        ],
+        [
+          21,
+          7,
+          3,
+          "completed"
+        ],
+        [
+          22,
+          8,
+          3,
+          "intent"
+        ],
+        [
+          23,
+          8,
+          3,
+          "dispatch"
+        ],
+        [
+          24,
+          8,
+          3,
+          "completed"
+        ],
+        [
+          25,
+          9,
+          3,
+          "intent"
+        ],
+        [
+          26,
+          9,
+          3,
+          "dispatch"
+        ],
+        [
+          27,
+          9,
+          3,
+          "completed"
+        ],
+        [
+          28,
+          10,
+          3,
+          "intent"
+        ],
+        [
+          29,
+          10,
+          3,
+          "dispatch"
+        ],
+        [
+          30,
+          10,
+          3,
+          "completed"
+        ],
+        [
+          31,
+          11,
+          3,
+          "intent"
+        ],
+        [
+          32,
+          11,
+          3,
+          "dispatch"
+        ],
+        [
+          33,
+          11,
+          3,
+          "completed"
+        ],
+        [
+          34,
+          12,
+          3,
+          "intent"
+        ],
+        [
+          35,
+          12,
+          3,
+          "dispatch"
+        ],
+        [
+          36,
+          12,
+          3,
+          "completed"
+        ]
+      ],
+      "setup_outbox": [
+        [
+          1,
+          1,
+          1,
+          "intent"
+        ],
+        [
+          2,
+          1,
+          1,
+          "dispatch"
+        ],
+        [
+          3,
+          1,
+          3,
+          "completed"
+        ],
+        [
+          4,
+          2,
+          3,
+          "intent"
+        ],
+        [
+          5,
+          2,
+          3,
+          "dispatch"
+        ],
+        [
+          6,
+          2,
+          3,
+          "completed"
+        ]
+      ],
+      "retained": [
+        {
+          "machine": [
+            "m1",
+            "m2"
+          ],
+          "disk": [
+            "d1",
+            "d2",
+            "d3"
+          ],
+          "point": [
+            "p1"
+          ],
+          "network": []
+        },
+        {
+          "machine": [
+            "m1",
+            "m2"
+          ],
+          "disk": [
+            "d1",
+            "d2",
+            "d3"
+          ],
+          "point": [
+            "p1"
+          ],
+          "network": []
+        }
+      ]
+    },
+    {
+      "cut": "twice",
+      "prefix_lines": 14,
+      "events": [
+        {
+          "action": "inventory",
+          "details": {
+            "build": "8c7846ee18fee6db",
+            "empty_reads": 2,
+            "rules": 10,
+            "run_token": "trial-2"
+          },
+          "elapsed_us": 13,
+          "stage": "observed",
+          "seq": 1,
+          "generation": 1
+        },
+        {
+          "action": "import_image",
+          "details": {
+            "operation": 2,
+            "role": "parent",
+            "source": "docker.io/library/busybox@sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
+          },
+          "elapsed_us": 6815,
+          "stage": "intent",
+          "seq": 2,
+          "generation": 1
+        },
+        {
+          "action": "import_image",
+          "details": {
+            "disk": "d1",
+            "operation": 2,
+            "role": "parent"
+          },
+          "elapsed_us": 21711,
+          "stage": "receipt",
+          "seq": 3,
+          "generation": 1
+        },
+        {
+          "action": "disk_ready",
+          "details": {
+            "disk": "d1",
+            "role": "parent"
+          },
+          "elapsed_us": 1650965,
+          "stage": "observed",
+          "seq": 4,
+          "generation": 1
+        },
+        {
+          "action": "boot",
+          "details": {
+            "disk": "d1",
+            "operation": 5,
+            "point": null,
+            "restore": false,
+            "role": "parent"
+          },
+          "elapsed_us": 1654704,
+          "stage": "intent",
+          "seq": 5,
+          "generation": 1
+        },
+        {
+          "action": "boot",
+          "details": {
+            "disk": "d1",
+            "machine": "m1",
+            "operation": 5,
+            "role": "parent"
+          },
+          "elapsed_us": 1667535,
+          "stage": "receipt",
+          "seq": 6,
+          "generation": 1
+        },
+        {
+          "action": "running",
+          "details": {
+            "disk": "d1",
+            "machine": "m1",
+            "nics": 0,
+            "role": "parent"
+          },
+          "elapsed_us": 2614790,
+          "stage": "observed",
+          "seq": 7,
+          "generation": 1
+        },
+        {
+          "action": "capture",
+          "details": {
+            "operation": 8,
+            "parent": "m1"
+          },
+          "elapsed_us": 2618322,
+          "stage": "intent",
+          "seq": 8,
+          "generation": 1
+        },
+        {
+          "action": "capture",
+          "details": {
+            "operation": 8,
+            "parent": "m1",
+            "point": "p1"
+          },
+          "elapsed_us": 2630431,
+          "stage": "receipt",
+          "seq": 9,
+          "generation": 1
+        },
+        {
+          "action": "point_ready",
+          "details": {
+            "frozen_boot": "d2",
+            "point": "p1"
+          },
+          "elapsed_us": 2873316,
+          "stage": "observed",
+          "seq": 10,
+          "generation": 1
+        },
+        {
+          "action": "copy_disk",
+          "details": {
+            "operation": 11,
+            "role": "a",
+            "source": "d2"
+          },
+          "elapsed_us": 2876828,
+          "stage": "intent",
+          "seq": 11,
+          "generation": 1
+        },
+        {
+          "action": "copy_disk",
+          "details": {
+            "disk": "d3",
+            "operation": 11,
+            "role": "a"
+          },
+          "elapsed_us": 2891839,
+          "stage": "receipt",
+          "seq": 12,
+          "generation": 1
+        },
+        {
+          "action": "disk_ready",
+          "details": {
+            "disk": "d3",
+            "role": "a"
+          },
+          "elapsed_us": 2897948,
+          "stage": "observed",
+          "seq": 13,
+          "generation": 1
+        },
+        {
+          "action": "restore",
+          "details": {
+            "disk": "d3",
+            "operation": 14,
+            "point": "p1",
+            "restore": true,
+            "role": "a"
+          },
+          "elapsed_us": 2901331,
+          "stage": "intent",
+          "seq": 14,
+          "generation": 1
+        },
+        {
+          "action": "restore",
+          "details": {
+            "disk": "d3",
+            "machine": "m2",
+            "operation": 14,
+            "recovered": true,
+            "role": "a"
+          },
+          "elapsed_us": 10,
+          "stage": "receipt",
+          "seq": 15,
+          "generation": 2
+        },
+        {
+          "action": "running",
+          "details": {
+            "disk": "d3",
+            "machine": "m2",
+            "nics": 0,
+            "role": "a"
+          },
+          "elapsed_us": 4524,
+          "stage": "observed",
+          "seq": 16,
+          "generation": 2
+        },
+        {
+          "action": "stop",
+          "details": {
+            "machine": "m2",
+            "operation": 17
+          },
+          "elapsed_us": 5827,
+          "stage": "intent",
+          "seq": 17,
+          "generation": 3
+        },
+        {
+          "action": "stop",
+          "details": {
+            "machine": "m2",
+            "operation": 17
+          },
+          "elapsed_us": 94973,
+          "stage": "receipt",
+          "seq": 18,
+          "generation": 3
+        },
+        {
+          "action": "remove_machine",
+          "details": {
+            "machine": "m2",
+            "operation": 19
+          },
+          "elapsed_us": 100654,
+          "stage": "intent",
+          "seq": 19,
+          "generation": 3
+        },
+        {
+          "action": "remove_machine",
+          "details": {
+            "machine": "m2",
+            "operation": 19
+          },
+          "elapsed_us": 111639,
+          "stage": "receipt",
+          "seq": 20,
+          "generation": 3
+        },
+        {
+          "action": "stop",
+          "details": {
+            "machine": "m1",
+            "operation": 21
+          },
+          "elapsed_us": 117249,
+          "stage": "intent",
+          "seq": 21,
+          "generation": 3
+        },
+        {
+          "action": "stop",
+          "details": {
+            "machine": "m1",
+            "operation": 21
+          },
+          "elapsed_us": 214284,
+          "stage": "receipt",
+          "seq": 22,
+          "generation": 3
+        },
+        {
+          "action": "remove_machine",
+          "details": {
+            "machine": "m1",
+            "operation": 23
+          },
+          "elapsed_us": 219319,
+          "stage": "intent",
+          "seq": 23,
+          "generation": 3
+        },
+        {
+          "action": "remove_machine",
+          "details": {
+            "machine": "m1",
+            "operation": 23
+          },
+          "elapsed_us": 231510,
+          "stage": "receipt",
+          "seq": 24,
+          "generation": 3
+        },
+        {
+          "action": "remove_disk",
+          "details": {
+            "id": "d3",
+            "operation": 25
+          },
+          "elapsed_us": 236285,
+          "stage": "intent",
+          "seq": 25,
+          "generation": 3
+        },
+        {
+          "action": "remove_disk",
+          "details": {
+            "id": "d3",
+            "operation": 25
+          },
+          "elapsed_us": 247058,
+          "stage": "receipt",
+          "seq": 26,
+          "generation": 3
+        },
+        {
+          "action": "remove_disk",
+          "details": {
+            "id": "d1",
+            "operation": 27
+          },
+          "elapsed_us": 252393,
+          "stage": "intent",
+          "seq": 27,
+          "generation": 3
+        },
+        {
+          "action": "remove_disk",
+          "details": {
+            "id": "d1",
+            "operation": 27
+          },
+          "elapsed_us": 263464,
+          "stage": "receipt",
+          "seq": 28,
+          "generation": 3
+        },
+        {
+          "action": "remove_point",
+          "details": {
+            "id": "p1",
+            "operation": 29
+          },
+          "elapsed_us": 269113,
+          "stage": "intent",
+          "seq": 29,
+          "generation": 3
+        },
+        {
+          "action": "remove_point",
+          "details": {
+            "id": "p1",
+            "operation": 29
+          },
+          "elapsed_us": 280472,
+          "stage": "receipt",
+          "seq": 30,
+          "generation": 3
+        },
+        {
+          "action": "final_inventory",
+          "details": {
+            "build": "8c7846ee18fee6db",
+            "empty_reads": 2,
+            "rules": 10,
+            "run_token": "trial-2"
+          },
+          "elapsed_us": 293855,
+          "stage": "observed",
+          "seq": 31,
+          "generation": 3
+        }
+      ],
+      "native_outbox": [
+        [
+          1,
+          1,
+          1,
+          "intent"
+        ],
+        [
+          2,
+          1,
+          1,
+          "dispatch"
+        ],
+        [
+          3,
+          1,
+          1,
+          "completed"
+        ],
+        [
+          4,
+          2,
+          1,
+          "intent"
+        ],
+        [
+          5,
+          2,
+          1,
+          "dispatch"
+        ],
+        [
+          6,
+          2,
+          1,
+          "completed"
+        ],
+        [
+          7,
+          3,
+          1,
+          "intent"
+        ],
+        [
+          8,
+          3,
+          1,
+          "dispatch"
+        ],
+        [
+          9,
+          3,
+          1,
+          "completed"
+        ],
+        [
+          10,
+          4,
+          1,
+          "intent"
+        ],
+        [
+          11,
+          4,
+          1,
+          "dispatch"
+        ],
+        [
+          12,
+          4,
+          1,
+          "completed"
+        ],
+        [
+          13,
+          5,
+          1,
+          "intent"
+        ],
+        [
+          14,
+          5,
+          1,
+          "dispatch"
+        ],
+        [
+          15,
+          5,
+          2,
+          "completed"
+        ],
+        [
+          16,
+          6,
+          3,
+          "intent"
+        ],
+        [
+          17,
+          6,
+          3,
+          "dispatch"
+        ],
+        [
+          18,
+          6,
+          3,
+          "completed"
+        ],
+        [
+          19,
+          7,
+          3,
+          "intent"
+        ],
+        [
+          20,
+          7,
+          3,
+          "dispatch"
+        ],
+        [
+          21,
+          7,
+          3,
+          "completed"
+        ],
+        [
+          22,
+          8,
+          3,
+          "intent"
+        ],
+        [
+          23,
+          8,
+          3,
+          "dispatch"
+        ],
+        [
+          24,
+          8,
+          3,
+          "completed"
+        ],
+        [
+          25,
+          9,
+          3,
+          "intent"
+        ],
+        [
+          26,
+          9,
+          3,
+          "dispatch"
+        ],
+        [
+          27,
+          9,
+          3,
+          "completed"
+        ],
+        [
+          28,
+          10,
+          3,
+          "intent"
+        ],
+        [
+          29,
+          10,
+          3,
+          "dispatch"
+        ],
+        [
+          30,
+          10,
+          3,
+          "completed"
+        ],
+        [
+          31,
+          11,
+          3,
+          "intent"
+        ],
+        [
+          32,
+          11,
+          3,
+          "dispatch"
+        ],
+        [
+          33,
+          11,
+          3,
+          "completed"
+        ],
+        [
+          34,
+          12,
+          3,
+          "intent"
+        ],
+        [
+          35,
+          12,
+          3,
+          "dispatch"
+        ],
+        [
+          36,
+          12,
+          3,
+          "completed"
+        ]
+      ],
+      "setup_outbox": [
+        [
+          1,
+          1,
+          1,
+          "intent"
+        ],
+        [
+          2,
+          1,
+          1,
+          "dispatch"
+        ],
+        [
+          3,
+          1,
+          3,
+          "completed"
+        ],
+        [
+          4,
+          2,
+          3,
+          "intent"
+        ],
+        [
+          5,
+          2,
+          3,
+          "dispatch"
+        ],
+        [
+          6,
+          2,
+          3,
+          "completed"
+        ]
+      ],
+      "retained": [
+        {
+          "machine": [
+            "m1",
+            "m2"
+          ],
+          "disk": [
+            "d1",
+            "d2",
+            "d3"
+          ],
+          "point": [
+            "p1"
+          ],
+          "network": []
+        },
+        {
+          "machine": [
+            "m1",
+            "m2"
+          ],
+          "disk": [
+            "d1",
+            "d2",
+            "d3"
+          ],
+          "point": [
+            "p1"
+          ],
+          "network": []
+        }
+      ]
+    }
+  ]
+}

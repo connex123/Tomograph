@@ -58,7 +58,7 @@ class Recovery(unittest.TestCase):
             ledger = dict(machines=receipts.count("boot") + receipts.count("restore"),
                           disks=receipts.count("import_image") + receipts.count("copy_disk"),
                           points=receipts.count("capture"), events=len(rows),
-                          generations=len({r["generation"] for r in rows}),
+                          generations=max(r["generation"] for r in rows),
                           operations=sum(r[3] == "dispatch" for r in trial["native_outbox"]))
             self.assertEqual(json.dumps(ledger, sort_keys=True),
                              json.dumps(published["ledger"], sort_keys=True))
@@ -66,7 +66,7 @@ class Recovery(unittest.TestCase):
             restore_op = intents.index("restore") + 1
             dispatches = sum(r[1] == restore_op and r[3] == "dispatch" for r in trial["native_outbox"])
             report = dict(schema="tomo.unsealed.v1", cut=cut, generation=rows[-1]["generation"],
-                          sigkill=cut == "restore", response_timeout=cut == "timeout",
+                          sigkill=cut in ("restore", "hidden", "twice"), response_timeout=cut == "timeout",
                           projection_repaired=cut == "full", restore_dispatches=dispatches,
                           armed_log_lines=trial["prefix_lines"],
                           armed_events=sum(r["generation"] == 1 for r in rows),
@@ -74,7 +74,11 @@ class Recovery(unittest.TestCase):
                           child_responsive=True, replay_refused=True, cli_inventory_empty=True)
             if cut in ("sqlite", "transport"):
                 report.update(sqlite_full=cut == "sqlite", transport_disconnected=cut == "transport")
-            # These last three checks are harness claims, outside the public event stream.
+            if cut in ("hidden", "twice"):
+                report.update(hidden_child_refused=cut == "hidden", second_sigkill=cut == "twice",
+                              first_recovery_events=sum(r["generation"] <= 2 for r in rows),
+                              retained_unchanged=True)
+            # Fault causes, guest responsiveness and replay refusal come from the harness.
             self.assertEqual(json.dumps(report, sort_keys=True),
                              json.dumps(published["report"], sort_keys=True))
 
@@ -183,6 +187,23 @@ class RecoveryFaults(Recovery):
     replay = RUNS / "replay-v2-021.json"
     summary = RUNS / "faults-v2-021.json"
     cuts = ["sqlite", "transport"]
+
+
+class RepeatedRecovery(Recovery):
+    replay = RUNS / "replay-v3-021.json"
+    summary = RUNS / "faults-v3-021.json"
+    cuts = ["hidden", "twice"]
+
+    def test_reconciliation_ownership(self):
+        self.mutations([
+            (("trials", 0, "events", 14, "generation"), 2),
+            (("trials", 1, "events", 14, "generation"), 3),
+            (("trials", 1, "events", 15, "generation"), 3),
+            (("trials", 1, "events", 16, "generation"), 2),
+            (("trials", 0, "native_outbox", 14, 2), 2),
+            (("trials", 1, "native_outbox", 14, 2), 3),
+            (("trials", 1, "setup_outbox", 2, 2), 2),
+        ])
 
 
 if __name__ == "__main__":

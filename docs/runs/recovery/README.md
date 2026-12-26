@@ -1,20 +1,21 @@
 # Live recovery and randomized branch tests
 
-## Verify five recoveries offline
+## Verify seven recoveries offline
 
-[Download the reviewer kit](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/recovery/tomograph-recovery.zip) · [Walk through one restore](VERIFY.md) · [First three recordings](replay-021.json) · [Two additional recordings](replay-v2-021.json) · [Standalone verifier](../../../scripts/check_recovery.py)
+[Download the reviewer kit](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/recovery/tomograph-recovery.zip) · [Walk through one restore](VERIFY.md) · [First three recordings](replay-021.json) · [SQLite and transport](replay-v2-021.json) · [Repeated recovery](replay-v3-021.json) · [Standalone verifier](../../../scripts/check_recovery.py)
 
 Unzip the kit or use the repository root. Run on Linux with Python 3.10 or newer. No credentials or third-party packages are needed.
 
 ```sh
 python3 scripts/check_recovery.py docs/runs/recovery/replay-021.json
 python3 scripts/check_recovery.py docs/runs/recovery/replay-v2-021.json
+python3 scripts/check_recovery.py docs/runs/recovery/replay-v3-021.json
 python3 scripts/test_recovery.py
 ```
 
-The verifier checks 155 ordered events, ten command histories and ten inventory snapshots across the two files. It requires one restore dispatch in each trial. Each recovered receipt must match the original operation and the child identified in the inventory. The tests also change individual records to check that the verifier rejects inconsistent histories.
+The verifier checks 217 ordered events, fourteen command histories and fourteen inventory snapshots across the three files. It requires one restore dispatch in each trial. Each recovered receipt must match the original operation and the child identified in the inventory. The tests also change individual records to check that the verifier rejects inconsistent histories.
 
-The [exporter](../../../scripts/export_recovery.py) ran on the original private records from the five trials below. It checked the native ledger, the setup policy and token, the hash of the original JSONL prefix and the disposal result. It replaced private resource IDs and run tokens with trial-local aliases. The verifier can check these relationships without access to the lab. A consistent recording alone cannot prove its origin or distinguish the physical causes of two identical event sequences.
+The [exporter](../../../scripts/export_recovery.py) ran on the original private records from the seven trials below. It checked the native ledger, the setup policy and token, the hash of the original JSONL prefix and the disposal result. It replaced private resource IDs and run tokens with trial-local aliases. The verifier can check these relationships without access to the lab. A consistent recording alone cannot prove its origin or distinguish the physical causes of two identical event sequences.
 
 ### Rebuild from new private trials
 
@@ -32,7 +33,31 @@ python3 scripts/export_recovery.py "$SQLITE_DIR" "$TRANSPORT_DIR" > replay-v2.js
 python3 scripts/check_recovery.py replay-v2.json
 ```
 
+For the [repeated recovery pair](../../../adapters/virtax/README.md#missing-child-and-interrupted-recovery), supply the two original trial directories. The exporter identifies each cut from the setup policy and checks the native and setup journals against the original 14 lines.
+
+```sh
+python3 scripts/export_recovery.py "$HIDDEN_DIR" "$TWICE_DIR" > replay-v3.json &&
+python3 scripts/check_recovery.py replay-v3.json
+```
+
 The published kit includes only the public evidence, summary, verifier, tests and instructions. Rebuild with `python3 scripts/package_recovery.py`. CI compares the archive byte for byte with these sources.
+
+## Recovery after an incomplete listing or a second crash
+
+[Driver f80d600](https://github.com/connex123/Tomograph/commit/f80d600e062ae6d8bc73ea50ec9ccb8472ae5923) · [Reports](faults-v3-021.json) · [Replay](replay-v3-021.json) · [Reproduction](../../../adapters/virtax/README.md#missing-child-and-interrupted-recovery)
+
+Both trials began with a real restore and SIGKILL before the receipt. The original process left 14 events. The first recovery attempt had a different outcome in each trial.
+
+| Trial | First recovery attempt | Next recovery attempt | Restore dispatches |
+|---|---|---|---:|
+| Hidden child | Refused cleanup and left 14 events | Matched the child, recorded events 15–16 and cleaned up | 1 |
+| Second SIGKILL | Recorded events 15–16 and died before completing setup | Revalidated the child and began cleanup at event 17 | 1 |
+
+For the visibility test the driver omitted the known child from its own listing. The independent CLI still saw it. The test covers temporary loss of visibility after acceptance. A permanently absent child leaves the operation unresolved.
+
+In both trials the CLI confirmed the retained inventory and ran a guest command before and after the first recovery attempt. Each completed ledger contained 31 events and 12 native operations. Replay was refused. The final external inventory contained no machines, disks, Points or networks.
+
+The second crash occurred after both the receipt and the running observation were durable. A crash between these writes or during subsequent cleanup requires separate reconciliation.
 
 ## SQLite rollback and transport disconnect
 

@@ -25,6 +25,7 @@ jobs:
       - run: python3 -m unittest discover -s scripts -p test_check_native_ledger.py
       - run: python3 scripts/check_recovery.py docs/runs/recovery/replay-021.json
       - run: python3 scripts/check_recovery.py docs/runs/recovery/replay-v2-021.json
+      - run: python3 scripts/check_recovery.py docs/runs/recovery/replay-v3-021.json
       - run: python3 scripts/package_recovery.py --check
       - run: python3 -m unittest discover -s scripts -p "test_recovery*.py"
       - run: python3 -m unittest discover -s scripts -p "test_*review*.py"
