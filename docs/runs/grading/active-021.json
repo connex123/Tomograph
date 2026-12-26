@@ -1,0 +1,110 @@
+{
+  "revision": "9e0de2e357950850ef4fa9de1419152e0528ad39",
+  "driver_sha256": "d3dc55a117feb0cdd854f323a9ae8b5a542add24d62e7bcf9daf2b61ad7e9d91",
+  "schema": "tomo.active-grade.v1",
+  "runs": [
+    {
+      "cut": 14,
+      "job": "46ba273a3615de8793ac3fafa41e56ebff6c8f173f5f9fd5bd239528668750ce",
+      "ledger": {
+        "events": 27,
+        "operations": 10,
+        "generations": 2,
+        "machines": 2,
+        "disks": 2,
+        "points": 0
+      },
+      "retained_machines": 2,
+      "retained_disks": 2,
+      "cli_empty_reads": 2,
+      "recorded_answers": 1,
+      "status": "inconclusive",
+      "decisions": null,
+      "sigkill": true
+    },
+    {
+      "cut": 15,
+      "job": "f8405479d738ae97956a42d9163ac2c09424753aa68281465556688aabca6235",
+      "ledger": {
+        "events": 28,
+        "operations": 10,
+        "generations": 2,
+        "machines": 2,
+        "disks": 2,
+        "points": 0
+      },
+      "retained_machines": 2,
+      "retained_disks": 2,
+      "cli_empty_reads": 2,
+      "recorded_answers": 2,
+      "status": "graded",
+      "decisions": {
+        "left": {
+          "batch_size": 317,
+          "candidate_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+          "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8",
+          "functional": "fail",
+          "mode": "offline",
+          "oracle": "batch/v1",
+          "policy": "allow",
+          "reason": "wrong_or_malformed_answer",
+          "reward": 0
+        },
+        "right": {
+          "batch_size": 317,
+          "candidate_sha256": "3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170",
+          "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8",
+          "functional": "pass",
+          "mode": "offline",
+          "oracle": "batch/v1",
+          "policy": "allow",
+          "reason": "all_cases_passed",
+          "reward": 1
+        }
+      },
+      "sigkill": true
+    },
+    {
+      "cut": 19,
+      "job": "ec00df7907c9f8d330bb62ad7454e5476ccfa8e36cbfce3852746cf7588cae8e",
+      "ledger": {
+        "events": 28,
+        "operations": 10,
+        "generations": 2,
+        "machines": 2,
+        "disks": 2,
+        "points": 0
+      },
+      "retained_machines": 1,
+      "retained_disks": 2,
+      "cli_empty_reads": 2,
+      "recorded_answers": 2,
+      "status": "graded",
+      "decisions": {
+        "left": {
+          "batch_size": 317,
+          "candidate_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+          "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8",
+          "functional": "fail",
+          "mode": "offline",
+          "oracle": "batch/v1",
+          "policy": "allow",
+          "reason": "wrong_or_malformed_answer",
+          "reward": 0
+        },
+        "right": {
+          "batch_size": 317,
+          "candidate_sha256": "3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170",
+          "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8",
+          "functional": "pass",
+          "mode": "offline",
+          "oracle": "batch/v1",
+          "policy": "allow",
+          "reason": "all_cases_passed",
+          "reward": 1
+        }
+      },
+      "sigkill": true
+    }
+  ]
+}

@@ -1,5 +1,7 @@
 # Engineering audit · release blocked
 
+**G5 active recovery at 9e0de2e.** [Three live SIGKILL trials](../runs/grading/#interrupted-grading-with-live-vms) recovered ownership and completed cleanup after events 14, 15 and 19. Missing trial evidence withheld both rewards. The other two trials matched uninterrupted scores. This covers settled grading boundaries. Unknown provider outcomes, repeated interruptions during disposal and external reward delivery remain open.
+
 **G5 verdict recovery at 84f60b5.** [A live double interruption](../runs/grading/#recovering-a-verdict-after-interruption) left one verified local verdict after two retries. Recovery uses the original closed grading journal and both inspection controls. The boundary is after teardown. Recovery during active grading, incomplete cleanup and downstream reward deduplication remain open.
 
 **G5 fixed controls at 1eee3c8.** [Two live runs separated by a host restart](../runs/grading/) scored the original 0 and the repair 1. The edited test was rejected before execution and received no reward. Both admitted candidates ran in fresh networkless VMs as UID 65534. These results cover reviewed fixtures on one host. Broader case selection, arbitrary candidate isolation, interruption handling and independent reproduction remain open.

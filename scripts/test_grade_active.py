@@ -76,3 +76,21 @@ class ActiveGrade(unittest.TestCase):
                     active.reconcile(work, None, self.env, "driver", PIN, CLI)
                 driver.assert_not_called()
             self.assertFalse(os.path.lexists(work/"verdict.json"))
+
+    def test_recorded_active_interruptions(self):
+        from check_native_ledger import unique
+        folder = Path(__file__).resolve().parents[1]/"docs/runs/grading"
+        evidence = json.loads((folder/"active-021.json").read_bytes(), object_pairs_hook=unique)
+        reference = json.loads((folder/"functional-021.json").read_bytes(), object_pairs_hook=unique)
+        self.assertEqual(evidence["schema"], "tomo.active-grade.v1")
+        self.assertEqual(len({r["job"] for r in evidence["runs"]}), 3)
+        for cut, result in zip((14, 15, 19), evidence["runs"], strict=True):
+            self.assertRegex(result["job"], r"^[0-9a-f]{64}$")
+            expected = dict(cut=cut, job=result["job"], sigkill=True,
+                            retained_machines=1 if cut == 19 else 2, retained_disks=2,
+                            recorded_answers=1 if cut == 14 else 2, cli_empty_reads=2,
+                            ledger=dict(events=27 if cut == 14 else 28, operations=10,
+                                        generations=2, machines=2, disks=2, points=0),
+                            status="inconclusive" if cut == 14 else "graded",
+                            decisions=None if cut == 14 else reference["graded"]["decisions"])
+            self.assertEqual(live._encode(result), live._encode(expected))

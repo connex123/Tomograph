@@ -24,6 +24,22 @@ Each run covered 168 journal events, 64 operations, eight VMs, 16 disks and four
 
 **Public replay.** Run `cargo build --workspace --locked` and `python3 -m unittest discover -s scripts -p test_grade_flow.py`. The test verifies both sets of measurements, recomputes policy and scores, and compares the normalized reports. It substitutes synthetic provider IDs and a derived handoff digest. Rechecking the actual binding requires the private host journals.
 
+## Interrupted grading with live VMs
+
+[Three live recoveries](active-021.json) · [Tested revision](https://github.com/connex123/Tomograph/commit/9e0de2e357950850ef4fa9de1419152e0528ad39) · [Operator instructions](../../../adapters/virtax/README.md#recover-an-interrupted-grading-vm)
+
+Three fresh jobs ran the inspection controls and launched two grading VMs each. The driver terminated itself with SIGKILL at a different point in each job. The next process verified the private journal, checked the retained inventory and finished disposal without launching another grader.
+
+| Last committed event | VMs remaining | Disks remaining | Recorded trials | Outcome |
+|---|---:|---:|---:|---|
+| 14 · The second answer had arrived but had not been recorded | 2 | 2 | 1 | Inconclusive. No verdict for either candidate. |
+| 15 · Both answers recorded | 2 | 2 | 2 | Original 0, repair 1 |
+| 19 · Second VM removal acknowledged | 1 | 2 | 2 | Original 0, repair 1 |
+
+Each grading lifecycle used two journal generations and ten provider operations. The incomplete run closed with 27 records. The complete runs each closed with 28 and returned the same verdict on retry. Two CLI checks per job confirmed an empty lab after cleanup. Counts exclude the preceding inspection controls.
+
+The test in `scripts/test_grade_active.py` compares these decisions with the uninterrupted run and separately exercises synthetic SQLite histories. The public summary omits private ownership receipts. Recovery supports the three settled boundaries shown here. A provider request with an unknown outcome, a torn journal or a second interruption during active disposal requires separate reconciliation.
+
 ## Recovering a verdict after interruption
 
 [Recovery evidence](recovery-021.json) · [Tested revision](https://github.com/connex123/Tomograph/commit/84f60b595f614c47e92d39bde0800c905197902f) · [Resume instructions](../../../adapters/virtax/README.md#resume-a-closed-grade)
@@ -37,7 +53,7 @@ The live drill ran the controls again on Virtax 0.1.21. Once the two grading VMs
 
 The original scored 0, the repair scored 1 and the edited test was skipped with no reward. The grading lifecycle remained at 28 events and 10 operations. Recovery checked inventory and ran the external scoring CLI without requesting another VM.
 
-Run `python3 -m unittest discover -s scripts -p 'test_grade*.py'` after building the workspace. Local tests cover missing stdout, partial evidence, conflicting publications and concurrent writers. The public receipt digest identifies a private file. Verifying its original bytes requires the host evidence. The live drill covers process termination after teardown. Interruption during an active VM operation, power loss and external reward delivery remain outside this result.
+Run `python3 -m unittest discover -s scripts -p 'test_grade*.py'` after building the workspace. Local tests cover missing stdout, partial evidence, conflicting publications and concurrent writers. The public receipt digest identifies a private file. Verifying its original bytes requires the host evidence. This publication drill covers process termination after teardown. The separate active grading drill above covers three earlier boundaries. Neither establishes power-loss durability or exactly-once delivery to an external system.
 
 ## Local comparison
 

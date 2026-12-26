@@ -289,3 +289,24 @@ Resume takes the lab lock and uses the existing operator environment for read-on
 The private `verdict.json` holds the job digest and result. The resume response adds `created`, indicating whether this call published that file. A retry returns the same job and result. Consumers must deduplicate by job digest even if the first response was lost. This is a local file guarantee for a trusted operator directory. It does not guarantee exactly-once delivery to another system.
 
 For the destructive drill, invoke `infra/test_grade_crash.py` with the same root, live binary, scanner, digest and grader arguments as the scoped inspection command. Omit `--functional`. The harness kills its own child before publication, kills the recovery process after publication, then rechecks the verdict twice. Run only on an empty dedicated lab.
+
+### Recover an interrupted grading VM
+
+Use this command only on the exclusive lab with the original trusted build and endpoint. It can stop VMs and remove disks. It accepts three exact journal boundaries with no pending provider operation.
+
+| Last durable event | Expected resources | Recovery |
+|---|---|---|
+| 14 · Second VM running, only the first answer recorded | Both VMs and both disks | Dispose both pairs. No verdict. |
+| 15 · Both answers recorded | Both VMs and both disks | Dispose both pairs, then verify and score. |
+| 19 · Second VM removal acknowledged | First VM and both disks | Dispose the first VM and both disks, then verify and score. |
+
+```sh
+python3 infra/test_active_grade.py --root "$LAB_ROOT" --live-disposable "$LIVE" \
+  --grader "$PWD/target/debug/tomo" --scanner-sha256 "$SCANNER_SHA256" --recover "$JOB"
+```
+
+Use the private job name printed before grading. The controller holds the lab lock, verifies the two controls and handoff, compares SQLite to JSONL and checks inventory twice through the CLI. The Rust driver checks the original command history and two SDK snapshots, including role and run labels, machine placement, phase, boot disk and network isolation. Any extra machine, disk, Point or network blocks disposal. Keep the exclusive lock discipline throughout. Two observations cannot exclude an external writer.
+
+For a closed journal with both answers, use the separate `--resume-grade` command above. Do not retry a missing answer or infer a reward from a single completed candidate. If the history ends at an unsupported boundary, preserve the journal and reconcile it separately.
+
+To run the fault drill on a fresh empty lab, build the driver with `--features virtax-021,fault-drills` and replace `--recover "$JOB"` with `--drill "$SCANNER"`. The drill starts three independent jobs and sends SIGKILL to each grading driver at a different boundary. The first interruption occurs after the right guest answers and before the driver commits that answer.
