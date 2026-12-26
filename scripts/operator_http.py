@@ -27,7 +27,7 @@ def _decode(raw):
     if type(obj) is not dict or set(obj) != {"mode", "batch", "request_id"}:
         raise ValueError
     mode, batch, key = obj["mode"], obj["batch"], obj["request_id"]
-    if mode not in ("continuity", "correct", "buggy", "value"):
+    if mode not in ("continuity", "correct", "buggy", "value", "proof", "reset"):
         raise ValueError
     if type(batch) is not int or not 2 <= batch <= 10000:
         raise ValueError

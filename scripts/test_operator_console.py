@@ -1,5 +1,6 @@
 """Exercise the actual manager, lock and subprocess boundary with a fixture driver."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import fcntl
 import json
 from pathlib import Path
@@ -118,3 +119,59 @@ print({json.dumps(report)!r})
         for args in [("correct", True, "a"*32), ("bad", 3, "a"*32), ("value", 4, "../")]:
             self.assertFalse(self.manager.start(*args))
         self.assertEqual(self.manager.status()["state"], "idle")
+
+    def test_proof_requires_config(self):
+        self.assertFalse(self.manager.status()["proof_enabled"])
+        for mode in ("proof", "reset"):
+            self.assertFalse(self.manager.start(mode, 10, "b"*32))
+        with self.assertRaises(ValueError):
+            Manager(self.root, self.driver, worker=self.driver)
+        self.assertEqual(self.manager.status()["state"], "idle")
+
+    def test_proof_pair_and_replay(self):
+        import hashlib
+        import os
+        from unittest.mock import patch
+        if __package__:
+            from .test_operator_proof import SECRET, evidence, op
+        else:
+            from test_operator_proof import SECRET, evidence, op
+
+        vx = self.root / "vx"
+        vx.write_text('#!/usr/bin/python3\nimport json,sys\nprint(json.dumps({sys.argv[1]+"s": []}))')
+        vx.chmod(0o700)
+        worker = self.root / "worker"
+        worker.write_bytes(b"x" * 128)
+        pin = hashlib.sha256(worker.read_bytes()).hexdigest()
+        env = dict(VIRTAX_API="http://192.0.2.1:7400", VIRTAX_API_KEY="private-key")
+        with patch.dict(os.environ, env), patch.object(op.run_review, "WORKER", pin), \
+                patch.object(op.secrets, "token_bytes", return_value=SECRET):
+            self.manager = Manager(self.root, self.driver, worker=worker, vx=vx)
+            self.assertTrue(self.manager.status()["proof_enabled"])
+            for mode, flag in (("proof", "--review-proof"), ("reset", "--review-reset-control")):
+                rows, doc = evidence(mode == "reset")
+                write_fixture(self.root, rows)
+                self.install(f"""
+import sys, shutil
+assert sys.argv[1:] == [{flag!r}, "10", {str(worker)!r}, {pin!r}]
+assert sys.stdin.buffer.read() == bytes(range(32))
+for name in ("native.sqlite", "lab.jsonl"):
+    shutil.copy("../" + name, name)
+print({json.dumps(doc)!r})
+""")
+                key = ("e" if mode == "proof" else "f") * 32
+                self.assertTrue(self.manager.start(mode, 10, key))
+                status = self.finish()
+                self.assertEqual(status["state"], "complete")
+                self.assertEqual(status["progress"]["count"], len(rows))
+                self.assertEqual(status["result"]["transcript"], doc)
+                for private in ("private-", SECRET.hex(), str(self.root)):
+                    self.assertNotIn(private, json.dumps(status))
+                reopened = Manager(self.root, self.driver, worker=worker, vx=vx)
+                self.assertEqual(reopened.status(), status)
+                self.assertFalse(reopened.start(mode, 10, key))
+            with closing(self.manager.connect()) as db:
+                db.execute("UPDATE jobs SET result='{}' WHERE mode='reset'")
+            self.assertEqual(reopened.status()["state"], "blocked")
+            self.assertIsNone(reopened.status()["result"])
+            self.assertFalse(reopened.start("proof", 10, "1"*32))

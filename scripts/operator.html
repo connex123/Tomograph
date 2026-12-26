@@ -57,6 +57,14 @@ label{font-weight:600;font-size:14px}select,#batch,#run{width:100%}
 .score{font-size:31px;font-weight:720;letter-spacing:-1px;margin:10px 0}
 .ok{color:var(--green)}.warn{color:#a44225}
 footer{font-size:13px}
+.board .control{background:#4a4034;border-color:#dda864;color:#ffe1a7}
+#result .hash{display:block;overflow-wrap:anywhere;margin:5px 0;color:#496165}
+#result .sample{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+.sample b,.sample code{display:block}.sample code{font-weight:500;color:#496165}
+.sample>div:last-child{text-align:right}.sample .num{font-size:17px}
+#result .score{line-height:1.16}
+#result .eyebrow{display:block;margin-top:20px;color:#496165}
+#result .num{overflow-wrap:anywhere}
 @media(max-width:940px){.grid{grid-template-columns:1fr}#hint{min-height:0}.session label{width:100%}}
 @media(max-width:690px){.branches{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:12px}
 .branches:before,.branches .node:before,.origin .node:last-child:after{display:none}
@@ -76,7 +84,7 @@ footer{font-size:13px}
 <section class="panel" id="settings">
 <h2>New experiment</h2>
 <label for="mode">Workload</label>
-<select id="mode"><option value="continuity">Checkpoint continuity</option><option value="correct">First event per ID</option><option value="buggy">Count every event</option><option value="value">First event per value</option></select>
+<select id="mode"><option value="continuity">Checkpoint continuity</option><option value="proof" disabled>Continuity proof</option><option value="reset" disabled>Reset control</option><option value="correct">First event per ID</option><option value="buggy">Count every event</option><option value="value">First event per value</option></select>
 <p id="hint"></p>
 <label for="batch">Batch size · 2–10,000</label><input type="number" min="2" max="10000" step="1" required id="batch" value="17">
 <button class="primary" disabled id="run">Run live experiment</button>
@@ -85,6 +93,7 @@ footer{font-size:13px}
 <section class="board">
 <div class="flex"><small>Checkpoint lineage</small><span class="badge" id="state">Offline</span></div>
 <h2 id="current">Waiting for connection</h2>
+<p id="phase" role="status"></p>
 <div id="origin" class="origin"></div>
 <div id="branches" class="branches"></div>
 <div class="flex counters" id="counters"></div>
@@ -109,6 +118,8 @@ const $=id=>document.getElementById(id);
 function node(tag,text,cls=''){const el=document.createElement(tag);el.className=cls;el.textContent=text;return el}
 const hints={
  continuity:'Restore three workers from a Point and compare them with a cold disk boot.',
+ proof:'Challenge the restored workers and compare their memory, disk markers and responses with a cold boot.',
+ reset:'Negative control. Reset A after its write. Its disk marker should survive while its in-memory sum disappears.',
  correct:'Ignore retried event IDs. Distinct IDs with equal values still count.',
  buggy:'Count retries twice. This negative control should fail duplicate handling.',
  value:'Deduplicate by value. This should undercount distinct IDs with equal values.'
@@ -116,17 +127,42 @@ const hints={
 function message(text,error=false){$('message').textContent=text;$('message').className=error?'warn':''}
 const fmt=x=>Number.isFinite(x)?x.toLocaleString('en-US'):'—';
 let token='',epoch=0,active=null,posting=false,online=false,waiting=false,report=null,timer=null,uncertain=false;
+const proofMode=m=>m==='proof'||m==='reset';
 function controls(){
+ const enabled=active?.proof_enabled===true;
+ for(const opt of $('mode').options)if(proofMode(opt.value))opt.disabled=!enabled;
+ const unavailable=proofMode($('mode').value)&&!enabled;
+ $('hint').textContent=unavailable?'Proof workloads require an operator with proof mode enabled.':hints[$('mode').value];
  $('token').hidden=!!token;$('connect').textContent=token?'Disconnect':'Connect';
- $('run').disabled=!online||posting||uncertain||!['idle','complete'].includes(active?.state)||!$('batch').validity.valid;
+ $('run').disabled=unavailable||!online||posting||uncertain||!['idle','complete'].includes(active?.state)||!$('batch').validity.valid;
  $('download').disabled=!report;
  $('link').textContent=online?'Connected':token?'Reconnecting':'Disconnected';
 }
-function lineage(mode,p){
- const cold=mode==='continuity',roles=cold?['Fork A','Fork B','Cold C','Restore D']:['Fork A','Fork B'];
+const names={parent:'Parent',A:'Fork A',B:'Fork B',C:'Cold C',D:'Restore D'};
+function samples(doc){
+ const latest=new Map();
+ for(const [role,label] of Object.entries(names)){
+  const machine=doc.machines?.find(m=>m.role===role);
+  if(!machine?.id)continue;
+  for(const obs of doc.observations??[]){
+   if(obs.machine===machine.id&&Number.isSafeInteger(obs.seq)&&obs.seq>(latest.get(label)?.seq??0))latest.set(label,obs)
+  }
+ }
+ return latest
+}
+function lineage(mode,p,r){
+ const cold=mode==='continuity'||proofMode(mode),roles=cold?['Fork A','Fork B','Cold C','Restore D']:['Fork A','Fork B'];
+ const observed=r?.schema==='tomo.operator.proof.v1'?samples(r.transcript):null;
  function tile(role){
   const el=node('div','','node'+(p?.seen?.includes(role)?' ready':''));
-  el.append(node('b',role),node('p',p?.nodes?.[role]??'Waiting'));return el
+  el.append(node('b',role));
+  const sample=observed?.get(role);
+  if(sample){
+   const empty=sample.response?.status==='empty';
+   if(empty)el.classList.add('control');
+   el.append(node('p',empty?'Memory empty':'Sum '+fmt(sample.response?.sum)),node('small','Record '+fmt(sample.seq)));
+  }else el.append(node('p',p?.nodes?.[role]??'Waiting'));
+  return el
  }
  $('origin').replaceChildren(tile('Parent'),tile('Point'));
  $('branches').style.setProperty('--count',roles.length);
@@ -135,18 +171,55 @@ function lineage(mode,p){
  for(const [k,v] of Object.entries({Records:p?.count,Receipts:p?.receipts,Unmatched:p?.pending,Failures:p?.failures})){
   const el=node('div','');el.append(node('small',k),node('b',fmt(v)));$('counters').append(el)
  }
+ $('phase').textContent=p?.status??'';
  const feed=$('feed');feed.replaceChildren();
  for(const [ms,role,label,stage] of p?.events??[]){
   const el=node('div','','row');
   el.append(node('code',fmt(ms)+' ms'),node('span',role+' · '+label),node('code',stage,['intent','observed','receipt'].includes(stage)?'ok':'warn'));feed.append(el)
  }
  if(!feed.childElementCount)feed.append(node('p','Waiting for the first journal record.'));
- $('note').textContent=p?.invalid?'Journal inconsistent. Review the lab before proceeding.':p?.pending?'An unmatched intent may be in flight or unresolved.':p?.final?'Driver observed two empty inventory reads. Consult the run verdict separately.':'Highlighted nodes reached readiness. Times come from the lifecycle journal.'
+ $('note').textContent=observed?'Latest public observations by machine. Cold C booted from a disk copy. D restored after both branch writes.':p?.invalid?'Journal inconsistent. Review the lab before proceeding.':p?.pending?'An unmatched intent may be in flight or unresolved.':p?.final?'Driver observed two empty inventory reads. Consult the run verdict separately.':'Highlighted nodes reached readiness. Times come from the lifecycle journal.'
+}
+function proofEvidence(r,out,row){
+ const d=r.transcript??{},observed=samples(d),inv=d.inventory;
+ const clean=inv?.cleanup_complete===true&&Array.isArray(inv.after)&&!inv.after.length;
+ const reset=r.reset===true,base=r.batch*(r.batch+1)/2;
+ let pass=clean&&d.schema==='tomograph/continuity/v1'&&d.source==='recorded'&&d.n===r.batch&&Number.isInteger(r.batch)&&typeof r.reset==='boolean'&&d.expired_waits===0;
+ const entries=[];
+ for(const [role,name] of Object.entries(names)){
+  const sample=observed.get(name),v=sample?.response;
+  const cold=role==='C',lost=reset&&role==='A',empty=cold||lost;
+  const suffix=['A','B'].includes(role)?'-'+role:'';
+  const marker=v?.marker===d.marker+suffix;
+  const expected=d.expected?.[role==='A'?2:1];
+  const valid=marker&&v?.n===r.batch&&sample?.nonce===d.nonces?.[cold?0:1]&&
+   (empty?v?.status==='empty'&&v.sum===null&&v.digest===null:
+    v?.status==='ready'&&v.sum===base+Number(role==='A')&&typeof expected==='string'&&v.digest===expected);
+  pass=pass&&valid;
+  const line=node('div','','row sample'),left=node('div',''),right=node('div','');
+  left.append(node('b',name),node('code',(cold?'Cold sample':'Final')+' · #'+fmt(sample?.seq)));
+  const value=!v?'No sample':v.status==='empty'?'Empty':fmt(v.sum);
+  right.append(node('b',value,'num '+(!valid||lost?'warn':'ok')),
+   node('code',!valid?'Check response':(suffix?'Marker '+role:'Original marker')+' · '+(empty?'No digest':'Digest matched')));
+  line.append(left,right);entries.push(line)
+ }
+ out.append(node('small',reset?'Negative control':'Continuity proof','eyebrow'),
+  node('div',!pass?'Review required':reset?'Reset detected in A':'Continuity verified','score '+(pass&&!reset?'ok':'warn')),
+  node('p',!pass?'The observations or cleanup evidence need review.':reset?
+   'A kept its disk marker but lost its sum after reset. The continuity check failed as expected.':
+   'A added one to its sum. B kept the original sum with its own disk marker. The late restore D matched the parent.'));
+ row('Original sum · '+fmt(r.batch)+' items',fmt(base));
+ out.append(...entries,node('p','C is the cold boot sample. The other four readings use the final challenge. Digest matches compare responses with the recorded expectations.'));
+ row('Journal records',fmt(r.events));
+ row('Build / rules',r.build+' / '+fmt(r.rules));
+ row('Final inventory',clean?'Empty':'Unconfirmed',clean?'ok':'warn');
+ out.append(node('small','Original transcript SHA-256','eyebrow'),node('code',r.transcript_sha256,'hash'))
 }
 function evidence(r,state){
  const out=$('result');out.replaceChildren();
  if(!r){out.append(node('p',state==='blocked'?'Lab blocked. Check the private driver log and reconcile inventory before retrying.':state==='running'?'Collecting observations. Wait for the final verdict.':'No completed report available.'));return}
  function row(label,value,cls=''){const el=node('div','','row');el.append(node('span',label),node('b',value,'num '+cls));out.append(el)}
+ if(r.schema==='tomo.operator.proof.v1'){proofEvidence(r,out,row);return}
  const ok=r.inventory_empty===true;
  if(r.schema==='tomo.live.v1'){
   const w=r.witness??{},t=r.timings_ms??{};
@@ -177,7 +250,7 @@ function draw(s){
  $('state').textContent=s?.state??'Offline';
  $('state').classList.toggle('warn',s?.state==='blocked');
  $('current').textContent=!s?'Waiting for connection':s.state==='idle'?'Ready for a run':($('mode').querySelector('option[value="'+(Object.hasOwn(hints,mode)?mode:'continuity')+'"]').textContent+' · '+fmt(s.batch)+' items');
- lineage(mode,s?.progress);
+ lineage(mode,s?.progress,s?.result);
  report=s?.result??null;
  evidence(report,s?.state);controls()
 }
@@ -212,7 +285,7 @@ $('connect').onclick=()=>{
  if(!token){message('Enter the operator token first.',true);return}
  message('Checking lab status…');controls();poll()
 };
-$('mode').onchange=()=>{$('hint').textContent=hints[$('mode').value];if(!active||active.state==='idle')lineage($('mode').value,null)};
+$('mode').onchange=()=>{controls();if(!active||active.state==='idle')lineage($('mode').value,null)};
 $('batch').oninput=controls;
 $('run').onclick=async()=>{
  if($('run').disabled||!$('batch').reportValidity())return;

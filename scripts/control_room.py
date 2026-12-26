@@ -30,6 +30,7 @@ CREATES = {"import_image": "disk", "copy_disk": "disk", "boot": "machine",
            "restore": "machine", "capture": "point"}
 CLEANUP = {"stop": "machine", "remove_machine": "machine", "remove_disk": "id", "remove_point": "id"}
 OBSERVED = {"inventory", "disk_ready", "point_ready", "running", "final_inventory"}
+PROOF_OBSERVATIONS = {"prepared", "query", "write_a", "write_b", "reset_a", "cold_final"}
 LIMIT = 2 * 1024 * 1024
 
 
@@ -40,7 +41,7 @@ def unique(pairs):
     return record
 
 
-def summarize(raw, age=0, *, submission=False):
+def summarize(raw, age=0, *, submission=False, proof=False):
     """Only constants, counters and elapsed times leave this boundary."""
     nodes = {name: "Waiting" for name in [ROLES["parent"], "Point", *list(ROLES.values())[1:]]}
     if submission:
@@ -52,6 +53,7 @@ def summarize(raw, age=0, *, submission=False):
     final = invalid = baseline = False
     tail = bool(raw and not raw.endswith(b"\n"))
     lines = raw.split(b"\n")[:-1]
+    lifecycle = []
     for line in lines:
         try:
             record = json.loads(line, object_pairs_hook=unique)
@@ -63,7 +65,7 @@ def summarize(raw, age=0, *, submission=False):
                 invalid = True
             elapsed = stamp
             if stage == "observed":
-                if action not in OBSERVED:
+                if action not in OBSERVED and not (proof and action in PROOF_OBSERVATIONS):
                     raise ValueError
             elif stage not in ("intent", "receipt", "failed", "unknown", "error") or action not in CREATES | CLEANUP:
                 raise ValueError
@@ -83,6 +85,10 @@ def summarize(raw, age=0, *, submission=False):
                     if (build, rules) != (d["build"], d["rules"]):
                         raise ValueError
                     final = True
+            elif proof and action in PROOF_OBSERVATIONS:
+                role = owners[d["machine"]]
+                if bindings[role, "machine"] != d["machine"] or d["machine"] in removed:
+                    raise ValueError
             elif action in CLEANUP:
                 target = d[CLEANUP[action]]
                 role = owners[target]
@@ -146,6 +152,10 @@ def summarize(raw, age=0, *, submission=False):
             if role in nodes and action != "remove_disk":
                 nodes[role] = label if stage == "observed" else f"{label} · {stage}"
             events.append([round(stamp / 1000, 2), role, label, stage])
+            # Only the proof verifier can accept the worker answers. The
+            # progress view projects fixed labels and checks resource order.
+            if action not in PROOF_OBSERVATIONS:
+                lifecycle.append([role, label, stage])
         except (KeyError, ValueError, TypeError, RecursionError):
             invalid = True
 
@@ -154,7 +164,7 @@ def summarize(raw, age=0, *, submission=False):
     elif final and (tail or pending or not baseline or removed != set(owners) or seen != set(nodes)):
         status = "Incomplete lifecycle"
     elif final:
-        transitions = [event[1:] for event in events]
+        transitions = lifecycle
         stopped = {role for role, action, _ in transitions if action == "Stop"}
         modes = ("serial", "parallel") if submission else ("continuity",)
         for mode in modes:
@@ -174,7 +184,7 @@ def summarize(raw, age=0, *, submission=False):
                 invalid=invalid, final=final, partial=tail, elapsed_ms=round(elapsed/1000, 2))
 
 
-def snapshot(path, *, submission=False):
+def snapshot(path, *, submission=False, proof=False):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         with os.fdopen(fd, "rb") as file:
@@ -184,11 +194,11 @@ def snapshot(path, *, submission=False):
             raw = file.read(LIMIT + 1)
             if len(raw) > LIMIT:
                 raise ValueError
-            return summarize(raw, time.time() - meta.st_mtime, submission=submission)
+            return summarize(raw, time.time() - meta.st_mtime, submission=submission, proof=proof)
     except FileNotFoundError:
-        return summarize(b"", submission=submission)
+        return summarize(b"", submission=submission, proof=proof)
     except (OSError, ValueError):
-        return {**summarize(b"", submission=submission), "status": "Journal unavailable", "invalid": True}
+        return {**summarize(b"", submission=submission, proof=proof), "status": "Journal unavailable", "invalid": True}
 
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">

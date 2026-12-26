@@ -1,6 +1,6 @@
 # Rust worker continuity proof
 
-This standalone experiment runs trusted code on a private disposable Virtax lab. The operator console still runs the older BusyBox control. Keep the two results separate. A new proof uses the pinned BusyBox image as a bootstrap, then transfers a reviewed static Rust executable into the parent by binary stdin and verifies its SHA-256 inside the guest. No registry push is needed.
+This standalone experiment runs trusted code on a private disposable Virtax lab. The [operator console](../../scripts/operator.md#rust-continuity-controls) supports this proof on Virtax 0.1.21 alongside the older BusyBox control. A new proof uses the pinned BusyBox image as a bootstrap, then transfers a reviewed static Rust executable into the parent by binary stdin and verifies its SHA-256 inside the guest. No registry push is needed.
 
 ## Build
 
@@ -47,7 +47,7 @@ run_proof --live-proof 4093
 run_proof --live-reset-control 137
 ```
 
-Independently list machines, disks, Points and networks after each run before reusing the lab. Preserve the private lab.jsonl on any interruption. It contains raw IDs and additional proof events outside the older console viewer's schema. An ambiguous outcome requires manual inventory reconciliation. Never retry solely because the driver timed out.
+Independently list machines, disks, Points and networks after each run before reusing the lab. Preserve the private lab.jsonl on any interruption. It contains raw IDs and additional proof events that must stay private. An ambiguous outcome requires manual inventory reconciliation. Never retry solely because the driver timed out.
 
 ## What the verifier sees
 

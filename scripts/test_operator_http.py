@@ -76,7 +76,8 @@ class Operator(unittest.TestCase):
         self.assertEqual((code, json.loads(body)), (200, {"running": False}))
 
     def test_valid_modes_and_conflict(self):
-        for mode, n in [("correct", 2), ("value", 10000), ("buggy", 17), ("continuity", 33)]:
+        for mode, n in [("correct", 2), ("value", 10000), ("buggy", 17), ("continuity", 33),
+                        ("proof", 137), ("reset", 317)]:
             code, _, body = self.request(body=command(mode, n))
             self.assertEqual((code, json.loads(body)), (202, {"accepted": True}))
             self.manager.start.assert_called_with(mode, n, KEY)

@@ -27,6 +27,28 @@ Open http://127.0.0.1:8766/ and paste the one-session key from the host's privat
 
 Choose checkpoint continuity with batch 17 first. Then try the three retry policies with batch 10000. Connect reads status. Run live experiment starts a job. Each policy compares against a baseline under the driver's resource admission checks. The result download contains the validated public projection. Private logs, receipts, job directories and SQLite history stay on the lab volume. Monitor free space between sessions.
 
+## Rust continuity controls
+
+On the pinned Virtax 0.1.21 lab, install the reviewed [Rust worker](../adapters/virtax/PROOF.md) and the matching driver. Supply the absolute worker and vx paths only at startup. Use the complete scripts directory from the same revision. The worker must match `WORKER` in [run_review.py](run_review.py). A different compiler or build can produce different bytes. Review such a build separately before changing that pin.
+
+```sh
+python3 scripts/operator_console.py --root "$LAB_ROOT" --live-disposable "$LIVE" \
+  --worker "$WORKER" --vx "$VX"
+```
+
+After connecting, choose **Continuity proof** and enter a batch size. Compare the parent, A, B, cold boot C and late restore D. A should be one above the parent while B and D retain the original sum. C has no sum. Select **Reset control** with the same batch to run a separate negative control. A should now retain its disk marker but lose its sum. The two modes are disabled when the paths are omitted. Checkpoint continuity still runs the older BusyBox experiment.
+
+The operator sends a fresh 32-byte challenge over stdin and independently checks the answers before accepting the run. It verifies empty CLI inventories before and after execution, the native SQLite journal, the JSONL projection and the public transcript. The browser shows the first cold sample. The verifier also checks the final cold response privately. The download includes the public transcript and the hash of its original bytes. Reformatting JSON changes that hash.
+
+Restart checks compare the stored result with the reconstructed transcript, private review digest and saved inventories. The challenge is discarded, so replay cannot recompute secret-dependent answers. The digest detects accidental changes and provides no signature against a writer with access to the entire private directory. A failed or interrupted proof blocks further launches until manual reconciliation.
+
+With the console stopped, use this pair to test the real HTTP path, challenge checks, independent cleanup and replay refusal.
+
+```sh
+python3 infra/test_operator_live.py --root "$LAB_ROOT" --live-disposable "$LIVE" \
+  --worker "$WORKER" --vx "$VX" --batch 317
+```
+
 ## Failure handling
 
 All writers must use the same native.lock. The lock coordinates cooperating local processes. An accepted request ID remains reserved across restarts. A fresh ID represents a new experiment, even for identical inputs. If a response is lost, reconnect and inspect status before starting another run. The latest job is the only one displayed.
