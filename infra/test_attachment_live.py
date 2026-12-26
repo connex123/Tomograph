@@ -13,8 +13,12 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from check_native_ledger import private, verify_records
 if __package__:
+    from .grade_evidence import closed_grade
+    from .grade_store import publish
     from .test_live_crash import cli_env, inventory, require, unique
 else:
+    from grade_evidence import closed_grade
+    from grade_store import publish
     from test_live_crash import cli_env, inventory, require, unique
 
 
@@ -170,22 +174,94 @@ def score(handoff, trials, grader):
 
 
 def grade_result(work, handoff, grader):
-    counts, rows = verify_records(work)
-    require(counts == dict(events=28, operations=10, generations=1, machines=2, disks=2, points=0),
-            "unexpected grading lifecycle")
-    trials = [row["details"] for row in rows if row["action"] == "grade_trial"]
-    path = work / "report.json"
+    return closed_grade(work, handoff, grader)
+
+
+def _digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _job(root, name):
+    require(isinstance(name, str) and re.fullmatch(r"attachment-[a-z0-9_]{8}", name),
+            "invalid private job name")
+    path = root / name
+    private(path, directory=True)
+    return path
+
+
+def _read_job(path):
     private(path)
-    require(path.stat().st_size <= 4096, "oversize grade report")
-    report = json.loads(path.read_bytes(), object_pairs_hook=unique)
-    require(_encode(report) == _encode(dict(schema="tomo.grade.v1", trials=trials, inventory_empty=True)),
-            "grade report disagrees with journal")
-    return dict(report=report, ledger=counts, decisions=score(handoff, trials, grader))
+    require(path.stat().st_size <= 2048 and path.stat().st_mode & 0o777 == 0o400,
+            "invalid job receipt")
+    return path.read_bytes()
 
 
-def execute(root, lock, env, command, payload=None):
+def _intent(work, source, negative, pin, grader, env):
+    require(len({work, source, negative}) == 3, "reused job directory")
+    for path in (work, source, negative):
+        require(_job(work.parent, path.name) == path, "unrelated job directory")
+    receipts = []
+    for path in (source, negative):
+        receipts.append(_digest(_encode(verified_handoff(path, pin))))
+    require(receipts[0] != receipts[1], "repeated control")
+    with grader.open("rb") as stream:
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+        binary = digest.hexdigest()
+    return _encode(dict(schema="tomo.grade-intent.v1", work=work.name, source=source.name,
+                        negative=negative.name, handoffs=receipts, scanner=pin, grader=binary,
+                        endpoint=_digest(env["VIRTAX_API"].encode())))
+
+
+def reserve(work, source, negative, pin, grader, env):
+    """One grade attempt per inspected pair. Never repeat a provider call on resume."""
+    raw = _intent(work, source, negative, pin, grader, env)
+    parent = os.open(work.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(parent)
+    finally:
+        os.close(parent)
+    require(publish(work, "intent.json", raw), "grade already reserved")
+    require(publish(source, "grade.json", raw), "source already reserved")
+    print(f"Private grading job {work.name}", file=sys.stderr, flush=True)
+
+
+def finish(work, pin, grader, env, *, repair):
+    """Rebuild the verdict under the exclusive lab lock, without a VM operation."""
+    raw = _read_job(work / "intent.json")
+    intent = json.loads(raw, object_pairs_hook=unique)
+    source = _job(work.parent, intent["source"])
+    negative = _job(work.parent, intent["negative"])
+    require(raw == _read_job(source / "grade.json")
+            and raw == _intent(work, source, negative, pin, grader, env), "job identity changed")
+    controls = []
+    for path, expected in ((source, "allow"), (negative, "reject")):
+        policy = policy_check(path, pin, grader)
+        require(policy["right"]["policy"] == expected, "wrong control")
+        controls.append(dict(check(path, pin), policy=policy, cli_empty_reads=2))
+    handoff = verified_handoff(source, pin)
+    graded = closed_grade(work, handoff, grader, repair=repair)
+    for _ in range(2):
+        require(not any(inventory(env).values()), "resources remain")
+    result = dict(schema="tomo.functional.v1", control=controls[0], tamper=controls[1],
+                  graded=dict(graded, cli_empty_reads=2))
+    receipt = dict(schema="tomo.grade-receipt.v1", job=_digest(raw), result=result)
+    created = publish(work, "verdict.json", _encode(receipt))
+    return dict(receipt, created=created)
+
+
+def resume(root, name, pin, grader):
+    private(root, directory=True)
+    with (root / "native.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return finish(_job(root, name), pin, grader, cli_env(), repair=True)
+
+
+def execute(root, lock, env, command, payload=None, *, work=None):
     require(not any(inventory(env).values()), "lab is not empty")
-    work = Path(tempfile.mkdtemp(prefix="attachment-", dir=root))
+    if work is None:
+        work = Path(tempfile.mkdtemp(prefix="attachment-", dir=root))
     try:
         with (work / "report.json").open("xb") as out, (work / "driver.log").open("xb") as log:
             done = subprocess.run(command, cwd=work, pass_fds=(lock.fileno(),),
@@ -222,14 +298,14 @@ def run(root, binary, scanner=None, pin=None, grader=None, functional=False):
         source, control = inspect(False)
         if not functional:
             return control
-        _, tamper = inspect(True)
+        negative, _ = inspect(True)
         handoff = verified_handoff(source, pin)
         payload = _encode(grade_request(handoff))
-        work = execute(root, lock, env, [binary, "--live-grade"], payload)
+        work = Path(tempfile.mkdtemp(prefix="attachment-", dir=root))
+        reserve(work, source, negative, pin, grader, env)
+        execute(root, lock, env, [binary, "--live-grade"], payload, work=work)
         try:
-            graded = grade_result(work, verified_handoff(source, pin), grader)
-            return dict(schema="tomo.functional.v1", control=control, tamper=tamper,
-                        graded=dict(graded, cli_empty_reads=2))
+            return finish(work, pin, grader, env, repair=False)["result"]
         except Exception:
             sys.exit(f"Grading verification failed. Inspect private {work.name} before retry.")
 
@@ -237,12 +313,27 @@ def run(root, binary, scanner=None, pin=None, grader=None, functional=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--live-disposable", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--live-disposable", type=Path)
+    mode.add_argument("--resume-grade", metavar="JOB", help="finish a closed private grading job")
     parser.add_argument("--scanner", type=Path)
     parser.add_argument("--scanner-sha256", dest="pin")
     parser.add_argument("--grader", type=Path, help="trusted tomo CLI from the same build")
     parser.add_argument("--functional", action="store_true", help="run both controls and grade the admitted pair")
     args = parser.parse_args()
+    if not all(os.environ.get(k) for k in ("VIRTAX_API", "VIRTAX_API_KEY")):
+        parser.error("Dedicated host and credentials required")
+    os.umask(0o077)
+    if args.resume_grade is not None:
+        if (args.functional or args.scanner or not args.grader
+                or not re.fullmatch("[a-f0-9]{64}", args.pin or "")):
+            parser.error("Resume requires --grader and --scanner-sha256 only")
+        try:
+            print(json.dumps(resume(args.root.resolve(strict=True), args.resume_grade, args.pin,
+                                    args.grader.resolve(strict=True))))
+        except Exception:
+            sys.exit("Cannot verify a closed grading job. Reconcile the private evidence before retry.")
+        sys.exit(0)
     if args.functional and args.scanner is None:
         parser.error("Functional trials require scoped inspection")
     if (args.grader is None) != (args.scanner is None):
@@ -252,8 +343,5 @@ if __name__ == "__main__":
     if args.scanner is not None:
         args.scanner = args.scanner.resolve(strict=True)
         args.grader = args.grader.resolve(strict=True)
-    if not all(os.environ.get(k) for k in ("VIRTAX_API", "VIRTAX_API_KEY")):
-        parser.error("Dedicated host and credentials required")
-    os.umask(0o077)
     print(json.dumps(run(args.root.resolve(strict=True), args.live_disposable.resolve(strict=True),
                          args.scanner, args.pin, args.grader, args.functional)))
