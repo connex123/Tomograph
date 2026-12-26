@@ -272,3 +272,20 @@ Append `--functional` to the scoped inspection command above. Keep the lab exclu
 3. After teardown and empty inventory checks, import two fresh Python boot disks. Each VM receives one reviewed solution, its digest and the same cases. The launcher clears its environment, drops groups and privileges, sets resource limits and runs a new Python process per case. The grader outside the VMs computes the verdicts.
 
 The driver accepts only the two compiled-in sources and the pinned batch 317 cases. Each grade observation carries the digest of the verified handoff. The controller recomputes that binding before scoring. Keep private journals and handoffs for reconciliation if any phase fails. A missing report, inconsistent receipt or unexpected decision fails qualification. This drill does not admit arbitrary submissions.
+
+### Resume a closed grade
+
+Functional runs print a private job name on stderr before launching either grader VM. The driver writes the grading intent in that directory and reserves the same attempt in the original inspection directory. Keep the lab on a local Linux filesystem supporting `O_TMPFILE`, directory fsync and procfs. Keep the controller files, original grader binary, scanner digest and private evidence together.
+
+If the controller stops before returning the final decision, use that job name on the same exclusive lab.
+
+```sh
+python3 infra/test_attachment_live.py --root "$LAB_ROOT" --resume-grade "$JOB" \
+  --grader "$PWD/target/debug/tomo" --scanner-sha256 "$SCANNER_SHA256"
+```
+
+Resume takes the lab lock and uses the existing operator environment for read-only inventory checks. It never starts a VM or performs cleanup. It checks both inspection journals, policies, the grader binary digest, endpoint, grading trials, cleanup receipts and final inventory. Only a missing or zero-length grading report can be reconstructed in memory. A nonempty inconsistent report, partial journal, conflicting verdict or remaining resources block publication. Preserve the work directory for reconciliation in those cases.
+
+The private `verdict.json` holds the job digest and result. The resume response adds `created`, indicating whether this call published that file. A retry returns the same job and result. Consumers must deduplicate by job digest even if the first response was lost. This is a local file guarantee for a trusted operator directory. It does not guarantee exactly-once delivery to another system.
+
+For the destructive drill, invoke `infra/test_grade_crash.py` with the same root, live binary, scanner, digest and grader arguments as the scoped inspection command. Omit `--functional`. The harness kills its own child before publication, kills the recovery process after publication, then rechecks the verdict twice. Run only on an empty dedicated lab.

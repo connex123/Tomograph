@@ -20,9 +20,24 @@ Each run used three independent lifecycles on the same dedicated host.
 
 Each run covered 168 journal events, 64 operations, eight VMs, 16 disks and four Points. Two CLI inventory reads after each lifecycle found the lab empty. Both grade observations shared a handoff digest within a run. The digest changed across runs because the private Point and disk receipts changed.
 
-**Reading the reports.** The control and tamper policy sections describe admission before execution. The final results are in `graded.decisions`. The grader reports `mode: offline` because it scores recorded answers without accessing the provider. Those answers came from the live VMs. Only the two pinned, reviewed Python solutions and one fixed batch are covered. This trial does not establish arbitrary-code isolation, general filesystem coverage or recovery from interrupted grading.
+**Reading the reports.** The control and tamper policy sections describe admission before execution. The final results are in `graded.decisions`. The grader reports `mode: offline` because it scores recorded answers without accessing the provider. Those answers came from the live VMs. Only the two pinned, reviewed Python solutions and one fixed batch are covered. This trial does not establish arbitrary-code isolation or general filesystem coverage.
 
 **Public replay.** Run `cargo build --workspace --locked` and `python3 -m unittest discover -s scripts -p test_grade_flow.py`. The test verifies both sets of measurements, recomputes policy and scores, and compares the normalized reports. It substitutes synthetic provider IDs and a derived handoff digest. Rechecking the actual binding requires the private host journals.
+
+## Recovering a verdict after interruption
+
+[Recovery evidence](recovery-021.json) · [Tested revision](https://github.com/connex123/Tomograph/commit/84f60b595f614c47e92d39bde0800c905197902f) · [Resume instructions](../../../adapters/virtax/README.md#resume-a-closed-grade)
+
+The live drill ran the controls again on Virtax 0.1.21. Once the two grading VMs had been removed and the grading journal had closed, the harness interrupted the controller twice.
+
+| Interruption | Observation |
+|---|---|
+| SIGKILL before publishing the verdict | No verdict file existed. The next process rechecked the two controls, trial bindings and cleanup evidence before publishing. |
+| SIGKILL after publication, before returning the result | Two subsequent retries reported an existing verdict. Both read identical bytes from the same inode with unchanged status-change time. |
+
+The original scored 0, the repair scored 1 and the edited test was skipped with no reward. The grading lifecycle remained at 28 events and 10 operations. Recovery checked inventory and ran the external scoring CLI without requesting another VM.
+
+Run `python3 -m unittest discover -s scripts -p 'test_grade*.py'` after building the workspace. Local tests cover missing stdout, partial evidence, conflicting publications and concurrent writers. The public receipt digest identifies a private file. Verifying its original bytes requires the host evidence. The live drill covers process termination after teardown. Interruption during an active VM operation, power loss and external reward delivery remain outside this result.
 
 ## Local comparison
 

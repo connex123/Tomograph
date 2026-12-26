@@ -110,3 +110,24 @@ printf '{"%ss":[]}\\n' "$1"
         self.assertEqual(report["unchanged_replays"], 2)
         self.assertEqual(report["decisions"]["right"]["reward"], 1)
         self.assertEqual(len(list(self.root.glob("*/verdict.json"))), 1)
+
+    def test_recorded_recovery_matches_functional_controls(self):
+        from check_native_ledger import unique
+        folder = ROOT/"docs/runs/grading"
+        data = json.loads((folder/"recovery-021.json").read_bytes(), object_pairs_hook=unique)
+        reference = json.loads((folder/"functional-021.json").read_bytes(), object_pairs_hook=unique)
+        self.assertEqual(data["schema"], "tomo.grade-recovery.v1")
+        self.assertEqual(data["cuts"], ["before_publication", "after_publication"])
+        self.assertEqual(data["unchanged_replays"], 2)
+        self.assertEqual(data["verdict_records"], 1)
+        self.assertEqual(data["grade_ledger"], reference["graded"]["ledger"])
+        self.assertEqual(data["decisions"], reference["graded"]["decisions"])
+        self.assertEqual(data["tamper"], reference["tamper"]["policy"]["right"])
+        for key in ("job", "receipt_sha256"):
+            self.assertRegex(data[key], r"^[0-9a-f]{64}$")
+        hands = {trial["handoff_sha256"] for trial in data["trials"]}
+        self.assertEqual(len(hands), 1)
+        self.assertRegex(next(iter(hands)), r"^[0-9a-f]{64}$")
+        for trial, baseline in zip(data["trials"], reference["graded"]["report"]["trials"], strict=True):
+            self.assertNotEqual(trial.pop("handoff_sha256"), baseline.pop("handoff_sha256"))
+            self.assertEqual(trial, baseline)

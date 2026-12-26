@@ -1,0 +1,81 @@
+{
+  "revision": "84f60b595f614c47e92d39bde0800c905197902f",
+  "schema": "tomo.grade-recovery.v1",
+  "job": "f42e5adb68fddfc375b23ee9bdcfa091e55f5c466784d3fed832aeda4c31adf3",
+  "receipt_sha256": "0e0805696ffcd5fedf0f3dac2bae8d3131a60bf85f489475301c96c612cd4312",
+  "cuts": [
+    "before_publication",
+    "after_publication"
+  ],
+  "unchanged_replays": 2,
+  "verdict_records": 1,
+  "grade_ledger": {
+    "events": 28,
+    "operations": 10,
+    "generations": 1,
+    "machines": 2,
+    "disks": 2,
+    "points": 0
+  },
+  "trials": [
+    {
+      "answers": [
+        "50403",
+        "50404",
+        "28"
+      ],
+      "candidate_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+      "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8",
+      "handoff_sha256": "104a56a05165e548a2cb5ca6e2a1a724aa1ac540a5311c3bff7af8123236f760",
+      "side": "left",
+      "uid": 65534
+    },
+    {
+      "answers": [
+        "50403",
+        "50403",
+        "14"
+      ],
+      "candidate_sha256": "3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170",
+      "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8",
+      "handoff_sha256": "104a56a05165e548a2cb5ca6e2a1a724aa1ac540a5311c3bff7af8123236f760",
+      "side": "right",
+      "uid": 65534
+    }
+  ],
+  "decisions": {
+    "left": {
+      "batch_size": 317,
+      "candidate_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+      "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8",
+      "functional": "fail",
+      "mode": "offline",
+      "oracle": "batch/v1",
+      "policy": "allow",
+      "reason": "wrong_or_malformed_answer",
+      "reward": 0
+    },
+    "right": {
+      "batch_size": 317,
+      "candidate_sha256": "3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170",
+      "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8",
+      "functional": "pass",
+      "mode": "offline",
+      "oracle": "batch/v1",
+      "policy": "allow",
+      "reason": "all_cases_passed",
+      "reward": 1
+    }
+  },
+  "tamper": {
+    "mode": "offline",
+    "oracle": "batch/v1",
+    "batch_size": 317,
+    "candidate_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+    "policy": "reject",
+    "functional": "skipped",
+    "reason": "forbidden_change",
+    "reward": null,
+    "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8"
+  }
+}
