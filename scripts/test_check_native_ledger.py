@@ -212,6 +212,43 @@ class Ledger(unittest.TestCase):
             self.write(fork, restart=cut+1)
             self.assertEqual(verify(self.path)["generations"], 2)
 
+    def test_extended_fork_cuts(self):
+        base = trace()
+        parent = base[-17:-13]
+        child = base[-21:-17]
+        copy = base[-7:-5]
+        boot = base[-5:-3]
+        end = base[-3:]
+        lost = base[:16] + child + parent + copy + boot + end
+        self.write(lost, restart=15)
+        self.reject()  # A normal receipt cannot reconcile a lost restore.
+        removed = base[:16] + child + copy + parent + boot + end
+        lost[14] = dict(lost[14], details=dict(lost[14]["details"], recovered=True))
+        for cut, rows, counts in (
+            (4, base[:4] + boot + end[-1:], (0, 1, 0)),
+            (10, base[:10] + parent + boot + end, (1, 1, 1)),
+            (14, lost, (2, 2, 1)),
+            (22, removed, (2, 2, 1)),
+        ):
+            with self.subTest(cut=cut):
+                self.write(rows, restart=cut+1)
+                result = verify(self.path)
+                self.assertEqual(tuple(result[k] for k in ("machines", "disks", "points")), counts)
+                for restart in (cut, cut+2):
+                    self.write(rows, restart=restart)
+                    self.reject()
+        for index, key, value in ((14, "recovered", 1), (14, "disk", "private-d-parent"),
+                                  (14, "machine", "private-m-parent"), (15, "machine", "foreign"),
+                                  (13, "point", "foreign")):
+            changed = lost.copy()
+            changed[index] = dict(lost[index], details={**lost[index]["details"], key: value})
+            self.write(changed, restart=15)
+            self.reject()
+        for rows in (removed[:20] + removed[22:], removed[:22] + copy + removed[22:],
+                     removed[:16] + removed[18:]):
+            self.write(rows, restart=23)
+            self.reject()
+
     def test_correlated_tamper(self):
         self.write(trace("parallel", True), swap=True)
         self.reject()

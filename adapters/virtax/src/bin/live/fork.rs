@@ -1,4 +1,4 @@
-//! Resume disposal at one of three explicitly sealed interruption boundaries.
+//! Resume disposal only at explicitly sealed interruption boundaries.
 use super::{
     Result,
     platform::{BUILD, IMAGE, Lab},
@@ -13,21 +13,30 @@ use std::{
 use tomo_journal::Journal;
 
 pub struct Checkpoint {
-    pub parent: String,
     pub boot: String,
-    pub point: String,
-    pub frozen: String,
-    pub copy: String,
+    pub parent: Option<String>,
+    pub point: Option<String>,
+    pub frozen: Option<String>,
+    pub copy: Option<String>,
     pub child: Option<String>,
+    pub lost_restore: bool,
+}
+
+fn boundary(cut: &str) -> Result<usize> {
+    match cut {
+        "disk" => Ok(4),
+        "capture" => Ok(10),
+        "copy" => Ok(13),
+        "lost_restore" => Ok(14),
+        "running" => Ok(16),
+        "removed" => Ok(20),
+        "disk_removed" => Ok(22),
+        _ => Err("unknown cut".into()),
+    }
 }
 
 fn parse(raw: &str, cut: &str) -> Result<Checkpoint> {
-    let count = match cut {
-        "copy" => 13,
-        "running" => 16,
-        "removed" => 20,
-        _ => return Err("unknown cut".into()),
-    };
+    let count = boundary(cut)?;
     if !raw.ends_with('\n') || raw.len() > 32768 {
         return Err("invalid receipt length".into());
     }
@@ -36,96 +45,189 @@ fn parse(raw: &str, cut: &str) -> Result<Checkpoint> {
         .map(serde_json::from_str::<Value>)
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|_| "invalid receipt")?;
-    let phases = [
-        "inventory",
-        "import_image",
-        "import_image",
-        "disk_ready",
-        "boot",
-        "boot",
-        "running",
-        "capture",
-        "capture",
-        "point_ready",
-        "copy_disk",
-        "copy_disk",
-        "disk_ready",
-        "restore",
-        "restore",
-        "running",
-        "stop",
-        "stop",
-        "remove_machine",
-        "remove_machine",
-    ];
     if rows.len() != count {
         return Err("unexpected receipt count".into());
     }
-    for (i, row) in rows.iter().enumerate() {
-        let stage = match i {
-            0 | 3 | 6 | 9 | 12 | 15 => "observed",
-            1 | 4 | 7 | 10 | 13 | 16 | 18 => "intent",
-            _ => "receipt",
-        };
-        if row["stage"] != stage || row["action"] != phases[i] {
-            return Err("unexpected receipt sequence".into());
-        }
-    }
-    let d = |i: usize| &rows[i]["details"];
-    let id = |i: usize, k: &str| {
-        d(i)[k]
+    let mut ids = std::collections::BTreeSet::new();
+    let mut id = |i: usize, k: &str| {
+        rows[i]["details"][k]
             .as_str()
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.trim().is_empty() && ids.insert(*s))
             .map(String::from)
-            .ok_or("missing ID")
+            .ok_or("missing or duplicated identity")
     };
-    let parent = id(5, "machine")?;
+    let check = |i: usize, stage: &str, action: &str, details: Value| -> Result<()> {
+        let row = &rows[i];
+        if row["stage"] != stage || row["action"] != action || row["details"] != details {
+            return Err("fork history mismatch".into());
+        }
+        Ok(())
+    };
+    let inventory = &rows[0]["details"];
+    if !tomo_inventory::matches_inventory(inventory) {
+        return Err("fork runtime mismatch".into());
+    }
+    check(
+        0,
+        "observed",
+        "inventory",
+        json!({"build":BUILD,"rules":tomo_inventory::RULES,"empty_reads":2,"run_token":inventory["run_token"]}),
+    )?;
     let boot = id(2, "disk")?;
+    check(
+        1,
+        "intent",
+        "import_image",
+        json!({"role":"parent","source":IMAGE,"operation":2}),
+    )?;
+    check(
+        2,
+        "receipt",
+        "import_image",
+        json!({"role":"parent","disk":boot,"operation":2}),
+    )?;
+    check(
+        3,
+        "observed",
+        "disk_ready",
+        json!({"role":"parent","disk":boot}),
+    )?;
+    let mut state = Checkpoint {
+        boot,
+        parent: None,
+        point: None,
+        frozen: None,
+        copy: None,
+        child: None,
+        lost_restore: cut == "lost_restore",
+    };
+    if count == 4 {
+        return Ok(state);
+    }
+    let parent = id(5, "machine")?;
     let point = id(8, "point")?;
     let frozen = id(9, "frozen_boot")?;
+    check(
+        4,
+        "intent",
+        "boot",
+        json!({"role":"parent","disk":state.boot,"restore":false,"point":null,"operation":5}),
+    )?;
+    check(
+        5,
+        "receipt",
+        "boot",
+        json!({"role":"parent","disk":state.boot,"machine":parent,"operation":5}),
+    )?;
+    check(
+        6,
+        "observed",
+        "running",
+        json!({"role":"parent","machine":parent,"disk":state.boot,"nics":0}),
+    )?;
+    check(
+        7,
+        "intent",
+        "capture",
+        json!({"parent":parent,"operation":8}),
+    )?;
+    check(
+        8,
+        "receipt",
+        "capture",
+        json!({"parent":parent,"point":point,"operation":8}),
+    )?;
+    check(
+        9,
+        "observed",
+        "point_ready",
+        json!({"point":point,"frozen_boot":frozen}),
+    )?;
+    state.parent = Some(parent);
+    state.point = Some(point);
+    state.frozen = Some(frozen);
+    if count == 10 {
+        return Ok(state);
+    }
     let copy = id(11, "disk")?;
-    if !tomo_inventory::matches_inventory(d(0))
-        || d(1)["source"] != IMAGE
-        || d(6)["machine"] != parent
-        || (2..=6).any(|i| d(i)["disk"] != boot)
-        || d(7)["parent"] != parent
-        || d(8)["parent"] != parent
-        || d(9)["point"] != point
-        || d(10)["source"] != frozen
-        || (11..count.min(16)).any(|i| d(i)["disk"] != copy)
-    {
-        return Err("fork lineage mismatch".into());
+    check(
+        10,
+        "intent",
+        "copy_disk",
+        json!({"role":"a","source":state.frozen,"operation":11}),
+    )?;
+    check(
+        11,
+        "receipt",
+        "copy_disk",
+        json!({"role":"a","disk":copy,"operation":11}),
+    )?;
+    check(
+        12,
+        "observed",
+        "disk_ready",
+        json!({"role":"a","disk":copy}),
+    )?;
+    state.copy = Some(copy);
+    if count == 13 {
+        return Ok(state);
     }
-    let mut child = None;
-    if count >= 16 {
-        let m = id(14, "machine")?;
-        if d(13)["point"] != point
-            || d(13)["restore"] != true
-            || (15..count).any(|i| d(i)["machine"] != m)
-        {
-            return Err("unexpected child history".into());
-        }
-        if cut == "running" {
-            child = Some(m);
+    check(
+        13,
+        "intent",
+        "restore",
+        json!({"role":"a","disk":state.copy,"point":state.point,"restore":true,"operation":14}),
+    )?;
+    if count == 14 {
+        return Ok(state);
+    }
+    let child = id(14, "machine")?;
+    check(
+        14,
+        "receipt",
+        "restore",
+        json!({"role":"a","machine":child,"disk":state.copy,"operation":14}),
+    )?;
+    check(
+        15,
+        "observed",
+        "running",
+        json!({"role":"a","machine":child,"disk":state.copy,"nics":0}),
+    )?;
+    if count == 16 {
+        state.child = Some(child);
+        return Ok(state);
+    }
+    for (i, action) in [(16, "stop"), (18, "remove_machine")] {
+        for (j, stage) in ["intent", "receipt"].iter().enumerate() {
+            check(
+                i + j,
+                stage,
+                action,
+                json!({"machine":child,"operation":i+1}),
+            )?;
         }
     }
-    Ok(Checkpoint {
-        parent,
-        boot,
-        point,
-        frozen,
-        copy,
-        child,
-    })
+    if count == 22 {
+        for (j, stage) in ["intent", "receipt"].iter().enumerate() {
+            check(
+                20 + j,
+                stage,
+                "remove_disk",
+                json!({"id":state.copy,"operation":21}),
+            )?;
+        }
+        state.copy = None;
+    }
+    Ok(state)
 }
 
 fn state_error(_: impl std::fmt::Debug) -> String {
     "fork journal unavailable or conflicting".into()
 }
 pub async fn drive(arm: bool, cut: &str) -> Result<Value> {
-    if !matches!(cut, "copy" | "running" | "removed")
-        || fs::metadata(".").map_err(state_error)?.permissions().mode() & 0o077 != 0
-    {
+    boundary(cut)?;
+    if fs::metadata(".").map_err(state_error)?.permissions().mode() & 0o077 != 0 {
         return Err("private directory and supported boundary required".into());
     }
     let endpoint = std::env::var("VIRTAX_API").map_err(state_error)?;
@@ -158,7 +260,12 @@ pub async fn drive(arm: bool, cut: &str) -> Result<Value> {
     let run = db
         .begin_run("tomograph-lab", "fork-v1", &policy)
         .map_err(state_error)?;
-    let setup = db.submit(&run, "setup", &policy).map_err(state_error)?;
+    let setup = if arm {
+        db.submit(&run, "setup", &policy)
+    } else {
+        db.lookup(&run, "setup", &policy)
+    }
+    .map_err(state_error)?;
     if arm {
         let mut lab = Lab::connect().await?;
         db.dispatch(&run, setup.id, || lab.interrupt_at(cut))
@@ -184,6 +291,25 @@ pub async fn drive(arm: bool, cut: &str) -> Result<Value> {
     let raw = evidence.text.as_str();
     if sealed["log"] != raw {
         return Err("receipt log changed since checkpoint".into());
+    }
+    // No disposal may already have been dispatched, even if only the
+    // setup prefix survives in the two native records.
+    let events = db.events_after(&run, 0).map_err(state_error)?;
+    let expected = ["intent", "dispatch", "completed"];
+    if setup.state != "completed"
+        || events.len() != expected.len()
+        || events
+            .iter()
+            .zip(expected)
+            .enumerate()
+            .any(|(i, (event, kind))| {
+                event.operation != setup.id
+                    || event.generation != 1
+                    || event.seq != i as i64 + 1
+                    || event.kind != kind
+            })
+    {
+        return Err("unconfirmed fork setup history".into());
     }
     let checkpoint = parse(raw, cut)?;
     let token = sealed["token"].as_str().ok_or("missing token")?;

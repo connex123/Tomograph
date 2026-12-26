@@ -63,11 +63,25 @@ The optional sentinel creates a separate 1 GiB disk. Recovery must refuse to tou
 
 ## Fork recovery and candidate grading
 
-Use the same pinned host, private environment, single operator and disposable lab as above. From LAB_ROOT, with no other experiment running, the fork harness acquires native.lock and runs three real SIGKILL drills.
+Use the same pinned host, private environment, single operator and disposable lab as above. From LAB_ROOT, with no other experiment running, the fork harness acquires native.lock and runs seven real SIGKILL drills. Keep vx on PATH for independent inventory checks.
 
 ```sh
-python3 "$REPO/infra/test_fork_crash.py" --live-disposable "$LIVE"
+python3 "$REPO/infra/test_fork_crash.py" --live-disposable "$LIVE" --with-sentinel
 ```
+
+Use `--cuts` followed by one or more checkpoint names to select a subset. The optional `--with-sentinel` requires `lost_restore`. It creates a separate 1 GiB disk and requires refusal with unchanged inventory before the harness removes that disk by its returned ID.
+
+| Checkpoint | Last event before SIGKILL |
+|---|---|
+| disk | Parent image disk ready |
+| capture | Point and frozen boot disk ready |
+| copy | Child writable copy ready |
+| lost_restore | Restore intent persisted, SDK response discarded |
+| running | Restored child running |
+| removed | Child removal confirmed |
+| disk_removed | Child writable disk removal confirmed |
+
+For a lost restore, the driver requires one additional machine with the expected run token, role, shape and boot disk. It may observe an existing start. It never resubmits the restore. A recovered receipt completes the original dispatch before any cleanup. Confirmed removals are excluded from the remaining cleanup plan.
 
 A successful checkpoint stores the run token and exact receipt log in fork.sqlite. Each recovery first compares the log, then checks the live machine, disk, network and Point inventories twice. Any uncertainty requires private reconciliation. Do not discard the drill directory or rerun a failed mutation blindly.
 

@@ -56,21 +56,32 @@ def verify_native(work, prefix=None):
     return rows
 
 
-def sentinel_check(work, recover):
+def sentinel_check(work, recover, *, fork=False):
     """Add one foreign disk and require the recovery process to leave it alone."""
     env = dict(os.environ)
     env["VIRTAX_API"] = env["VIRTAX_API"].removeprefix("http://").removesuffix(":7400")
 
     def vx(*args):
-        return json.loads(subprocess.check_output(["vx", *args, "--json"], env=env, timeout=60))
+        return json.loads(subprocess.check_output(["vx", *args, "--json"], env=env, stderr=subprocess.DEVNULL, timeout=60))
 
     def inventory():
         return {kind: sorted(item["id"] for item in vx(kind, "list")[kind + "s"])
                 for kind in ("machine", "disk", "point", "network")}
 
     initial = inventory()
-    require(len(initial["machine"]) == len(initial["disk"]) == 1
-            and not initial["network"] and not initial["point"], "unexpected inventory")
+    if fork:
+        # Some CLI versions omit the frozen disk from the writable disk list.
+        rows = [json.loads(row[3])["details"] for row in verify_native(work)]
+        disks = {rows[2]["disk"], rows[11]["disk"]}
+        require(len(initial["machine"]) == 2 and rows[5]["machine"] in initial["machine"]
+                and set(initial["disk"]) in (disks, disks | {rows[9]["frozen_boot"]})
+                and initial["point"] == [rows[8]["point"]] and not initial["network"],
+                "unexpected fork inventory")
+        reason = b"unexpected fork recovery inventory"
+    else:
+        require(len(initial["machine"]) == len(initial["disk"]) == 1
+                and not initial["network"] and not initial["point"], "unexpected inventory")
+        reason = b"unexpected resources"
     sentinel = vx("disk", "create", "1G", "--name", "tomo-drill-sentinel")["id"]
     require(isinstance(sentinel, str) and sentinel.startswith("dsk_")
             and sentinel not in initial["disk"], "unconfirmed sentinel")
@@ -79,7 +90,7 @@ def sentinel_check(work, recover):
     require(before == {**initial, "disk": sorted(initial["disk"] + [sentinel])},
             "unexpected inventory after sentinel creation")
     refused = subprocess.run(recover, cwd=work, capture_output=True, timeout=90)
-    require(refused.returncode == 1 and b"unexpected resources" in refused.stderr,
+    require(refused.returncode == 1 and reason in refused.stderr,
             "missing foreign inventory refusal")
     require(before == inventory(), "foreign inventory changed")
     subprocess.run(["vx", "disk", "remove", sentinel], check=True, env=env,

@@ -110,7 +110,7 @@ class Lifecycle:
         self.used = set()
         self.machines, self.disks, self.points = {}, {}, []
         self.frozen = None
-        self.recovered = False
+        self.retired_machine = self.retired_disk = False
 
     def fresh(self, rid):
         require(type(rid) is str and 0 < len(rid) <= 256 and rid.isprintable()
@@ -147,6 +147,9 @@ class Lifecycle:
 
     def launch(self, role):
         self.disk(role)
+        self.start_machine(role)
+
+    def start_machine(self, role):
         restore = role not in ("parent", "cold")
         self.exact("intent", "restore" if restore else "boot", role=role,
                    disk=self.disks[role], restore=restore, point=self.points[-1] if self.points else None)
@@ -154,9 +157,7 @@ class Lifecycle:
         self.running(role)
 
     def receive(self, role):
-        extra = {"recovered": True} if role == "parent" and self.restart == self.index + 1 else {}
-        if extra:
-            self.recovered = True
+        extra = {"recovered": True} if self.restart == self.index + 1 else {}
         action = "boot" if role in ("parent", "cold") else "restore"
         self.machines[role] = self.create(action, "machine", role=role, disk=self.disks[role], **extra)
 
@@ -248,26 +249,54 @@ class Lifecycle:
             last = self.take("observed", "cold_final", machine=self.machines["cold"], nonce=nonces[True])
             require(last == {"response": cold} and type(last["response"]["n"]) is int)
 
+    def recovery(self):
+        # The last event in generation one identifies a sealed crash cut.
+        # Only lost boot/restore receipts can span the generation boundary.
+        cut = self.restart - 1
+        require(cut in (4, 5, 7, 10, 13, 14, 16, 20, 22))
+        self.disk("parent")
+        if cut == 4:
+            return
+        self.start_machine("parent")
+        if cut in (5, 7):
+            return
+        self.capture()
+        if cut == 10:
+            return
+        self.disk("a")
+        if cut == 13:
+            return
+        self.start_machine("a")
+        if cut in (14, 16):
+            return
+        self.remove("stop", machine=self.machines["a"])
+        self.remove("remove_machine", machine=self.machines["a"])
+        self.retired_machine = True
+        if cut == 22:
+            self.remove("remove_disk", id=self.disks["a"])
+            self.retired_disk = True
+        require(self.index == cut)
+
     def check(self, inventory):
         self.exact("observed", "inventory", **inventory)
-        self.launch("parent")
-        retired = False
         if self.restart:
-            # Parent cuts are after intent or running. Fork cuts are after
-            # copy readiness, running, or the child's confirmed removal.
-            if not self.recovered and self.restart != self.index + 1:
-                self.capture()
-                self.disk("a")
-                if self.restart != self.index + 1:
-                    self.exact("intent", "restore", role="a", disk=self.disks["a"],
-                               restore=True, point=self.points[-1])
-                    self.receive("a")
-                    self.running("a")
-                    if self.restart != self.index + 1:
-                        self.retire(self.machines["a"])
-                        retired = True
-                        require(self.restart == self.index + 1)
-        elif self.next_is("prepared"):
+            self.recovery()
+        else:
+            self.launch("parent")
+            self.exercise()
+        for role, machine in reversed(self.machines.items()):
+            if not (role == "a" and self.retired_machine):
+                self.retire(machine)
+        for role, disk in reversed(self.disks.items()):
+            if not (role == "a" and self.retired_disk):
+                self.remove("remove_disk", id=disk)
+        for point in reversed(self.points):
+            self.remove("remove_point", id=point)
+        self.exact("observed", "final_inventory", **inventory)
+        require(self.index == len(self.events))
+
+    def exercise(self):
+        if self.next_is("prepared"):
             self.proof()
         else:
             self.capture()
@@ -281,21 +310,11 @@ class Lifecycle:
                 if not self.next_is("copy_disk"):
                     self.retire(self.machines["a"])
                     self.remove("remove_disk", id=self.disks["a"])
-                    retired = True
+                    self.retired_machine = self.retired_disk = True
                 self.launch("b")
-                if not retired and self.next_is("copy_disk"):
+                if not self.retired_machine and self.next_is("copy_disk"):
                     self.launch("cold")
                     self.launch("d")
-        for role, machine in reversed(self.machines.items()):
-            if not (role == "a" and retired):
-                self.retire(machine)
-        for role, disk in reversed(self.disks.items()):
-            if not (role == "a" and retired and not self.restart):
-                self.remove("remove_disk", id=disk)
-        for point in reversed(self.points):
-            self.remove("remove_point", id=point)
-        self.exact("observed", "final_inventory", **inventory)
-        require(self.index == len(self.events))
 
 
 def private(path, directory=False):

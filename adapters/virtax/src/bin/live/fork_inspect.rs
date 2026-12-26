@@ -1,29 +1,92 @@
 //! Read-only recovery fence. Hold the external exclusive lab lock across both
 //! observations and the subsequent mutation. This API has no atomic read lease.
+use super::fork::Checkpoint;
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
 };
-use virtax::{Client, Disk, DiskState, Kind, Machine, Phase, Point, PointState};
+use virtax::{Bytes, Client, Disk, DiskState, Kind, Machine, Phase, Point, PointState};
 
 struct Expected<'a> {
     token: &'a str,
-    parent: &'a str,
-    boot: &'a str,
-    point: &'a str,
-    frozen: &'a str,
-    copy: &'a str,
-    child: Option<&'a str>,
+    state: &'a Checkpoint,
+}
+
+#[derive(PartialEq, Eq)]
+struct Snapshot {
+    rules: u32,
+    machines: Vec<Machine>,
+    disks: Vec<Disk>,
+    point: Option<Point>,
+    child: Option<String>,
 }
 
 impl Expected<'_> {
     fn valid(&self) -> bool {
+        let s = self.state;
+        let captured = s.parent.is_some();
+        if self.token.len() != 32
+            || !self
+                .token
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            || s.point.is_some() != captured
+            || s.frozen.is_some() != captured
+            || (s.copy.is_some() && !captured)
+            || ((s.lost_restore || s.child.is_some()) && s.copy.is_none())
+            || (s.lost_restore && s.child.is_some())
+        {
+            return false;
+        }
         let mut ids = BTreeSet::new();
-        !self.token.trim().is_empty()
-            && [self.parent, self.boot, self.point, self.frozen, self.copy]
-                .into_iter()
-                .chain(self.child)
-                .all(|id| !id.trim().is_empty() && ids.insert(id))
+        [
+            Some(s.boot.as_str()),
+            s.parent.as_deref(),
+            s.point.as_deref(),
+            s.frozen.as_deref(),
+            s.copy.as_deref(),
+            s.child.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .all(|id| valid_id(id) && ids.insert(id))
+    }
+
+    fn counts(&self) -> (usize, usize, usize) {
+        let s = self.state;
+        let captured = usize::from(s.parent.is_some());
+        (
+            captured + usize::from(s.lost_restore || s.child.is_some()),
+            1 + captured + usize::from(s.copy.is_some()),
+            captured,
+        )
+    }
+
+    fn resolve<'a>(&self, ids: &[&'a str]) -> Result<Option<&'a str>, String> {
+        let s = self.state;
+        let mut rest = ids
+            .iter()
+            .copied()
+            .filter(|id| Some(*id) != s.parent.as_deref());
+        let candidate = rest.next();
+        if ids.len() != self.counts().0
+            || rest.next().is_some()
+            || (!s.lost_restore && candidate != s.child.as_deref())
+            || (s.lost_restore && candidate.is_none())
+            || candidate.is_some_and(|id| {
+                !valid_id(id)
+                    || [
+                        Some(s.boot.as_str()),
+                        s.point.as_deref(),
+                        s.frozen.as_deref(),
+                        s.copy.as_deref(),
+                    ]
+                    .contains(&Some(id))
+            })
+        {
+            return Err("missing, ambiguous or conflicting fork machine".into());
+        }
+        Ok(candidate)
     }
 
     fn owns(&self, labels: &BTreeMap<String, String>, role: &str) -> bool {
@@ -31,20 +94,27 @@ impl Expected<'_> {
             && labels.get("tomo").is_some_and(|v| v == role)
     }
 
-    fn machine(&self, m: &Machine) -> bool {
-        let (role, boot, source) = if m.id.as_str() == self.parent {
-            ("parent", self.boot, None)
-        } else if Some(m.id.as_str()) == self.child {
-            ("a", self.copy, Some(self.point))
+    fn machine(&self, m: &Machine, child: Option<&str>, allow_start: bool) -> bool {
+        let (role, boot, source) = if Some(m.id.as_str()) == self.state.parent.as_deref() {
+            ("parent", Some(self.state.boot.as_str()), None)
+        } else if Some(m.id.as_str()) == child {
+            ("a", self.state.copy.as_deref(), self.state.point.as_deref())
         } else {
             return false;
         };
         // The SDK's 'from' is next-start state. It may be cleared after restore.
         self.owns(&m.labels, role)
             && m.from.as_ref().is_none_or(|id| Some(id.as_str()) == source)
-            && m.phase == Phase::Running
+            && m.name == format!("tomo-{role}")
+            && m.shape.cpus == 1
+            && m.shape.memory == Bytes::mib(512)
+            && ((m.phase == Phase::Running && m.on.is_some())
+                || (allow_start
+                    && role == "a"
+                    && self.state.lost_restore
+                    && m.phase == Phase::Stopped
+                    && m.from.is_some()))
             && m.wanted == Phase::Running
-            && m.on.is_some()
             && m.moving.is_none()
             && m.arriving.is_none()
             && m.called_off.is_none()
@@ -52,7 +122,7 @@ impl Expected<'_> {
             && m.shape.devices.len() == 1
             && m.shape
                 .blocks()
-                .any(|b| b.is_boot() && b.disk.as_str() == boot)
+                .any(|b| b.is_boot() && Some(b.disk.as_str()) == boot)
     }
 
     fn disk(&self, d: &Disk) -> bool {
@@ -60,27 +130,28 @@ impl Expected<'_> {
             return false;
         }
         match d.id.as_str() {
-            id if id == self.boot => !d.frozen && self.owns(&d.labels, "parent"),
-            id if id == self.copy => !d.frozen && self.owns(&d.labels, "a"),
-            id if id == self.frozen => d.frozen,
+            id if id == self.state.boot => !d.frozen && self.owns(&d.labels, "parent"),
+            id if Some(id) == self.state.copy.as_deref() => !d.frozen && self.owns(&d.labels, "a"),
+            id if Some(id) == self.state.frozen.as_deref() => d.frozen,
             _ => false,
         }
     }
 
     fn point(&self, p: &Point) -> bool {
-        p.id.as_str() == self.point
-            && p.of.as_str() == self.parent
+        Some(p.id.as_str()) == self.state.point.as_deref()
+            && Some(p.of.as_str()) == self.state.parent.as_deref()
             && self.owns(&p.labels, "origin")
             && matches!(p.state, PointState::Ready)
             && p.doubtful.is_none()
             && p.disks.len() == 1
-            && p.disk("boot").is_some_and(|id| id.as_str() == self.frozen)
+            && p.disk("boot")
+                .is_some_and(|id| Some(id.as_str()) == self.state.frozen.as_deref())
             && p.shape.kind == Kind::Oci
             && p.shape.devices.len() == 1
             && p.shape.blocks().any(|b| b.is_boot())
     }
 
-    async fn snapshot(&self, c: &Client) -> Result<(u32, Vec<Machine>, Vec<Disk>, Point), String> {
+    async fn snapshot(&self, c: &Client, allow_start: bool) -> Result<Snapshot, String> {
         let version = c.version().await.map_err(|_| "fork version unavailable")?;
         tomo_inventory::require_runtime(&version)?;
         let mut machines = c
@@ -103,60 +174,74 @@ impl Expected<'_> {
             .list()
             .await
             .map_err(|_| "fork networks unavailable")?;
-        if !networks.is_empty()
-            || points.len() != 1
-            || machines.len() != 1 + usize::from(self.child.is_some())
-            || disks.len() != 3
-        {
+        if !networks.is_empty() || (machines.len(), disks.len(), points.len()) != self.counts() {
             return Err("unexpected fork recovery inventory".into());
         }
-        let point = points.pop().ok_or("missing Point")?;
-        if !self.point(&point) {
+        let point = points.pop();
+        if point.as_ref().is_some_and(|p| !self.point(p)) {
             return Err("fork Point provenance mismatch".into());
         }
         machines.sort_by(|a, b| a.id.cmp(&b.id));
         disks.sort_by(|a, b| a.id.cmp(&b.id));
-        if machines.windows(2).any(|w| w[0].id == w[1].id)
-            || !machines.iter().all(|m| self.machine(m))
-        {
+        let ids = machines.iter().map(|m| m.id.as_str()).collect::<Vec<_>>();
+        let child = self.resolve(&ids)?;
+        if !machines.iter().all(|m| self.machine(m, child, allow_start)) {
             return Err("fork machine ownership, boot, or running state mismatch".into());
         }
         if disks.windows(2).any(|w| w[0].id == w[1].id) || !disks.iter().all(|d| self.disk(d)) {
             return Err("fork disk ownership or readiness mismatch".into());
         }
-        Ok((version.rules, machines, disks, point))
+        Ok(Snapshot {
+            rules: version.rules,
+            child: child.map(str::to_owned),
+            machines,
+            disks,
+            point,
+        })
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+// The SDK treats identifiers as opaque strings. Restrict the alphabet and
+// validate each against the corresponding typed inventory before disposal.
+fn valid_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
 pub async fn inspect(
     client: &Client,
     token: &str,
-    parent: &str,
-    boot: &str,
-    point: &str,
-    frozen: &str,
-    copy: &str,
-    child: Option<&str>,
-) -> Result<(), String> {
-    let expected = Expected {
-        token,
-        parent,
-        boot,
-        point,
-        frozen,
-        copy,
-        child,
-    };
+    state: &Checkpoint,
+) -> Result<Option<String>, String> {
+    let expected = Expected { token, state };
     if !expected.valid() {
         return Err("invalid or duplicate fork receipt".into());
     }
-    tokio::time::timeout(Duration::from_secs(30), async {
-        let first = expected.snapshot(client).await?;
-        if first != expected.snapshot(client).await? {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let mut first = expected.snapshot(client, state.lost_restore).await?;
+        if state.lost_restore && first.machines.iter().any(|m| m.phase != Phase::Running) {
+            let id = first.child.as_deref().ok_or("missing pending restore")?;
+            // Watch the original request only. Do not start or restore again.
+            let started = client
+                .machine(id)
+                .until(Phase::Running)
+                .await
+                .map_err(|_| "pending restore unresolved")?;
+            if started.id.as_str() != id || !expected.machine(&started, Some(id), false) {
+                return Err("unexpected restored machine".into());
+            }
+            let ready = expected.snapshot(client, false).await?;
+            if ready.child != first.child {
+                return Err("restored machine changed during recovery".into());
+            }
+            first = ready;
+        }
+        if first != expected.snapshot(client, false).await? {
             return Err("fork inventory changed during recovery".into());
         }
-        Ok(())
+        Ok(first.child)
     })
     .await
     .map_err(|_| "fork inspection deadline exceeded")?
@@ -165,44 +250,84 @@ pub async fn inspect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn sample() -> Expected<'static> {
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+    fn state(mask: u8) -> Checkpoint {
+        let field = |bit: u8, id: &str| (mask & bit != 0).then(|| id.to_owned());
+        Checkpoint {
+            boot: "boot".into(),
+            parent: field(1, "parent"),
+            point: field(2, "point"),
+            frozen: field(4, "frozen"),
+            copy: field(8, "copy"),
+            child: field(16, "child"),
+            lost_restore: mask & 32 != 0,
+        }
+    }
+    fn expect(state: &Checkpoint) -> Expected<'_> {
         Expected {
-            token: "run",
-            parent: "parent",
-            boot: "boot",
-            point: "point",
-            frozen: "frozen",
-            copy: "copy",
-            child: None,
+            state,
+            token: TOKEN,
         }
     }
 
     #[test]
-    fn rejects_aliased_and_empty_receipts() {
-        let mut e = sample();
-        assert!(e.valid());
-        e.child = Some("child");
-        assert!(e.valid());
-        e.child = Some("parent");
-        assert!(!e.valid());
-        e.child = Some("");
-        assert!(!e.valid());
-        e.child = None;
-        e.copy = e.frozen;
-        assert!(!e.valid());
+    fn only_known_closed_shapes_are_allowed() {
+        for i in 0..64 {
+            let s = state(i);
+            let e = expect(&s);
+            let shape = match i {
+                0 => (0, 1, 0),
+                7 => (1, 2, 1),
+                15 => (1, 3, 1),
+                31 | 47 => (2, 3, 1),
+                _ => {
+                    assert!(!e.valid());
+                    continue;
+                }
+            };
+            assert!(e.valid());
+            assert_eq!(e.counts(), shape)
+        }
     }
 
     #[test]
-    fn run_and_role_are_independently_required() {
-        let e = sample();
+    fn lost_receipt_requires_one_other_machine() {
+        let s = state(47);
+        let e = expect(&s);
+        assert_eq!(e.resolve(&["a", "parent"]).unwrap(), Some("a"));
+        for ids in [
+            &["parent"][..],
+            &["parent", "parent"],
+            &["a", "b"],
+            &["parent", "a", "b"],
+            &["parent", "copy"],
+            &["parent", ""],
+        ] {
+            assert!(e.resolve(ids).is_err());
+        }
+        assert!(expect(&state(31)).resolve(&["parent", "other"]).is_err());
+        assert!(expect(&state(15)).resolve(&["parent", "child"]).is_err());
+        assert_eq!(expect(&state(0)).resolve(&[]).unwrap(), None);
+    }
+
+    #[test]
+    fn identity_and_labels_are_required() {
+        let mut s = state(31);
+        for token in ["", "run", "0123456789abcdef0123456789abcdeF"] {
+            assert!(!Expected { token, state: &s }.valid());
+        }
+        for bad in ["", "copy", " ", "child/other"] {
+            s.child = Some(bad.into());
+            assert!(!expect(&s).valid());
+        }
+        let e = expect(&s);
         let mut labels = BTreeMap::from([
-            ("tomo-run".into(), "run".into()),
+            ("tomo-run".into(), TOKEN.into()),
             ("tomo".into(), "a".into()),
         ]);
         assert!(e.owns(&labels, "a"));
         assert!(!e.owns(&labels, "parent"));
-        labels.insert("tomo-run".into(), "other".into());
-        assert!(!e.owns(&labels, "a"));
         labels.remove("tomo-run");
         assert!(!e.owns(&labels, "a"));
     }

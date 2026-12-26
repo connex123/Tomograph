@@ -172,17 +172,21 @@ impl Native {
                 }
                 ledger.next += 1;
             }
-            // Only a lost parent receipt has a supported reconciliation path.
-            if ledger
-                .pending
-                .iter()
-                .any(|(k, (_, c))| k != "boot/parent" || c.state != "dispatching")
+            // Only a single lost parent boot or child A restore may be reconciled.
+            if ledger.pending.len() > 1
+                || ledger.pending.iter().any(|(k, (_, c))| {
+                    !matches!(k.as_str(), "boot/parent" | "restore/a") || c.state != "dispatching"
+                })
                 || outbox.next().is_some()
             {
                 return Err(ERROR.into());
             }
         }
         Ok(ledger)
+    }
+
+    pub fn pending_restore(&self) -> bool {
+        !self.poisoned && self.pending.len() == 1 && self.pending.contains_key("restore/a")
     }
 
     pub fn settled(&self) -> bool {

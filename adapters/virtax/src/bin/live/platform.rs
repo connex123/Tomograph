@@ -328,8 +328,13 @@ impl Lab {
             .await
     }
 
-    async fn launch(&mut self, role: &str, restore: bool, worker_shell: &str) -> R<String> {
-        let disk = self.prepare_disk(role).await?;
+    async fn submit_machine(
+        &mut self,
+        role: &str,
+        restore: bool,
+        worker_shell: &str,
+        disk: &virtax::Disk,
+    ) -> R<virtax::Machine> {
         let boot = disk.id.to_string();
         let name = format!("tomo-{role}");
         let action = if restore { "restore" } else { "boot" };
@@ -338,7 +343,7 @@ impl Lab {
             action,
             json!({"role":role,"disk":boot,"point":self.point,"restore":restore}),
         )?;
-        let machine = if restore {
+        if restore {
             let point = self.point.as_deref().ok_or("no captured Point")?;
             sdk(
                 action,
@@ -349,7 +354,7 @@ impl Lab {
                     .label("tomo", role)
                     .label("tomo-run", self.token.as_str()),
             )
-            .await?
+            .await
         } else {
             sdk(
                 action,
@@ -362,8 +367,17 @@ impl Lab {
                     .label("tomo", role)
                     .label("tomo-run", self.token.as_str()),
             )
-            .await?
-        };
+            .await
+        }
+    }
+
+    async fn launch(&mut self, role: &str, restore: bool, worker_shell: &str) -> R<String> {
+        let disk = self.prepare_disk(role).await?;
+        let boot = disk.id.to_string();
+        let action = if restore { "restore" } else { "boot" };
+        let machine = self
+            .submit_machine(role, restore, worker_shell, &disk)
+            .await?;
         if self.drop_boot_receipt && role == "parent" {
             // Test-only failure boundary. The SDK has returned, but the controller
             // has neither the provider ID nor a persisted machine receipt.
@@ -547,22 +561,39 @@ impl Lab {
     }
 
     pub async fn interrupt_at(&mut self, cut: &str) -> R<()> {
+        if cut == "disk" {
+            self.prepare_disk("parent").await?;
+            return Ok(());
+        }
         let parent = self.parent("exec sleep 1800").await?;
         self.capture(&parent).await?;
-        if cut == "copy" {
-            self.prepare_disk("a").await?;
-        } else {
-            let child = self.child("A", true, "").await?;
-            if cut == "removed" {
-                let owned = self
-                    .machines
-                    .last()
-                    .filter(|m| m.id == child)
-                    .ok_or("missing child receipt")?
-                    .clone();
-                self.remove_machine(&owned).await?;
-                self.machines.pop();
+        match cut {
+            "capture" => {}
+            "copy" => {
+                self.prepare_disk("a").await?;
             }
+            "lost_restore" => {
+                // Deliberately discard the SDK result before recording an ID.
+                // Recovery must observe the existing machine, never resubmit.
+                let disk = self.prepare_disk("a").await?;
+                drop(self.submit_machine("a", true, "", &disk).await?);
+            }
+            "running" | "removed" | "disk_removed" => {
+                let child = self.child("A", true, "").await?;
+                if cut == "disk_removed" {
+                    self.retire_child(&child).await?;
+                } else if cut == "removed" {
+                    let owned = self
+                        .machines
+                        .last()
+                        .filter(|m| m.id == child)
+                        .ok_or("missing child receipt")?
+                        .clone();
+                    self.remove_machine(&owned).await?;
+                    self.machines.pop();
+                }
+            }
+            _ => return Err("unsupported fork cut".into()),
         }
         Ok(())
     }
@@ -573,38 +604,57 @@ impl Lab {
         receipts: super::receipts::Receipts,
     ) -> R<Self> {
         let native = super::native::Native::open(token, Some(&receipts.text))?;
-        let (client, _) = Self::session().await?;
-        super::fork_inspect::inspect(
-            &client,
-            token,
-            &state.parent,
-            &state.boot,
-            &state.point,
-            &state.frozen,
-            &state.copy,
-            state.child.as_deref(),
-        )
-        .await?;
-        let journal = receipts.into_journal()?;
-        let mut machines = vec![OwnedMachine::new(&state.parent, &state.boot)];
-        if let Some(child) = &state.child {
-            machines.push(OwnedMachine::new(child, &state.copy));
+        if state.lost_restore != native.pending_restore()
+            || (!state.lost_restore && !native.settled())
+        {
+            return Err("unexpected native ledger state".into());
         }
-        Ok(Self {
+        let (client, _) = Self::session().await?;
+        let child = super::fork_inspect::inspect(&client, token, state).await?;
+        if !state.lost_restore && child != state.child {
+            return Err("child identity changed during recovery".into());
+        }
+        let journal = receipts.into_journal()?;
+        let mut lab = Self {
             client,
             journal,
             native,
             trace: Vec::new(),
             started: Instant::now(),
-            machines,
-            disks: vec![state.boot.clone(), state.copy.clone()],
-            point: Some(state.point.clone()),
+            machines: Vec::new(),
+            disks: std::iter::once(state.boot.clone())
+                .chain(state.copy.clone())
+                .collect(),
+            point: state.point.clone(),
             earlier_points: vec![],
-            frozen: Some(state.frozen.clone()),
+            frozen: state.frozen.clone(),
             closed: false,
             drop_boot_receipt: false,
             token: token.into(),
-        })
+        };
+        if let Some(parent) = &state.parent {
+            lab.machines.push(OwnedMachine::new(parent, &state.boot));
+        }
+        if let Some(id) = child {
+            let disk = state.copy.as_ref().ok_or("missing child disk")?;
+            if state.lost_restore {
+                lab.record(
+                    "receipt",
+                    "restore",
+                    json!({"role":"a","machine":id,"disk":disk,"recovered":true}),
+                )?;
+                lab.record(
+                    "observed",
+                    "running",
+                    json!({"role":"a","machine":id,"disk":disk,"nics":0}),
+                )?;
+            }
+            lab.machines.push(OwnedMachine::new(&id, disk));
+        }
+        if !lab.native.settled() {
+            return Err("unresolved restore".into());
+        }
+        Ok(lab)
     }
 
     // Only serial submission trials retire a child early. Disarm automatic

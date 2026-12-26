@@ -56,3 +56,5 @@ jobs:
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets --features virtax-021 -- -D warnings
       - run: cargo test --locked --features virtax-021
+      - run: cargo build --locked --features virtax-021 --bin live
+      - run: python3 ../../scripts/check_fork_preflight.py target/debug/live
