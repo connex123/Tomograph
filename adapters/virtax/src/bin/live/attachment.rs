@@ -74,16 +74,13 @@ fn decode(raw: &[u8], sizes: [u64; 2]) -> Result<Value> {
     Ok(json!(disks))
 }
 
-async fn observe(lab: &Lab, id: &str) -> Result<Value> {
+pub(super) async fn sample(lab: &Lab, id: &str) -> Result<Value> {
+    let raw = exec(&lab.client, id, Exec::new(["sh", "-c", PROBE]), vec![]).await?;
+    decode(&raw, lab.inspector_sizes()?)
+}
+
+pub(super) fn report(lab: &Lab, readings: [Value; 2]) -> Result<Value> {
     let sizes = lab.inspector_sizes()?;
-    let mut readings = Vec::new();
-    for i in 0..2 {
-        if i == 1 {
-            sleep(Duration::from_secs(1)).await;
-        }
-        let raw = exec(&lab.client, id, Exec::new(["sh", "-c", PROBE]), vec![]).await?;
-        readings.push(decode(&raw, sizes)?);
-    }
     if readings[0] != readings[1] {
         return Err("device mapping changed".into());
     }
@@ -93,7 +90,13 @@ async fn observe(lab: &Lab, id: &str) -> Result<Value> {
     )
 }
 
-async fn trial(lab: &mut Lab) -> Result<Value> {
+async fn observe(lab: &Lab, id: &str) -> Result<Value> {
+    let before = sample(lab, id).await?;
+    sleep(Duration::from_secs(1)).await;
+    report(lab, [before, sample(lab, id).await?])
+}
+
+pub(super) async fn prepare(lab: &mut Lab, files: bool) -> Result<String> {
     let totals = lab.client.totals().await.map_err(|_| "capacity unknown")?;
     if totals.workers != 1
         || totals.machines != 0
@@ -103,7 +106,12 @@ async fn trial(lab: &mut Lab) -> Result<Value> {
     }
     let parent = lab.parent("exec sleep 1200").await?;
     for marker in ["left", "right"] {
-        let script = format!("printf '%s' {marker} > /tomo-fixture && sync && cat /tomo-fixture");
+        if files {
+            super::file_probe::write(lab, &parent, marker).await?;
+        }
+        let script = format!(
+            "printf '%s' {marker} > /tomo-fixture && chmod 0644 /tomo-fixture && sync && cat /tomo-fixture"
+        );
         if exec(
             &lab.client,
             &parent,
@@ -121,7 +129,11 @@ async fn trial(lab: &mut Lab) -> Result<Value> {
             lab.capture_next(&parent).await?;
         }
     }
-    let inspector = lab.inspector().await?;
+    lab.inspector().await
+}
+
+async fn trial(lab: &mut Lab) -> Result<Value> {
+    let inspector = prepare(lab, false).await?;
     let result = observe(lab, &inspector).await;
     lab.record(
         "observed",

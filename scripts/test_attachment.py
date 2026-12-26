@@ -5,11 +5,30 @@ import tempfile
 import unittest
 
 from infra.test_attachment_live import check
-from test_check_native_ledger import attachment, write_fixture
+from test_check_native_ledger import attachment, file_inspection, write_fixture
 from check_native_ledger import check_attachment, unique
 
 
 class Attachment(unittest.TestCase):
+    def test_file_inspection_rechecks_both_rounds_and_scanner(self):
+        with tempfile.TemporaryDirectory() as root:
+            work = Path(root)
+            rows = file_inspection()
+            write_fixture(work, rows)
+            path = work / "report.json"
+            path.touch(mode=0o600)
+            rounds = [r["details"] for r in rows if r["action"] == "file_check"]
+            report = dict(schema="tomo.files.v1", rounds=rounds, inventory_empty=True)
+            pin = rounds[0]["scanner_sha256"]
+            path.write_text(json.dumps(report))
+            self.assertEqual(check(work, pin)["report"], report)
+            with self.assertRaises(RuntimeError):
+                check(work, "00"*32)
+            rounds[1]["files"]["right"]["source"] = rounds[0]["files"]["left"]["source"]
+            path.write_text(json.dumps(report))
+            with self.assertRaises(RuntimeError):
+                check(work, pin)
+
     def test_published_measurements(self):
         path = Path(__file__).resolve().parents[1] / "docs/runs/inspection/attachment-021.json"
         data = json.loads(path.read_bytes(), object_pairs_hook=unique)

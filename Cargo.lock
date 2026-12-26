@@ -448,6 +448,7 @@ name = "tomo-inspector"
 version = "0.1.0"
 dependencies = [
  "ext4-view",
+ "libc",
  "serde",
  "serde_json",
  "sha2",

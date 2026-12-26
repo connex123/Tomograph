@@ -171,7 +171,7 @@ class Lifecycle:
         return self.fresh(result[field])
 
     def disk(self, role, source=None):
-        action = "import_image" if role in ("parent", "inspector") else "copy_disk"
+        action = "import_image" if role in ("parent", "inspector", "inspector2") else "copy_disk"
         if source is None:
             source = IMAGE if action == "import_image" else self.frozen
         self.exact("intent", action, role=role, source=source)
@@ -363,20 +363,53 @@ class Lifecycle:
             self.exact("observed", "final_protected_inventory", reads=2, **self.guard)
         require(self.index == len(self.events))
 
-    def attachment(self, first_frozen):
-        # The inspector boots a separate image. Both attached data disks
-        # must be distinct writable copies of their respective frozen boots.
-        inventory = self.events[0]["details"]
-        require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
-        self.disk("inspector")
-        self.disk("left", first_frozen)
-        self.disk("right", self.frozen)
-        disks = dict(role="inspector", disk=self.disks["inspector"],
-                     left=self.disks["left"], right=self.disks["right"])
+    def inspector(self, first_frozen, suffix):
+        # Each inspector boots a separate image with fresh copies of the
+        # same two frozen boots. Named attachments do not dictate device order.
+        role = "inspector" + suffix
+        left, right = "left" + suffix, "right" + suffix
+        self.disk(role)
+        self.disk(left, first_frozen)
+        self.disk(right, self.frozen)
+        disks = dict(role=role, disk=self.disks[role], left=self.disks[left], right=self.disks[right])
         self.exact("intent", "boot", point=None, restore=False, **disks)
         machine = self.create("boot", "machine", **disks)
-        self.machines["inspector"] = machine
+        self.machines[role] = machine
         self.exact("observed", "running", machine=machine, nics=0, **disks)
+
+    def file_check(self, number):
+        result = self.take("observed", "file_check", round=number)
+        require(set(result) == {"attachment", "files", "scanner_sha256"})
+        pin = hex_value(result["scanner_sha256"], 64)
+        check_attachment(result["attachment"])
+        sample = result["attachment"]["readings"][0]
+        sizes = tuple(sample[role]["bytes"] for role in ("boot", "left", "right"))
+        # Keep this verifier deployable without the grader source tree.
+        sources = {
+            "left": "def total(entries):\n    return sum(value for _, value in entries)\n",
+            "right": "def total(entries):\n    return sum(dict(entries).values())\n",
+        }
+        files = result["files"]
+        require(type(files) is dict and files.keys() == sources.keys())
+        for side, source in sources.items():
+            entry = files[side]
+            require(type(entry) is dict and set(entry) ==
+                    {"marker", "source", "test", "bytes_read", "needs_recovery"})
+            require(entry["marker"] == side and entry["source"] == source
+                    and entry["test"] == "assert retry_total == 50403\n")
+            require(type(entry["bytes_read"]) is int and 1 <= entry["bytes_read"] <= 16 * 1024 * 1024
+                    and type(entry["needs_recovery"]) is bool)
+        return pin, sizes, files
+
+    def attachment(self, first_frozen):
+        inventory = self.events[0]["details"]
+        require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
+        self.inspector(first_frozen, "")
+        if self.next_is("file_check"):
+            first = self.file_check(1)
+            self.inspector(first_frozen, "2")
+            require(self.file_check(2) == first)
+            return
         # This verifies lifecycle evidence, including a recorded negative result.
         result = self.take("observed", "attachment_check")
         require(set(result) == {"passed", "report"} and type(result["passed"]) is bool)

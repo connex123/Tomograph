@@ -2,6 +2,7 @@
 mod admission;
 mod attachment;
 mod candidates;
+mod file_probe;
 mod fork;
 mod fork_inspect;
 mod inspect;
@@ -201,6 +202,10 @@ async fn main() -> ExitCode {
         attachment::run().await
     } else if args == ["--live-storage-probe"] {
         storage_probe::run().await
+    } else if let [flag, path, digest] = args.as_slice()
+        && flag == "--live-file-probe"
+    {
+        file_probe::run(path, digest).await
     } else if let [flag, value, path, digest] = args.as_slice()
         && matches!(
             flag.as_str(),

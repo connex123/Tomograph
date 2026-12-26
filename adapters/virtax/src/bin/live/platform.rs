@@ -17,13 +17,35 @@ pub use tomo_inventory::BUILD;
 pub const IMAGE: &str = "docker.io/library/busybox@sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a";
 type R<T> = Result<T, String>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Inspector {
+    First,
+    Second,
+}
+
+impl Inspector {
+    fn roles(self) -> [&'static str; 3] {
+        match self {
+            Self::First => ["inspector", "left", "right"],
+            Self::Second => ["inspector2", "left2", "right2"],
+        }
+    }
+
+    fn accepts_sizes(self, previous: Option<[u64; 2]>, current: [u64; 2]) -> bool {
+        match self {
+            Self::First => previous.is_none(),
+            Self::Second => previous == Some(current),
+        }
+    }
+}
+
 // Paired restores complete in either order. Record the boot disk with the
 // provider's machine receipt, never infer it from parallel vector positions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OwnedMachine {
     id: String,
     boot: String,
-    attachments: Option<[String; 2]>,
+    attachments: Option<(Inspector, [String; 2])>,
 }
 
 impl OwnedMachine {
@@ -40,13 +62,18 @@ impl OwnedMachine {
     }
 
     fn confirms(&self, m: &virtax::Machine, token: &str) -> bool {
-        if self.attachments.is_some()
-            && (m.shape.kind != virtax::Kind::Oci
+        if let Some((round, _)) = &self.attachments {
+            let role = round.roles()[0];
+            if m.shape.kind != virtax::Kind::Oci
+                || m.shape.cpus != 1
+                || m.shape.memory != Bytes::mib(512)
                 || m.from.is_some()
+                || m.name != format!("tomo-{role}")
                 || m.labels.get("tomo-run").map(String::as_str) != Some(token)
-                || m.labels.get("tomo").map(String::as_str) != Some("inspector"))
-        {
-            return false;
+                || m.labels.get("tomo").map(String::as_str) != Some(role)
+            {
+                return false;
+            }
         }
         self.confirms_blocks(m.id.as_str(), m.shape.devices.len(), m.shape.blocks())
     }
@@ -58,7 +85,7 @@ impl OwnedMachine {
         blocks: impl Iterator<Item = &'a Block>,
     ) -> bool {
         let mut expected = vec![("boot", self.boot.as_str())];
-        if let Some([left, right]) = &self.attachments {
+        if let Some((_, [left, right])) = &self.attachments {
             if left == right || left == &self.boot || right == &self.boot {
                 return false;
             }
@@ -115,6 +142,32 @@ fn checked_size(size: Bytes) -> R<u64> {
         .ok()
         .filter(|n| *n > 0)
         .ok_or_else(|| "invalid inspector disk size".into())
+}
+
+fn inspector_ready(
+    round: Inspector,
+    machines: &[OwnedMachine],
+    disks: &[String],
+    last: Option<&Value>,
+) -> bool {
+    match (round, machines, disks) {
+        (Inspector::First, [parent], [boot]) => {
+            parent.boot == *boot && parent.attachments.is_none()
+        }
+        (Inspector::Second, [parent, prior], [parent_disk, boot, left, right]) => {
+            parent.boot == *parent_disk
+                && parent.attachments.is_none()
+                && prior.id != parent.id
+                && prior.boot == *boot
+                && matches!(&prior.attachments,Some((Inspector::First,[l,r])) if l==left && r==right)
+                && last.is_some_and(|e| {
+                    e["stage"] == "observed"
+                        && e["action"] == "file_check"
+                        && e["details"]["round"] == 1
+                })
+        }
+        _ => false,
+    }
 }
 
 enum Resume {
@@ -857,6 +910,9 @@ impl Lab {
         };
         let boot = disk.id.to_string();
         if boot.is_empty()
+            || self.machines.iter().any(|m| m.id == boot)
+            || self.point.as_ref() == Some(&boot)
+            || self.earlier_points.iter().any(|(point, _)| point == &boot)
             || self.disks.contains(&boot)
             || self.frozen.as_ref() == Some(&boot)
             || self
@@ -885,6 +941,31 @@ impl Lab {
     /// Boot a fresh inspector with one unmounted writable copy of each
     /// captured boot disk. Only copies, never Point-owned disks, are removed.
     pub async fn inspector(&mut self) -> R<String> {
+        self.launch_inspector(Inspector::First).await
+    }
+
+    pub async fn reinspect(&mut self) -> R<String> {
+        self.launch_inspector(Inspector::Second).await
+    }
+
+    async fn confirm_first_inspector(&self) -> R<()> {
+        let prior = self.machines.get(1).ok_or("missing first inspector")?;
+        let live = sdk(
+            "verify first inspector",
+            self.client.machine(prior.id.as_str()).get(),
+        )
+        .await?;
+        if !prior.confirms(&live, &self.token)
+            || live.phase != Phase::Running
+            || live.wanted != Phase::Running
+            || live.on.is_none()
+        {
+            return Err("first inspector no longer running with original disks".into());
+        }
+        Ok(())
+    }
+
+    async fn launch_inspector(&mut self, round: Inspector) -> R<String> {
         let [(_, first)] = self.earlier_points.as_slice() else {
             return Err("inspector requires two captured Points".into());
         };
@@ -892,19 +973,25 @@ impl Lab {
         if self.closed
             || !self.native.settled()
             || self.point.is_none()
-            || self.machines.len() != 1
-            || self.disks.len() != 1
             || first == &second
-            || self.machines[0].boot != self.disks[0]
+            || !inspector_ready(round, &self.machines, &self.disks, self.trace.last())
+            || self.inspector_sizes.is_some() != (round == Inspector::Second)
         {
             return Err("unexpected inspector lifecycle".into());
         }
         let first = first.clone();
-        let boot = self.prepare_disk_from("inspector", None).await?;
-        let left = self.prepare_disk_from("left", Some(first)).await?;
-        let right = self.prepare_disk_from("right", Some(second)).await?;
+        if round == Inspector::Second {
+            self.confirm_first_inspector().await?;
+        }
+        let [role, left_role, right_role] = round.roles();
+        let boot = self.prepare_disk_from(role, None).await?;
+        let left = self.prepare_disk_from(left_role, Some(first)).await?;
+        let right = self.prepare_disk_from(right_role, Some(second)).await?;
         let sizes = [checked_size(left.size)?, checked_size(right.size)?];
-        let mut details = json!({"role":"inspector","disk":boot.id.as_str(),
+        if !round.accepts_sizes(self.inspector_sizes, sizes) {
+            return Err("inspector copy sizes changed".into());
+        }
+        let mut details = json!({"role":role,"disk":boot.id.as_str(),
             "left":left.id.as_str(),"right":right.id.as_str()});
         let mut intent = details.clone();
         intent["point"] = Value::Null;
@@ -919,19 +1006,28 @@ impl Lab {
                 .args(["-ec", "exec sleep 1200"])
                 .block(Block::new("left", &left.id))
                 .block(Block::new("right", &right.id))
-                .name("tomo-inspector")
-                .label("tomo", "inspector")
+                .name(format!("tomo-{role}"))
+                .label("tomo", role)
                 .label("tomo-run", self.token.as_str()),
         )
         .await?;
         let id = machine.id.to_string();
-        if id.is_empty() || self.machines.iter().any(|m| m.id == id) {
+        if id.is_empty()
+            || self.machines.iter().any(|m| m.id == id)
+            || self.disks.contains(&id)
+            || self.point.as_ref() == Some(&id)
+            || self.frozen.as_ref() == Some(&id)
+            || self
+                .earlier_points
+                .iter()
+                .any(|(p, d)| p == &id || d == &id)
+        {
             return Err("invalid inspector machine receipt".into());
         }
         let owned = OwnedMachine {
             id: id.clone(),
             boot: boot.id.to_string(),
-            attachments: Some([left.id.to_string(), right.id.to_string()]),
+            attachments: Some((round, [left.id.to_string(), right.id.to_string()])),
         };
         self.machines.push(owned.clone());
         details["machine"] = json!(id);
@@ -947,6 +1043,9 @@ impl Lab {
         }
         details["nics"] = json!(0);
         self.record("observed", "running", details)?;
+        if round == Inspector::Second {
+            self.confirm_first_inspector().await?;
+        }
         self.inspector_sizes = Some(sizes);
         Ok(id)
     }
@@ -1383,7 +1482,10 @@ mod tests {
         let valid = [&right, &boot, &left];
         assert!(m.confirms_blocks("inspector", 1, [&boot].into_iter()));
         assert!(!m.confirms_blocks("inspector", 3, valid.into_iter()));
-        m.attachments = Some(["left-id".into(), "right-id".into()]);
+        m.attachments = Some((
+            super::Inspector::First,
+            ["left-id".into(), "right-id".into()],
+        ));
         assert!(m.confirms_blocks("inspector", 3, valid.into_iter()));
         assert!(!m.confirms_blocks("other", 3, valid.into_iter()));
         assert!(!m.confirms_blocks("inspector", 4, valid.into_iter()));
@@ -1408,6 +1510,48 @@ mod tests {
                 .into_iter()
             )
         );
+    }
+
+    #[test]
+    fn second_inspector_requires_first_file_check_and_original_disk_map() {
+        use super::{
+            Inspector::{First, Second},
+            inspector_ready,
+        };
+        let mut machines = vec![OwnedMachine::new("parent", "boot")];
+        let mut disks = vec!["boot".to_owned()];
+        assert!(inspector_ready(First, &machines, &disks, None));
+        let check =
+            serde_json::json!({"stage":"observed","action":"file_check","details":{"round":1}});
+        assert!(!inspector_ready(Second, &machines, &disks, Some(&check)));
+        machines.push(OwnedMachine {
+            id: "m1".into(),
+            boot: "boot1".into(),
+            attachments: Some((First, ["d1".into(), "d2".into()])),
+        });
+        disks.extend(["boot1".into(), "d1".into(), "d2".into()]);
+        assert!(!inspector_ready(First, &machines, &disks, Some(&check)));
+        assert!(!inspector_ready(Second, &machines, &disks, None));
+        assert!(inspector_ready(Second, &machines, &disks, Some(&check)));
+        let mut changed = check.clone();
+        changed["details"]["round"] = serde_json::json!(2);
+        assert!(!inspector_ready(Second, &machines, &disks, Some(&changed)));
+        disks.swap(2, 3);
+        assert!(!inspector_ready(Second, &machines, &disks, Some(&check)));
+        disks.swap(2, 3);
+        machines[1].attachments.as_mut().unwrap().0 = Second;
+        assert!(!inspector_ready(Second, &machines, &disks, Some(&check)));
+    }
+
+    #[test]
+    fn second_inspector_uses_distinct_roles_and_equal_ordered_sizes() {
+        use super::Inspector::{First, Second};
+        assert_eq!(First.roles(), ["inspector", "left", "right"]);
+        assert_eq!(Second.roles(), ["inspector2", "left2", "right2"]);
+        assert!(First.accepts_sizes(None, [4, 8]));
+        assert!(!Second.accepts_sizes(None, [4, 8]));
+        assert!(Second.accepts_sizes(Some([4, 8]), [4, 8]));
+        assert!(!Second.accepts_sizes(Some([4, 8]), [8, 4]));
     }
 
     #[test]

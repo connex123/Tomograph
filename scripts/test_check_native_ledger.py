@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import closing
+from copy import deepcopy
 
 if __package__:
     from .check_native_ledger import IMAGE, verify
@@ -73,6 +74,31 @@ def attachment(passed=True):
             for stage in ("intent", "receipt"):
                 log(stage, "remove_"+kind, id=target)
     return rows + base[-1:]
+
+
+def file_inspection():
+    base = attachment()
+    reports = base[25]["details"]["report"]
+    fixtures = SCHEMA.parents[1] / "grader/fixtures"
+    files = {side: dict(marker=side, source=(fixtures / filename).read_bytes().decode(),
+                        test="assert retry_total == 50403\n", bytes_read=4096, needs_recovery=True)
+             for side, filename in (("left", "original.py"), ("right", "repair.py"))}
+
+    def check(number):
+        details = dict(round=number, attachment=deepcopy(reports), files=deepcopy(files),
+                       scanner_sha256="ab"*32)
+        return dict(stage="observed", action="file_check", details=details)
+
+    def second(rows):
+        result = deepcopy(rows)
+        for row in result:
+            for field in ("role", "disk", "machine", "left", "right", "id"):
+                if field in row["details"]:
+                    row["details"][field] += "2"
+        return result
+
+    return (base[:25] + [check(1)] + second(base[13:25]) + [check(2)]
+            + second(base[26:30]) + base[26:34] + second(base[34:40]) + base[34:])
 
 
 def proof(reset, *, probe=False, cold_final=False):
@@ -472,6 +498,71 @@ class Ledger(unittest.TestCase):
                         rows[:26] + rows[28:], rows[:30] + rows[32:],
                         rows[:34] + rows[36:38] + rows[34:36] + rows[38:],
                         rows[:42] + rows[44:46] + rows[42:44] + rows[46:]):
+            self.write(altered)
+            self.reject()
+
+    def test_two_independent_file_inspections(self):
+        rows = file_inspection()
+        # Device order may change on another boot.
+        for reading in rows[38]["details"]["attachment"]["readings"]:
+            reading["left"]["device"] = "vdd"
+        for index in (25, 38):
+            files = rows[index]["details"]["files"]
+            files["left"].update(bytes_read=1, needs_recovery=False)
+            files["right"]["bytes_read"] = 16777216
+        self.write(rows)
+        self.assertEqual(verify(self.path), dict(events=70, generations=1, machines=3,
+                                                disks=7, points=2, operations=27))
+
+    def test_file_inspection_matches_fixture_even_for_shared_edits(self):
+        for key, wrong in (("marker", "left\n"), ("source", "replacement"),
+                           ("test", "assert retry_total == 50403"), ("bytes_read", 0),
+                           ("bytes_read", 16777217), ("bytes_read", True),
+                           ("needs_recovery", 1), ("unknown", 0)):
+            rows = file_inspection()
+            for index in (25, 38):
+                rows[index]["details"]["files"]["left"][key] = wrong
+            self.write(rows)
+            self.reject()
+        rows = file_inspection()
+        for index in (25, 38):
+            rows[index]["details"]["scanner_sha256"] = "F"*64
+        self.write(rows)
+        self.reject()
+
+    def test_file_inspection_rounds_must_agree(self):
+        for key, value in (("bytes_read", 1), ("needs_recovery", False)):
+            rows = file_inspection()
+            rows[38]["details"]["files"]["right"][key] = value
+            self.write(rows)
+            self.reject()
+        rows = file_inspection()
+        report = rows[38]["details"]["attachment"]
+        report["expected_copy_bytes"][0] = 8192
+        for sample in report["readings"]:
+            sample["left"]["bytes"] = 8192
+        self.write(rows)
+        self.reject()
+        for index in (25, 38):
+            rows = file_inspection()
+            rows[index]["details"]["attachment"]["readings"][0]["left"]["writes"] = 1
+            self.write(rows)
+            self.reject()
+
+    def test_file_inspection_lineage_order_and_teardown(self):
+        for index, key, value in ((25, "round", True), (38, "round", 1), (38, "scanner_sha256", "f"*64),
+                                  (27, "disk", "disk-inspector"), (29, "source", "frozen-1"),
+                                  (32, "source", "frozen-0"), (35, "left", "disk-left"),
+                                  (36, "machine", "inspector-vm"), (37, "right", "disk-right"),
+                                  (39, "machine", "inspector-vm"), (51, "id", "disk-right")):
+            rows = file_inspection()
+            rows[index]["details"][key] = value
+            self.write(rows)
+            self.reject()
+        rows = file_inspection()
+        for altered in (rows[:25] + rows[26:], rows[:38] + rows[39:],
+                        rows[:26] + rows[43:47] + rows[26:43] + rows[47:],
+                        rows[:51] + rows[57:63] + rows[51:57] + rows[63:]):
             self.write(altered)
             self.reject()
 
