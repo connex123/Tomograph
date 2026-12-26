@@ -1,5 +1,23 @@
 # Live recovery and randomized branch tests
 
+## Missing deletion receipts on Virtax 0.1.21
+
+[Driver 653edb6](https://github.com/connex123/Tomograph/commit/653edb6f44a0f6f57f5602d04fcfc54f3bb89390) · [Redacted run records](removal-021.json) · [Reproduction guide](../../../adapters/virtax/README.md#fork-recovery-and-candidate-grading)
+
+The expanded campaign ran ten fork drills and two parent controls sequentially on one dedicated nested Linux host. Each interrupted the driver with SIGKILL. The nine earlier scenarios were repeated in this campaign. All twelve recovered and refused replay. The twelve private journals contained 283 events and 107 completed resource operations covering 17 machines, 19 writable disks and nine Points. The final CLI inventory had no machines, disks, Points or networks.
+
+| New interruption | Pending operation | Required survivors before cleanup | Receipt recorded on restart |
+|---|---:|---|---:|
+| Child machine removal | 19 | Parent, both writable disks, Point and frozen disk | 20 |
+| Child disk removal | 21 | Parent, its writable disk, Point and frozen disk | 22 |
+| Point removal before copying | 11 | Parent and its writable disk | 12 |
+
+The test client received each successful deletion response and verified its target. It deliberately omitted the durable receipt, sealed the checkpoint and waited for SIGKILL. On restart, only the intent and dispatch remained for that command. The harness compared two CLI inventories. The driver separately required two matching SDK snapshots of all survivors, including the absence of the frozen disk after Point removal. Each new receipt completed the original operation. The harness compared the SQLite command and event history with the recorded requests and found one dispatch per operation.
+
+Each of the three new trials, the lost restore and the running parent control added a foreign disk. Recovery refused while it was present. The harness confirmed unchanged ID lists, removed its own disk separately and verified the prior inventory before continuing. Those five disks are excluded from the driver totals.
+
+**Limits.** This tests a missing durable acknowledgment at a sealed checkpoint. It does not simulate a network partition, an unavailable inventory service or an arbitrary process kill before sealing. The foreign disks were removed before cleanup. A foreign VM that stays operational through cleanup and a retained Point that can still fork remain separate tests.
+
 ## Seven fork interruptions and two parent controls
 
 [Driver 8a482ee](https://github.com/connex123/Tomograph/commit/8a482eebecbb7db38dc14ed3680962e7ffebdf86) · [Redacted observations](fork-021.json) · [Drill guide](../../../adapters/virtax/README.md#fork-recovery-and-candidate-grading)

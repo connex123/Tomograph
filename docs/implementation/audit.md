@@ -1,6 +1,8 @@
 # Engineering audit · release blocked
 
-**R4 follow-up at 8a482ee.** [Nine live crash trials](../runs/recovery/#seven-fork-interruptions-and-two-parent-controls) cover lost restore and boot receipts, confirmed child and disk removals, three storage readiness boundaries and two running machines. Foreign disks caused refusal in two trials. G2 remains open for unacknowledged deletion, arbitrary interruption, partial siblings and the full VM and retained-Point controls.
+**R4 follow-up at 653edb6.** [Twelve live interruptions](../runs/recovery/#missing-deletion-receipts-on-virtax-0121) include three lost removal receipts. The driver reconciled each original operation from the exact surviving inventory. R4 still needs partial sibling failure, arbitrary pre-checkpoint interruption, retained Point and live VM controls. G2 remains open.
+
+**R4 follow-up at 8a482ee.** [Nine live crash trials](../runs/recovery/#seven-fork-interruptions-and-two-parent-controls) cover lost restore and boot receipts, confirmed child and disk removals, three storage readiness boundaries and two running machines. Foreign disks caused refusal in two trials. At that revision G2 remained open for unacknowledged deletion, arbitrary interruption, partial siblings and the full VM and retained-Point controls.
 
 **P06 internal reproduction at 615024c.** The [clean-client review](../runs/proof/#clean-client-review-on-virtax-0121) ran both controls on a reviewer-selected batch with an independent in-memory oracle, private observation checks and separate CLI inventories. The review used the same dedicated lab and an internal review agent. Keep external sign-off open. G2 still requires recovery across additional mutation boundaries.
 
