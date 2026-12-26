@@ -1,0 +1,70 @@
+{
+  "revision": "3af3b81e0a3cfd1c98991748e7029d593e0614c9",
+  "build": "8c7846ee18fee6db",
+  "rules": 10,
+  "driver_sha256": "012b7f96dbd53b438d313cefa9faf9e603fa6deea28ec8339830dd9beebf635a",
+  "restore": {
+    "cut": "restore",
+    "generation": 2,
+    "inventory_empty": true,
+    "restore_dispatches": 1,
+    "schema": "tomo.unsealed.v1",
+    "sigkill": true,
+    "child_responsive": true,
+    "replay_refused": true,
+    "armed_events": 14,
+    "cli_inventory_empty": true
+  },
+  "ledger": {
+    "disks": 2,
+    "events": 31,
+    "generations": 2,
+    "machines": 2,
+    "operations": 12,
+    "points": 1
+  },
+  "rejections": [
+    {
+      "generation": 2,
+      "inventory_empty": true,
+      "rejected": "a",
+      "restore_dispatches": 2,
+      "schema": "tomo.rejection.v1",
+      "sigkill": true,
+      "sibling_responsive": true,
+      "replay_refused": true,
+      "armed_events": 20,
+      "cli_inventory_empty": true
+    },
+    {
+      "generation": 2,
+      "inventory_empty": true,
+      "rejected": "b",
+      "restore_dispatches": 2,
+      "schema": "tomo.rejection.v1",
+      "sigkill": true,
+      "sibling_responsive": true,
+      "replay_refused": true,
+      "armed_events": 20,
+      "cli_inventory_empty": true
+    }
+  ],
+  "rejection_ledgers": [
+    {
+      "disks": 3,
+      "events": 39,
+      "generations": 2,
+      "machines": 2,
+      "operations": 15,
+      "points": 1
+    },
+    {
+      "disks": 3,
+      "events": 39,
+      "generations": 2,
+      "machines": 2,
+      "operations": 15,
+      "points": 1
+    }
+  ]
+}

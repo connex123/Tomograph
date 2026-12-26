@@ -1,5 +1,17 @@
 # Live recovery and randomized branch tests
 
+## Accepted restore before receipt and checkpoint
+
+[Driver 3af3b81](https://github.com/connex123/Tomograph/commit/3af3b81e0a3cfd1c98991748e7029d593e0614c9) · [Redacted results](unsealed-021.json) · [Run the drill](../../../adapters/virtax/README.md#accepted-restore-without-a-receipt-or-checkpoint)
+
+On Virtax 0.1.21 the driver sent itself SIGKILL immediately after a successful restore response. The last of 14 durable events was a restore intent. Neither the child ID nor a completed setup checkpoint was available to the recovery process.
+
+1. The CLI listed the surviving resources twice. The child answered a command before recovery. The harness retained its ID separately.
+2. The restarted driver validated the setup token, both native records and two inventory snapshots. It recorded the child against operation 14. The ID matched the CLI observation.
+3. The harness verified a single restore dispatch, 31 events, 12 operations and refusal of a second recovery. The final CLI inventory was empty.
+
+The two rejection cases below also passed on this binary. Across the three trials, the offline ledger verifier counted 42 operations and 109 events. The records summarize an internal experiment on a dedicated single-writer lab. Guest responsiveness alone cannot establish continuity of volatile memory. A timeout before the SDK returns or another interruption during recovery remains outside this test.
+
 ## One rejected restore before setup completion
 
 [Driver 7e80ce7](https://github.com/connex123/Tomograph/commit/7e80ce7ec906c4d2045984b11fda97b4f3106fa3) · [Redacted records](rejection-021.json) · [Run the drill](../../../adapters/virtax/README.md#one-rejected-restore-before-setup-completion)

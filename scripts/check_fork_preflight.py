@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "infra"))
 import test_fork_crash as drill
 import test_pair_crash as pair
 import test_reject_crash as rejection
+import test_unsealed_crash as unsealed
 
 ENDPOINT = "http://192.0.2.1:7400"  # Documentation address, never a valid private pin.
 BUILD = "8c7846ee18fee6db"
@@ -180,6 +181,24 @@ def run_pending(binary, work, rows, mode, arg, fault):
     return path, result
 
 
+def check_unsealed_receipt(work, armed):
+    # Complete the original restore after a restart, then simulate the
+    # entire disposal sequence and a corrupted child identity.
+    base = trace()
+    rows = base[:16] + base[-21:-13] + base[-7:]
+    rows[14]["details"]["recovered"] = True
+    write_fixture(work, rows, restart=15)
+    resumed = unsealed.verify_native(work, armed)
+    unsealed.check_dispatches(work, resumed)
+    unsealed.check_closed(rows, "lost_restore")
+    rows[14]["details"]["machine"] = rows[5]["details"]["machine"]
+    try:
+        unsealed.check_closed(rows, "lost_restore")
+    except RuntimeError:
+        return
+    raise RuntimeError("accepted parent in recovered child receipt")
+
+
 def check_unsealed(binary, fault):
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
@@ -219,6 +238,11 @@ def check_unsealed(binary, fault):
                 "SELECT state,reply FROM commands WHERE request='native/14/restore'"
             ).fetchall() != [("dispatching", None)]:
                 raise RuntimeError("unexpected unsealed restore completion")
+        if fault is None:
+            unsealed.check_setup(work, db_name=path.name)
+            armed = unsealed.verify_native(work)
+            unsealed.check_dispatches(work, armed)
+            check_unsealed_receipt(work, armed)
 
 
 def check_rejection(binary, role, fault):

@@ -1,5 +1,7 @@
 # Engineering audit · release blocked
 
+**R4 follow-up at 3af3b81.** [Accepted restore before receipt and checkpoint](../runs/recovery/#accepted-restore-before-receipt-and-checkpoint) passed on the dedicated lab. The child answered a CLI command and recovery identified it with one restore dispatch. This covers the exact 14-event boundary after SDK success. G2 remains open for other interruption points, unknown outcomes, live storage failure and recovered export.
+
 **R4 follow-up at 7e80ce7.** [Two live rejections](../runs/recovery/#one-rejected-restore-before-setup-completion) cover one typed name limit failure before the aggregate setup checkpoint. Both individual outcomes were already durable. The local SQLite page-limit test also covers completion failure after dispatch. G2 remains open for unknown provider outcomes, interruption between remote effects and receipts, live storage failure and recovered export.
 
 **R4 follow-up at fbecdbf.** [Two protected pair trials](../runs/recovery/#parallel-restores-with-protected-resources) recovered a missing A or B receipt after concurrent restores. A separately created VM remained responsive through experiment cleanup and its retained Point launched a child with the same volatile marker. This covers partial receipt loss at a sealed boundary. At that revision provider-side sibling failure, arbitrary interruption and storage failure remained open under G2.
