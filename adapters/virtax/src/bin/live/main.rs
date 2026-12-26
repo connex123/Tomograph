@@ -14,9 +14,9 @@ mod proof;
 mod receipts;
 mod recovery;
 mod reject_inspect;
-mod rejection;
 mod storage_probe;
 mod submission;
+mod unsealed;
 mod witness;
 mod worker;
 
@@ -231,14 +231,21 @@ async fn main() -> ExitCode {
         };
         candidates::run(n).await
     } else if let [mode, role] = args.as_slice()
-        && matches!(mode.as_str(), "--arm-rejection" | "--recover-rejection")
+        && matches!(
+            mode.as_str(),
+            "--arm-rejection" | "--recover-rejection" | "--arm-unsealed" | "--recover-unsealed"
+        )
     {
         timeout(
             Duration::from_secs(420),
-            rejection::drive(mode == "--arm-rejection", role),
+            unsealed::drive(
+                mode.starts_with("--arm-"),
+                mode.ends_with("-unsealed"),
+                role,
+            ),
         )
         .await
-        .unwrap_or_else(|_| Err("rejection drill deadline, inspect private journal".into()))
+        .unwrap_or_else(|_| Err("unsealed drill deadline, inspect private journal".into()))
     } else if let [mode, cut] = args.as_slice()
         && matches!(
             mode.as_str(),

@@ -102,9 +102,21 @@ Each trial dispatches both restores through the ordinary parallel path and delib
 
 After recovering the missing receipt, the driver removes only experiment resources. The driver records `final_protected_inventory` instead of an empty inventory. The harness checks replay refusal, asks the protected VM a fresh question and restores a verification child from the retained Point. Both must return the original in-memory marker. The harness then removes its own resources by receipt and checks for empty inventory twice. Preserve the entire private directory on failure, including the separate guard journal. Never start another trial on a nonempty lab.
 
+### Accepted restore without a receipt or checkpoint
+
+Run on the same private empty lab with all crash scripts in the infra directory and the authenticated vx CLI available.
+
+```sh
+python3 "$REPO/infra/test_unsealed_crash.py" --live-disposable "$LIVE"
+```
+
+The driver binds its run token to the setup request before dispatch. Immediately after a successful restore response it sends itself SIGKILL. There is no checkpoint handoff. The harness requires 14 native events, one pending restore, an unfinished setup and a responsive child observed through the CLI. The recovering driver reads only its own journals and live inventory. It must match the token, Point, machine shape, labels and exact boot disk before issuing any cleanup. The harness compares the recovered machine ID with its separate observation and checks replay refusal.
+
+Use a single writer. Some running machines clear their source Point field. Inventory agreement supports cleanup under that assumption and cannot prove continuity of guest memory. Preserve private evidence on any failure. Recovery here supports exactly this interruption and can refuse delayed inventory or a further crash.
+
 ### One rejected restore before setup completion
 
-Use the same isolated empty lab, exclusive lock and CLI as the protected VM drill. Keep all four crash harness scripts together.
+Use the same isolated empty lab, exclusive lock and CLI as the protected VM drill. Keep the crash harness scripts together.
 
 ```sh
 python3 "$REPO/infra/test_reject_crash.py" --live-disposable "$LIVE"

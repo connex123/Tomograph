@@ -154,7 +154,7 @@ fn restore(
     reject: bool,
 ) -> impl IntoFuture<Output = Result<virtax::Machine, virtax::Error>> + use<> {
     let name = if reject {
-        "x".repeat(super::rejection::NAME_BYTES)
+        "x".repeat(super::unsealed::NAME_BYTES)
     } else {
         format!("tomo-{role}")
     };
@@ -491,7 +491,7 @@ impl Lab {
             let mut details =
                 json!({"role":role,"disk":disk.id.to_string(),"point":point,"restore":true});
             if Some(role) == reject {
-                details["name_bytes"] = json!(super::rejection::NAME_BYTES);
+                details["name_bytes"] = json!(super::unsealed::NAME_BYTES);
             }
             self.record("intent", "restore", details)?;
         }

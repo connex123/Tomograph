@@ -151,6 +151,76 @@ def check_closed_pair(lost):
         raise RuntimeError("wrong recovered boot was accepted")
 
 
+def run_pending(binary, work, rows, mode, arg, fault):
+    """Recreate a pending aggregate setup without sealing the native prefix."""
+    write_fixture(work, rows)
+    with closing(sqlite3.connect(work / "native.sqlite")) as db, db:
+        db.execute("UPDATE runs SET policy=?", (digest(["native-v1", ENDPOINT, BUILD, 10, IMAGE]),))
+    path = work / f"{mode}.sqlite"
+    path.touch(mode=0o600)
+    scope = f"{mode}-v1"
+    params = [arg, 4096] if mode == "rejection" else [arg]
+    policy = digest([scope, ENDPOINT, BUILD, 10, IMAGE, *params, "exec sleep 1800", 512, 1])
+    setup = hashlib.sha256(policy + (b"wrong" if fault == "token" else TOKEN.encode())).digest()
+    with closing(sqlite3.connect(path)) as db, db:
+        for name in ("schema.sql", "effects.sql", "native.sql"):
+            db.executescript((SCHEMA / name).read_text())
+        db.execute("INSERT INTO runs VALUES(1,'tomograph-lab',?,?,1)", (scope, policy))
+        db.execute("INSERT INTO commands VALUES(1,1,'setup',?,'dispatching',NULL)", (setup,))
+        for i, kind in enumerate(["intent", "dispatch"], 1):
+            db.execute("INSERT INTO outbox VALUES(1,?,1,1,?)", (i, kind))
+        if fault == "outbox":
+            db.execute("INSERT INTO outbox VALUES(1,3,1,1,'completed')")
+        elif fault == "generation":
+            db.execute("UPDATE outbox SET generation=2 WHERE seq=2")
+        elif fault == "policy":
+            db.execute("UPDATE runs SET policy=zeroblob(32)")
+    result = subprocess.run([binary, f"--recover-{mode}", arg], cwd=work, timeout=10,
+                            env={"VIRTAX_API": ENDPOINT}, capture_output=True)
+    return path, result
+
+
+def check_unsealed(binary, fault):
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        rows = trace("serial")[:CUTS["lost_restore"]]
+        if fault == "missing":
+            rows.pop()
+        elif fault == "point":
+            rows[-1]["details"]["point"] = "other"
+        elif fault == "disk":
+            rows[-1]["details"]["disk"] = rows[2]["details"]["disk"]
+        elif fault == "source":
+            rows[10]["details"]["source"] = rows[2]["details"]["disk"]
+        elif fault == "alias":
+            rows[11]["details"]["disk"] = rows[9]["details"]["frozen_boot"]
+        elif fault == "receipt":
+            rows[-1]["details"]["machine"] = "unconfirmed"
+        path, result = run_pending(binary, work, rows, "unsealed", "restore", fault)
+        journal = b"unsealed journal unavailable or inconsistent"
+        resolved = b"unsealed setup already resolved or changed"
+        mismatch = b"fork history mismatch"
+        expected = {
+            "missing": b"unexpected receipt count", "point": mismatch, "disk": mismatch,
+            "source": mismatch, "alias": b"missing or duplicated identity", "receipt": mismatch,
+            "token": journal, "policy": journal, "outbox": resolved, "generation": resolved,
+        }
+        reasons = (expected[fault],) if fault else (
+            b"built without TOMO_LAB_IPV4", b"explicit pinned private lab endpoint required")
+        if result.returncode != 1 or result.stdout or not any(r in result.stderr for r in reasons):
+            raise RuntimeError(("unsealed restore", fault, result.stderr))
+        with closing(sqlite3.connect(path)) as db:
+            if db.execute("SELECT request,state FROM commands").fetchall() != [("setup", "dispatching")]:
+                raise RuntimeError("unexpected unsealed cleanup")
+        with closing(sqlite3.connect(work / "native.sqlite")) as db:
+            if db.execute("SELECT count(*) FROM native_events").fetchone() != (len(rows),):
+                raise RuntimeError("unexpected native event during unsealed preflight")
+            if fault != "missing" and db.execute(
+                "SELECT state,reply FROM commands WHERE request='native/14/restore'"
+            ).fetchall() != [("dispatching", None)]:
+                raise RuntimeError("unexpected unsealed restore completion")
+
+
 def check_rejection(binary, role, fault):
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
@@ -163,24 +233,7 @@ def check_rejection(binary, role, fault):
             rows[18]["details"]["machine"] = rows[5]["details"]["machine"]
         elif fault == "missing":
             rows.pop()
-        write_fixture(work, rows)
-        with closing(sqlite3.connect(work / "native.sqlite")) as db, db:
-            db.execute("UPDATE runs SET policy=?", (digest(["native-v1", ENDPOINT, BUILD, 10, IMAGE]),))
-        path = work / "rejection.sqlite"
-        path.touch(mode=0o600)
-        with closing(sqlite3.connect(path)) as db, db:
-            for name in ("schema.sql", "effects.sql", "native.sql"):
-                db.executescript((SCHEMA / name).read_text())
-            policy = digest(["rejection-v1", ENDPOINT, BUILD, 10, IMAGE, role, 4096, "exec sleep 1800", 512, 1])
-            setup = hashlib.sha256(policy + (b"wrong" if fault == "token" else TOKEN.encode())).digest()
-            db.execute("INSERT INTO runs VALUES(1,'tomograph-lab','rejection-v1',?,1)", (policy,))
-            db.execute("INSERT INTO commands VALUES(1,1,'setup',?,'dispatching',NULL)", (setup,))
-            for i, kind in enumerate(["intent", "dispatch"], 1):
-                db.execute("INSERT INTO outbox VALUES(1,?,1,1,?)", (i, kind))
-            if fault == "outbox":
-                db.execute("INSERT INTO outbox VALUES(1,3,1,1,'completed')")
-        result = subprocess.run([binary, "--recover-rejection", role], cwd=work, timeout=10,
-                                env={"VIRTAX_API": ENDPOINT}, capture_output=True)
+        path, result = run_pending(binary, work, rows, "rejection", role, fault)
         expected = {
             "transport": b"invalid rejection evidence", "disk": b"invalid rejection evidence",
             "sibling": b"conflicting pair identities", "missing": b"invalid interrupted pair boundary",
@@ -228,3 +281,7 @@ if __name__ == "__main__":
         for fault in (None, "transport", "disk", "sibling", "missing", "token", "outbox"):
             check_rejection(live, role, fault)
     print("Both unsealed rejection histories reached the endpoint guard. Twelve conflicts were refused.")
+    for fault in (None, "missing", "point", "disk", "source", "alias", "receipt",
+                  "token", "policy", "outbox", "generation"):
+        check_unsealed(live, fault)
+    print("Unsealed restore reached the endpoint guard. Ten conflicting histories were refused.")

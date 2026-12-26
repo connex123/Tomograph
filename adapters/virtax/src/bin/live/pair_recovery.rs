@@ -139,7 +139,7 @@ fn parse_prefix(raw: &str, lost: &str, token: &str, rejected: bool) -> Result<St
         } else {
             (4, &state.b)
         };
-        expected[index].2["name_bytes"] = json!(super::rejection::NAME_BYTES);
+        expected[index].2["name_bytes"] = json!(super::unsealed::NAME_BYTES);
         let receipt = &rows[19];
         if receipt["stage"] != "receipt"
             || receipt["action"] != "restore"

@@ -39,9 +39,9 @@ def arm(binary, work, rejected, diagnostics):
             child.wait(timeout=10)
 
 
-def check_setup(work, prefix=None):
+def check_setup(work, prefix=None, db_name="rejection.sqlite"):
     require(not (work / "fork.sqlite").exists(), "unexpected fork checkpoint")
-    uri = (work / "rejection.sqlite").as_uri() + "?mode=ro"
+    uri = (work / db_name).as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         commands = db.execute("SELECT id,request,state,reply FROM commands ORDER BY id").fetchall()
         events = db.execute("SELECT operation,generation,kind FROM outbox ORDER BY seq").fetchall()
