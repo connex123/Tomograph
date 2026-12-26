@@ -1,0 +1,214 @@
+{
+  "revision": "5641a5ff212820b0c4ec066e91c2a242cff58f0f",
+  "driver_sha256": "b8ba2b59d5ea5806804c07a76b30f50ec2ee67500ee97b590361f17127bb6a7b",
+  "grader_sha256": "04746074a335dc7c35437b46cfdc7643f0fe0774ae6436cec3e0885e8ccae5e1",
+  "report": {
+    "inventory_empty": true,
+    "rounds": [
+      {
+        "attachment": {
+          "build": "8c7846ee18fee6db",
+          "expected_copy_bytes": [
+            10737418240,
+            10737418240
+          ],
+          "nics": 0,
+          "readings": [
+            {
+              "boot": {
+                "bytes": 10737418240,
+                "device": "vda",
+                "mounts": 1
+              },
+              "left": {
+                "bytes": 10737418240,
+                "device": "vdb",
+                "magic": "53ef",
+                "mounts": 0,
+                "sectors_written": 0,
+                "writes": 0
+              },
+              "right": {
+                "bytes": 10737418240,
+                "device": "vdc",
+                "magic": "53ef",
+                "mounts": 0,
+                "sectors_written": 0,
+                "writes": 0
+              }
+            },
+            {
+              "boot": {
+                "bytes": 10737418240,
+                "device": "vda",
+                "mounts": 1
+              },
+              "left": {
+                "bytes": 10737418240,
+                "device": "vdb",
+                "magic": "53ef",
+                "mounts": 0,
+                "sectors_written": 0,
+                "writes": 0
+              },
+              "right": {
+                "bytes": 10737418240,
+                "device": "vdc",
+                "magic": "53ef",
+                "mounts": 0,
+                "sectors_written": 0,
+                "writes": 0
+              }
+            }
+          ],
+          "rules": 10,
+          "schema": "tomo.attachment.v1",
+          "sdk": "0.1.21"
+        },
+        "files": {
+          "left": {
+            "bytes_read": 325696,
+            "marker": "left",
+            "needs_recovery": false,
+            "scope": "task-v1",
+            "source": "def total(entries):\n    return sum(value for _, value in entries)\n",
+            "source_bytes": 66,
+            "source_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+            "test": "assert retry_total == 50403\n"
+          },
+          "right": {
+            "bytes_read": 325696,
+            "marker": "right",
+            "needs_recovery": false,
+            "scope": "task-v1",
+            "source": "def total(entries):\n    return sum(dict(entries).values())\n",
+            "source_bytes": 59,
+            "source_sha256": "3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170",
+            "test": "assert retry_total == 50403\n"
+          }
+        },
+        "round": 1,
+        "scanner_sha256": "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744"
+      },
+      {
+        "attachment": {
+          "build": "8c7846ee18fee6db",
+          "expected_copy_bytes": [
+            10737418240,
+            10737418240
+          ],
+          "nics": 0,
+          "readings": [
+            {
+              "boot": {
+                "bytes": 10737418240,
+                "device": "vda",
+                "mounts": 1
+              },
+              "left": {
+                "bytes": 10737418240,
+                "device": "vdb",
+                "magic": "53ef",
+                "mounts": 0,
+                "sectors_written": 0,
+                "writes": 0
+              },
+              "right": {
+                "bytes": 10737418240,
+                "device": "vdc",
+                "magic": "53ef",
+                "mounts": 0,
+                "sectors_written": 0,
+                "writes": 0
+              }
+            },
+            {
+              "boot": {
+                "bytes": 10737418240,
+                "device": "vda",
+                "mounts": 1
+              },
+              "left": {
+                "bytes": 10737418240,
+                "device": "vdb",
+                "magic": "53ef",
+                "mounts": 0,
+                "sectors_written": 0,
+                "writes": 0
+              },
+              "right": {
+                "bytes": 10737418240,
+                "device": "vdc",
+                "magic": "53ef",
+                "mounts": 0,
+                "sectors_written": 0,
+                "writes": 0
+              }
+            }
+          ],
+          "rules": 10,
+          "schema": "tomo.attachment.v1",
+          "sdk": "0.1.21"
+        },
+        "files": {
+          "left": {
+            "bytes_read": 325696,
+            "marker": "left",
+            "needs_recovery": false,
+            "scope": "task-v1",
+            "source": "def total(entries):\n    return sum(value for _, value in entries)\n",
+            "source_bytes": 66,
+            "source_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+            "test": "assert retry_total == 50403\n"
+          },
+          "right": {
+            "bytes_read": 325696,
+            "marker": "right",
+            "needs_recovery": false,
+            "scope": "task-v1",
+            "source": "def total(entries):\n    return sum(dict(entries).values())\n",
+            "source_bytes": 59,
+            "source_sha256": "3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170",
+            "test": "assert retry_total == 50403\n"
+          }
+        },
+        "round": 2,
+        "scanner_sha256": "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744"
+      }
+    ],
+    "schema": "tomo.files.v2"
+  },
+  "ledger": {
+    "events": 70,
+    "operations": 27,
+    "generations": 1,
+    "machines": 3,
+    "disks": 7,
+    "points": 2
+  },
+  "policy": {
+    "left": {
+      "mode": "offline",
+      "oracle": "batch/v1",
+      "batch_size": 317,
+      "candidate_sha256": "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
+      "policy": "allow",
+      "functional": "inconclusive",
+      "reason": "missing_trial",
+      "reward": null,
+      "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8"
+    },
+    "right": {
+      "mode": "offline",
+      "oracle": "batch/v1",
+      "batch_size": 317,
+      "candidate_sha256": "3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170",
+      "policy": "allow",
+      "functional": "inconclusive",
+      "reason": "missing_trial",
+      "reward": null,
+      "cases_sha256": "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8"
+    }
+  },
+  "cli_empty_reads": 2
+}

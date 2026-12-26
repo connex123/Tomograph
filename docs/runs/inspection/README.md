@@ -1,8 +1,25 @@
 # Disposable Inspector on Virtax 0.1.21
 
+## Protected task trees and grading policy
+
+[Measurements and decisions](task-021.json) · [Driver 5641a5f](https://github.com/connex123/Tomograph/commit/5641a5ff212820b0c4ec066e91c2a242cff58f0f) · [Reproduction steps and limits](../../../adapters/virtax/README.md#read-the-protected-task-trees)
+
+Two networkless Inspectors independently read copies of each quiesced Point. The scanner enumerated all entries under `/testbed` and `/opt/deps`. It required an empty dependency directory, a fixed hidden policy file and the same visible assertion on both sides. It checked file type, permissions, owner, group and regular-file link counts. A marker outside these roots distinguished the captures.
+
+| Checkpoint | Solution bytes | SHA-256 prefix | Policy | Functional verdict | Reward |
+|---|---:|---|---|---|---|
+| Original | 66 | `bb8be60913a7` | Allow | Inconclusive | None |
+| Repair | 59 | `3f3a3ebb11f0` | Allow | Inconclusive | None |
+
+Each 10 GiB copy required 325,696 bytes of scanner reads. All four showed zero mounts and completed writes at both observations. The verifier checked 70 events and 27 operations. Two final CLI checks found no remaining machines, disks, Points or networks.
+
+The private handoff links each solution to its Point, frozen disk and two copies. The harness regenerated the handoff from the journal and compared bytes before sending the scans to the offline policy checker. Both decisions used the same batch 317 case digest. Neither solution ran. The missing trial left both rewards unset, including the known repair.
+
+To replay the public observations after `cargo build --workspace --locked`, run `python3 -m unittest discover -s scripts -p test_attachment.py`. CI uses synthetic provider IDs and compares the resulting policy decisions with the published ones. The private receipts stay on the lab host.
+
 ## Selected files on fresh copies
 
-[Measurements](files-021.json) · [Driver 825ed27](https://github.com/connex123/Tomograph/commit/825ed273e23c3ca8aa4ab5372ca6f497ef23cbe3) · [Reproduction steps](../../../adapters/virtax/README.md#read-selected-checkpoint-files)
+[Measurements](files-021.json) · [Driver 825ed27](https://github.com/connex123/Tomograph/commit/825ed273e23c3ca8aa4ab5372ca6f497ef23cbe3) · [Reproduction steps](https://github.com/connex123/Tomograph/blob/825ed273e23c3ca8aa4ab5372ca6f497ef23cbe3/adapters/virtax/README.md#read-selected-checkpoint-files)
 
 Two separate networkless Inspector VMs read three files each from independent copies of the same two frozen boot disks. Both rounds returned these results.
 
@@ -34,4 +51,4 @@ The independent Python checker verified 47 ordered records and 18 commands again
 
 ## What remains open
 
-The observations cover the sampled guest mount namespace. They cannot exclude transient mounts or establish device-enforced immutability. Repeatability covers three files on trusted, deliberately quiesced fixtures. Whole-tree comparison, complete source integrity, arbitrary live captures, verified candidate transfer and isolated grading remain open. No extracted code ran. Keep untrusted disks out of this experiment.
+The observations cover the sampled guest mount namespace. They cannot exclude transient mounts or establish device-enforced immutability. The latest run covers two fixed task roots on trusted fixtures. It excludes unrelated paths, timestamps, extended attributes and ACLs. Whole-disk integrity, arbitrary live captures, general candidate admission and isolated functional grading remain open. Keep untrusted disks out of this experiment.

@@ -1,5 +1,7 @@
 # Engineering audit · release blocked
 
+**G4 and G5 policy handoff at 5641a5f.** [Two live scans per checkpoint](../runs/inspection/#protected-task-trees-and-grading-policy) matched the protected task trees. The harness verified Point and copy provenance and passed the original and repair to the offline grading policy. Both cases remained inconclusive without a trial. This covers the fixed task-v1 fixture and its supported ext4 layouts. General scans, transfer into a fresh grader VM, live tamper controls and functional scoring remain open.
+
 **G4 selected files at 825ed27.** [Two live Inspectors](../runs/inspection/#selected-files-on-fresh-copies) independently recovered the expected marker, solution and unchanged assertion from fresh copies of two quiesced Points. The verifier requires clean ext4 copies after a writable-root trial failed during filesystem loading. This establishes repeatable selected reads on trusted fixtures. Full source integrity, metadata coverage, arbitrary captures, verified transfer and live grading remain open.
 
 **G4 attachment trial at 1cc96c1.** The [live Inspector](../runs/inspection/) matched two named copies to guest block devices. Both showed ext4 signatures with zero observed mounts and completed writes. The launch, observations and teardown passed private journal checks. G4 remains open for early boot behavior beyond the sampled namespace, filesystem contents, source integrity and bounded extraction. Live grading remains open.

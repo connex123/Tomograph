@@ -58,14 +58,22 @@ class Attachment(unittest.TestCase):
                 check(work)
 
     def test_published_file_measurements(self):
-        path = Path(__file__).resolve().parents[1] / "docs/runs/inspection/files-021.json"
+        self.replay_measurements("files-021.json",
+                                 "84e58969956dc80868e00af17fe4b927e71ea48d6a00b4690fb729fd8010ab75")
+
+    def test_published_task_measurements(self):
+        self.replay_measurements("task-021.json",
+                                 "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744", scoped=True)
+
+    def replay_measurements(self, filename, pin, scoped=False):
+        path = Path(__file__).resolve().parents[1] / "docs/runs/inspection" / filename
         data = json.loads(path.read_bytes(), object_pairs_hook=unique)
         self.assertEqual(data["cli_empty_reads"], 2)
         report = data["report"]
-        pin = "84e58969956dc80868e00af17fe4b927e71ea48d6a00b4690fb729fd8010ab75"
+        self.assertEqual(report["schema"], "tomo.files.v2" if scoped else "tomo.files.v1")
         # Exercise the published measurements against a synthetic lifecycle.
         # Only the dedicated lab has the private provider receipts.
-        rows = file_inspection()
+        rows = file_inspection(scoped=scoped)
         observations = [r for r in rows if r["action"] == "file_check"]
         for row, actual in zip(observations, report["rounds"], strict=True):
             for side in ("left", "right"):
@@ -79,6 +87,10 @@ class Attachment(unittest.TestCase):
             result.touch(mode=0o600)
             result.write_text(json.dumps(report))
             self.assertEqual(check(work, pin), dict(report=report, ledger=data["ledger"]))
+            if scoped:
+                stage_handoff(work, pin)
+                cli = Path(__file__).resolve().parents[1] / "target/debug/tomo"
+                self.assertEqual(policy_check(work, pin, cli), data["policy"])
 
     def test_private_handoff_requires_verified_scoped_receipts(self):
         with tempfile.TemporaryDirectory() as root:
