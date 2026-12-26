@@ -92,7 +92,7 @@ pub struct Lab {
     pub drop_boot_receipt: bool,
 }
 
-fn endpoint(pin: Option<&str>, supplied: &str) -> R<Api> {
+pub(super) fn endpoint(pin: Option<&str>, supplied: &str) -> R<Api> {
     let ip = pin
         .ok_or("live adapter built without TOMO_LAB_IPV4")?
         .parse::<Ipv4Addr>()
@@ -825,6 +825,8 @@ impl Lab {
                     .map_err(|_| "full device unavailable")?,
             ),
             "timeout" => None,
+            #[cfg(feature = "fault-drills")]
+            "sqlite" | "transport" => None,
             _ => return Err("invalid restore fault".into()),
         };
         let parent = self.parent("exec sleep 1800").await?;
@@ -835,6 +837,31 @@ impl Lab {
             return Err("projection unexpectedly succeeded".into());
         }
         let disk = self.prepare_disk("a").await?;
+        #[cfg(feature = "fault-drills")]
+        if cut == "sqlite" {
+            let machine = self.submit_machine("a", true, "", &disk).await?;
+            let id = machine.id.to_string();
+            if id.is_empty() || id == parent {
+                return Err("invalid restored machine".into());
+            }
+            self.native.force_restore_full()?;
+            return self.record(
+                "receipt",
+                "restore",
+                json!({"role":"a","machine":id,"disk":disk.id.to_string()}),
+            );
+        }
+        #[cfg(feature = "fault-drills")]
+        if cut == "transport" {
+            let point = self.point.clone().ok_or("missing captured Point")?;
+            let boot = disk.id.to_string();
+            self.record(
+                "intent",
+                "restore",
+                json!({"role":"a","disk":boot,"point":point,"restore":true}),
+            )?;
+            return super::transport_fault::disconnect(&self.token, point, boot).await;
+        }
         withhold_reply(self.submit_machine("a", true, "", &disk)).await
     }
 

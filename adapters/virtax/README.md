@@ -128,6 +128,21 @@ python3 "$REPO/infra/test_unsealed_crash.py" --live-disposable "$LIVE" --cut ful
 
 The full mode refuses partial lines and other gaps. Ordinary recovery still requires exact agreement between SQLite and JSONL. A failure during repair or a missing SQLite commit requires separate reconciliation.
 
+### SQLite rollback and transport disconnect
+
+Build the pinned lab driver with the extra `fault-drills` feature. Ordinary builds refuse to arm either fault. Use the empty private lab root and the same exclusive lock as above.
+
+```sh
+python3 "$REPO/infra/test_unsealed_crash.py" --live-disposable "$LIVE" --cut sqlite &&
+python3 "$REPO/infra/test_unsealed_crash.py" --live-disposable "$LIVE" --cut transport
+```
+
+The SQLite trial uses the ordinary restore request. After Virtax returns, a connection-local page cap and temporary trigger force SQLite to allocate a 1 MiB value while the completion transaction is still open. Only SQLITE_FULL qualifies. If pages are available the trigger aborts with a distinct error. The harness verifies that the reply and its completion event rolled back together. Closing the journal removes the trigger and page cap.
+
+The transport trial uses the pinned Virtax generated gRPC client for one restore. A private connector opens one TCP socket to the compile-time lab address. It forwards the request and connection control frames, withholds the response headers and disconnects on the first response DATA byte. There is no listener or second socket. This tests a lost response over the real connection. It bypasses the high-level SDK's leader routing for that request. Other calls use the ordinary SDK.
+
+In each case the harness requires 14 events, a pending restore with one dispatch, a responsive child discovered through the CLI and a matching receipt after recovery. Preserve the private directory and inspect the exact inventory if any step fails. Never repeat a restore on an ambiguous result.
+
 ### One rejected restore before setup completion
 
 Use the same isolated empty lab, exclusive lock and CLI as the protected VM drill. Keep the crash harness scripts together.

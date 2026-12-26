@@ -18,10 +18,15 @@ use tomo_journal::Journal;
 pub const NAME_BYTES: usize = 4096;
 pub async fn drive(arm: bool, restore: bool, role: &str) -> Result<Value> {
     let (kind, scope, path, count) = match (restore, role) {
-        (true, "restore" | "timeout" | "full") => ("unsealed", "unsealed-v1", "unsealed.sqlite", 1),
+        (true, "restore" | "timeout" | "full" | "sqlite" | "transport") => {
+            ("unsealed", "unsealed-v1", "unsealed.sqlite", 1)
+        }
         (false, "a" | "b") => ("rejection", "rejection-v1", "rejection.sqlite", 2),
         _ => return Err("unsupported interruption boundary".into()),
     };
+    if arm && matches!(role, "sqlite" | "transport") && !cfg!(feature = "fault-drills") {
+        return Err("explicit fault-drills build required".into());
+    }
     let failed = || format!("{kind} journal unavailable or inconsistent");
     if fs::metadata(".").map_err(|_| failed())?.mode() & 0o077 != 0 {
         return Err("private directory required".into());
@@ -81,7 +86,7 @@ pub async fn drive(arm: bool, restore: bool, role: &str) -> Result<Value> {
             .submit(&run, "setup", &digest(&token))
             .map_err(|_| failed())?;
         let mut lab = Lab::connect_with(token).await?;
-        if matches!(role, "timeout" | "full") {
+        if matches!(role, "timeout" | "full" | "sqlite" | "transport") {
             db.dispatch(&run, setup.id, || lab.interrupt_restore(role))
                 .map_err(|_| failed())?
                 .await?;

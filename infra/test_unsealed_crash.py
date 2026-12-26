@@ -1,10 +1,12 @@
-"""Opt-in restore drills for SIGKILL, response timeout and a full receipt log."""
+"""Opt-in restore drills for SIGKILL, timeout, disconnected transport and storage failures."""
 import argparse
+from contextlib import closing
 import fcntl
 import json
 import os
 from pathlib import Path
 import signal
+import sqlite3
 import subprocess
 import tempfile
 import traceback
@@ -23,7 +25,27 @@ else:
 
 FAILURES = {"restore": (-signal.SIGKILL, b""),
             "timeout": (1, b"restore response deadline expired"),
-            "full": (1, b"receipt projection ENOSPC")}
+            "full": (1, b"receipt projection ENOSPC"),
+            "sqlite": (1, b"restore receipt SQLITE_FULL"),
+            "transport": (1, b"restore response transport disconnected")}
+
+
+def check_databases(work, generation, prefix=None):
+    # A refused replay advances only the setup fence. Native ownership must
+    # stay with the recovery writer and no command may be dispatched again.
+    for filename, fence in (("unsealed.sqlite", generation), ("native.sqlite", min(generation, 2))):
+        uri = (work / filename).as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+                    and db.execute("PRAGMA foreign_key_check").fetchone() is None,
+                    "damaged trial database")
+            require(db.execute("SELECT generation FROM runs").fetchall() == [(fence,)],
+                    "unexpected trial generation")
+            if generation > 1:
+                require(db.execute("SELECT 1 FROM commands WHERE state != 'completed' "
+                                   "OR reply IS NULL").fetchone() is None,
+                        "unresolved operation after recovery")
+    check_setup(work, prefix, db_name="unsealed.sqlite")
 
 
 def check_projection(work, prefix):
@@ -49,7 +71,7 @@ def drill(binary, work, diagnostics, cut="restore"):
     diagnostics.write(arm.stderr)
     require(arm.returncode == code and reason in arm.stderr and not (work / "ready-for-kill").exists(),
             "unexpected interruption boundary or checkpoint handoff")
-    check_setup(work, db_name="unsealed.sqlite")
+    check_databases(work, 1)
     log = work / "lab.jsonl"
     prefix = log.read_bytes()
     boundary = "running" if cut == "full" else "lost_restore"
@@ -92,7 +114,7 @@ def drill(binary, work, diagnostics, cut="restore"):
     check_closed(closed, boundary)
     require(closed[14]["details"]["machine"] == child, "recovered another machine")
     check_dispatches(work, resumed)
-    check_setup(work, prefix, db_name="unsealed.sqlite")
+    check_databases(work, 2, prefix)
     check_inventory(inventory(env))
 
     replay = subprocess.run(recover, cwd=work, stdout=diagnostics, stderr=subprocess.PIPE, timeout=40)
@@ -101,8 +123,10 @@ def drill(binary, work, diagnostics, cut="restore"):
             and verify_native(work, armed) == resumed and log.read_bytes() == final,
             "replay succeeded or modified history")
     check_dispatches(work, resumed)
-    check_setup(work, prefix, db_name="unsealed.sqlite")
+    check_databases(work, 3, prefix)
     check_inventory(inventory(env))
+    if cut in ("sqlite", "transport"):
+        report.update(sqlite_full=cut == "sqlite", transport_disconnected=cut == "transport")
     return dict(report, sigkill=cut == "restore", response_timeout=cut == "timeout",
                 projection_repaired=cut == "full", child_responsive=True, replay_refused=True,
                 armed_events=len(armed), armed_log_lines=prefix.count(b"\n"), cli_inventory_empty=True)

@@ -281,6 +281,17 @@ impl Native {
         !self.poisoned && self.pending.is_empty()
     }
 
+    #[cfg(feature = "fault-drills")]
+    pub fn force_restore_full(&mut self) -> Result<()> {
+        if !self.pending_target("restore", "a") || self.next != 15 {
+            return Err(ERROR.into());
+        }
+        let (_, cmd) = self.pending.get("restore/a").ok_or(ERROR)?;
+        self.db
+            .arm_completion_full(&self.run, cmd.id)
+            .map_err(failed)
+    }
+
     pub fn record(&mut self, file: &mut File, mut row: Value) -> Result<Value> {
         if self.poisoned {
             return Err(ERROR.into());
@@ -316,7 +327,13 @@ impl Native {
                 row["details"]["operation"] = json!(operation);
                 self.db
                     .complete(&self.run, cmd.id, row.to_string().as_bytes())
-                    .map_err(failed)?;
+                    .map_err(|err| {
+                        if action == "restore" && err.is_disk_full() {
+                            "restore receipt SQLITE_FULL".to_string()
+                        } else {
+                            failed(err)
+                        }
+                    })?;
             }
             "observed" if self.pending.is_empty() => {}
             _ => return Err(ERROR.into()),

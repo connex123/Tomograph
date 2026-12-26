@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+fault-drills = []
+
 [dependencies]
 rusqlite = { version = "0.32", features = ["bundled"] }
 fs2 = "0.4"

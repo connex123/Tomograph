@@ -15,6 +15,7 @@ jobs:
       - run: cargo build --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - run: cargo test --locked -p tomo-journal --features fault-drills
       - run: python3 scripts/check_offline.py
       - run: python3 scripts/check_controller.py
       - run: python3 scripts/check_proof.py
@@ -59,5 +60,7 @@ jobs:
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets --features virtax-021 -- -D warnings
       - run: cargo test --locked --features virtax-021
-      - run: cargo build --locked --features virtax-021 --bin live
+      - run: cargo clippy --locked --all-targets --features virtax-021,fault-drills -- -D warnings
+      - run: cargo test --locked --features virtax-021,fault-drills
+      - run: cargo build --locked --features virtax-021,fault-drills --bin live
       - run: python3 ../../scripts/check_fork_preflight.py target/debug/live

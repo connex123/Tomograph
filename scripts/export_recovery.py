@@ -1,4 +1,4 @@
-"""Read three closed private unsealed drills. Emit only the checked public schema."""
+"""Read closed private unsealed drills. Emit only the checked public schema."""
 from contextlib import closing
 import fcntl
 import hashlib
@@ -10,18 +10,15 @@ import sys
 
 if __package__:
     from . import check_native_ledger as native
-    from .check_recovery import check
+    from .check_recovery import BUILD, CUTS, RULES, SCHEMAS, check
     from .recovery_source import inspect_setup
 else:
     import check_native_ledger as native
-    from check_recovery import check
+    from check_recovery import BUILD, CUTS, RULES, SCHEMAS, check
     from recovery_source import inspect_setup
 
-CUTS = ("timeout", "full", "restore")
-BUILD = "8c7846ee18fee6db"
 
-
-def read_trial(work, endpoint, seen):
+def read_trial(work, endpoint, seen, cuts=CUTS):
     native.require(native.verify(work) == dict(events=31, generations=2, machines=2,
                                                disks=2, points=1, operations=12))
     lines = (work / "lab.jsonl").read_bytes().splitlines(keepends=True)
@@ -31,7 +28,8 @@ def read_trial(work, endpoint, seen):
     native.require(token not in seen)
     seen.add(token)
     cut, prefix, setup = inspect_setup(work, endpoint, lines, token)
-    policy = json.dumps(["native-v1", endpoint, BUILD, 10, native.IMAGE], separators=(",", ":"))
+    native.require(cut in cuts)
+    policy = json.dumps(["native-v1", endpoint, BUILD, RULES, native.IMAGE], separators=(",", ":"))
     uri = (work / "native.sqlite").as_uri() + "?mode=ro&immutable=1"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
@@ -66,13 +64,15 @@ def read_trial(work, endpoint, seen):
             d["source"] = ids[d["source"]]
         if "run_token" in d:
             native.require(d["run_token"] == token)
-            d["run_token"] = f"trial-{CUTS.index(cut)+1}"
+            d["run_token"] = f"trial-{cuts.index(cut)+1}"
     return dict(cut=cut, prefix_lines=prefix, events=events, native_outbox=outbox,
                 setup_outbox=setup, retained=public)
 
 
 def export(paths, endpoint):
-    native.require(len(paths) == 3 and len({p.parent for p in paths}) == 1)
+    native.require(len(paths) in (2, 3) and len({p.parent for p in paths}) == 1)
+    schema = "tomo.recovery.v2" if len(paths) == 2 else "tomo.recovery.v1"
+    cuts = SCHEMAS[schema]
     root = paths[0].parent
     native.private(root, directory=True)
     lock = root / "native.lock"
@@ -80,9 +80,9 @@ def export(paths, endpoint):
     with lock.open("rb") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         seen = set()
-        trials = [read_trial(path, endpoint, seen) for path in paths]
-    bundle = dict(schema="tomo.recovery.v1", build=BUILD, rules=10,
-                  trials=sorted(trials, key=lambda t: CUTS.index(t["cut"])))
+        trials = [read_trial(path, endpoint, seen, cuts) for path in paths]
+    bundle = dict(schema=schema, build=BUILD, rules=RULES,
+                  trials=sorted(trials, key=lambda t: cuts.index(t["cut"])))
     # Nothing is emitted until every string, identity and action passes the
     # standalone consumer's allowlist. Never include diagnostics or raw paths.
     check(bundle)
@@ -94,4 +94,6 @@ if __name__ == "__main__":
         result = export([Path(p).absolute() for p in sys.argv[1:]], os.environ["VIRTAX_API"])
         print(json.dumps(result, separators=(",", ":"), allow_nan=False))
     except Exception:
+        if len(sys.argv) == 3:
+            sys.exit("Recovery export refused. Inspect the two closed trials privately.")
         sys.exit("Recovery export refused. Inspect the three closed trials privately.")

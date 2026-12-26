@@ -1,6 +1,8 @@
 //! Local, single-writer command journal. A dispatching command without a reply
 //! has an unknown external outcome. Only reconciliation can resolve it.
 //! Request digests must cover canonical semantic inputs, excluding retry metadata.
+#[cfg(feature = "fault-drills")]
+mod faults;
 mod native;
 pub mod recovery;
 
@@ -17,6 +19,13 @@ pub enum Error {
     StaleGeneration,
     InvalidTransition,
 }
+impl Error {
+    /// True only when SQLite reported SQLITE_FULL.
+    pub fn is_disk_full(&self) -> bool {
+        matches!(self, Self::Sql(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull))
+    }
+}
+
 impl From<rusqlite::Error> for Error {
     fn from(e: rusqlite::Error) -> Self {
         Self::Sql(e)

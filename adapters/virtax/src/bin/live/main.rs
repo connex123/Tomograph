@@ -16,6 +16,8 @@ mod recovery;
 mod reject_inspect;
 mod storage_probe;
 mod submission;
+#[cfg(feature = "fault-drills")]
+mod transport_fault;
 mod unsealed;
 mod witness;
 mod worker;

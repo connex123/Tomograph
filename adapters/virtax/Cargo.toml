@@ -20,6 +20,14 @@ serde = { version = "1", features = ["derive"] }
 libc = "0.2"
 tomo-verify = { path = "../../crates/verify" }
 
+# The transport drill uses the same pinned generated API as the SDK.
+virtax-control-api = { version = "=0.1.21", optional = true }
+virtax-machine = { version = "=0.1.21", optional = true }
+tonic = { version = "0.14", default-features = false, features = ["channel"], optional = true }
+hyper-util = { version = "0.1", features=["tokio"], optional = true }
+tower = { version = "0.5", features=["util"], optional = true }
+
 [features]
+fault-drills = ["tomo-journal/fault-drills", "dep:virtax-control-api", "dep:virtax-machine", "dep:tonic", "dep:hyper-util", "dep:tower", "tokio/net"]
 default = []
 virtax-021 = []

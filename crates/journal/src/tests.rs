@@ -179,3 +179,6 @@ fn disk_full_after_dispatch_requires_reconciliation_after_restart() {
     db.complete(&run, id, b"confirmed").unwrap();
     assert_eq!(db.events_after(&run, 2).unwrap()[0].kind, "completed");
 }
+
+#[cfg(feature = "fault-drills")]
+mod faults;

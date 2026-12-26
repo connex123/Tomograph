@@ -1293,6 +1293,7 @@ dependencies = [
 name = "tomo-inventory"
 version = "0.1.0"
 dependencies = [
+ "hyper-util",
  "libc",
  "serde",
  "serde_json",
@@ -1301,7 +1302,11 @@ dependencies = [
  "tokio-stream",
  "tomo-journal",
  "tomo-verify",
+ "tonic",
+ "tower",
  "virtax",
+ "virtax-control-api",
+ "virtax-machine",
 ]
 
 [[package]]

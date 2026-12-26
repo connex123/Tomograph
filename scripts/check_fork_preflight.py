@@ -190,7 +190,7 @@ def native_snapshot(work):
                      for table, key in (("native_events", "seq"), ("commands", "id"), ("outbox", "seq")))
 
 
-def run_pending(binary, work, rows, mode, arg, fault):
+def run_pending(binary, work, rows, mode, arg, fault, *, recorded_cut=None):
     """Recreate a pending aggregate setup without sealing the native prefix."""
     write_fixture(work, rows)
     with closing(sqlite3.connect(work / "native.sqlite")) as db, db:
@@ -198,7 +198,9 @@ def run_pending(binary, work, rows, mode, arg, fault):
     path = work / f"{mode}.sqlite"
     path.touch(mode=0o600)
     scope = f"{mode}-v1"
-    params = [arg, 4096] if mode == "rejection" else [arg]
+    # The same 14 rows describe several failure modes. Bind both policy
+    # and setup digest to the original cut independently of the CLI request.
+    params = [arg, 4096] if mode == "rejection" else [recorded_cut or arg]
     policy = digest([scope, ENDPOINT, BUILD, 10, IMAGE, *params, "exec sleep 1800", 512, 1])
     setup = hashlib.sha256(policy + (b"wrong" if fault == "token" else TOKEN.encode())).digest()
     with closing(sqlite3.connect(path)) as db, db:
@@ -243,7 +245,7 @@ def check_unsealed_receipt(work, armed):
     raise RuntimeError("accepted parent in recovered child receipt")
 
 
-def check_unsealed(binary, fault, cut="restore"):
+def check_unsealed(binary, fault, cut="restore", *, recorded_cut=None):
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
         count = CUTS["running" if cut == "full" else "lost_restore"]
@@ -264,14 +266,15 @@ def check_unsealed(binary, fault, cut="restore"):
             rows[11]["details"]["disk"] = rows[9]["details"]["frozen_boot"]
         elif fault == "receipt":
             rows[-1]["details"]["machine"] = "unconfirmed"
-        path, result = run_pending(binary, work, rows, "unsealed", cut, fault)
+        path, result = run_pending(binary, work, rows, "unsealed", cut, fault, recorded_cut=recorded_cut)
         journal = b"unsealed journal unavailable or inconsistent"
         resolved = b"unsealed setup already resolved or changed"
         mismatch = b"fork history mismatch"
         expected = {
             "missing": b"unexpected receipt count", "point": mismatch, "disk": mismatch,
             "source": mismatch, "alias": b"missing or duplicated identity", "receipt": mismatch,
-            "token": journal, "policy": journal, "outbox": resolved, "generation": resolved,
+            "token": journal, "policy": journal, "substitution": journal,
+            "outbox": resolved, "generation": resolved,
         }
         if cut == "full":
             for reason in ("divergent", "missing", "extra", "truncated", "partial", "short", "complete",
@@ -281,10 +284,12 @@ def check_unsealed(binary, fault, cut="restore"):
         reasons = (expected[fault],) if fault else (
             b"built without TOMO_LAB_IPV4", b"explicit pinned private lab endpoint required")
         if result.returncode != 1 or result.stdout or not any(r in result.stderr for r in reasons):
-            raise RuntimeError(("unsealed", cut, fault, result.stderr))
+            raise RuntimeError(("unsealed", cut, recorded_cut, fault, result.stderr))
         with closing(sqlite3.connect(path)) as db:
             if db.execute("SELECT request,state FROM commands").fetchall() != [("setup", "dispatching")]:
                 raise RuntimeError("unexpected unsealed cleanup")
+            if recorded_cut is not None and db.execute("SELECT generation FROM runs").fetchall() != [(1,)]:
+                raise RuntimeError("wrong cut acquired the original setup journal")
         if fault is None and cut == "restore":
             unsealed.check_setup(work, db_name=path.name)
             armed = unsealed.verify_native(work)
@@ -352,11 +357,15 @@ if __name__ == "__main__":
         for fault in (None, "transport", "disk", "sibling", "missing", "token", "outbox"):
             check_rejection(live, role, fault)
     print("Both unsealed rejection histories reached the endpoint guard. Twelve conflicts were refused.")
-    for cut in ("restore", "timeout"):
+    pending_cuts = ("restore", "timeout", "sqlite", "transport")
+    for cut in pending_cuts:
         for fault in (None, "missing", "point", "disk", "source", "alias", "receipt",
                       "token", "policy", "outbox", "generation"):
             check_unsealed(live, fault, cut)
-    print("Unsealed restore and timeout reached the endpoint guard. Twenty conflicts were refused.")
+        for original in pending_cuts:
+            if original != cut:
+                check_unsealed(live, "substitution", cut, recorded_cut=original)
+    print("Four pending restores reached the endpoint guard. Forty conflicts and twelve cut substitutions were refused.")
     for fault in (None, "divergent", "wrong_machine", "missing", "extra", "truncated",
                   "partial", "short", "complete", "timestamp", "noncanonical", "late_observation",
                   "token", "policy", "outbox", "generation"):

@@ -1,7 +1,7 @@
 """Replay the public Tomograph recovery bundle using only the Python stdlib.
 
 Checks internal consistency of the recorded evidence. The recording cannot
-independently authenticate a provider, prove a signal or identify a timeout.
+independently authenticate a provider or establish the physical cause of a fault.
 """
 import json
 import os
@@ -13,6 +13,7 @@ BUILD = "8c7846ee18fee6db"
 RULES = 10
 IMAGE = "docker.io/library/busybox@sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
 CUTS = ("timeout", "full", "restore")
+SCHEMAS = {"tomo.recovery.v1": CUTS, "tomo.recovery.v2": ("sqlite", "transport")}
 LIMIT = 256 * 1024
 
 
@@ -123,11 +124,12 @@ def check(bundle):
     """Validate an already parsed document. Return the original object."""
     try:
         require(type(bundle) is dict and set(bundle) == {"schema", "build", "rules", "trials"})
-        exact(bundle["schema"], "tomo.recovery.v1")
+        require(type(bundle["schema"]) is str)
+        cuts = SCHEMAS[bundle["schema"]]
         exact(bundle["build"], BUILD)
         exact(bundle["rules"], RULES)
-        require(type(bundle["trials"]) is list and len(bundle["trials"]) == len(CUTS))
-        for number, cut in enumerate(CUTS, 1):
+        require(type(bundle["trials"]) is list and len(bundle["trials"]) == len(cuts))
+        for number, cut in enumerate(cuts, 1):
             replay(bundle["trials"][number - 1], number, cut)
         return bundle
     except (TypeError, LookupError, ValueError, RecursionError):
@@ -151,7 +153,8 @@ if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit("usage: python3 scripts/check_recovery.py BUNDLE")
     try:
-        verify(sys.argv[1])
+        trials = verify(sys.argv[1])["trials"]
     except ValueError:
         sys.exit("invalid recovery bundle")
-    print("Verified 3 recovery trials, 93 events and both outboxes per trial.")
+    count = sum(len(t["events"]) for t in trials)
+    print(f"Verified {len(trials)} recovery trials, {count} events and both outboxes per trial.")

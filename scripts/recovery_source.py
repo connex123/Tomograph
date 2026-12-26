@@ -45,7 +45,7 @@ def _check(db, endpoint, lines, token):
         spec = [name, endpoint, build, rules, IMAGE, cut, "exec sleep 1800", 512, 1]
         return sha256(json.dumps(spec, ensure_ascii=False, separators=(",", ":")).encode()).digest()
 
-    [cut] = [candidate for candidate in ("timeout", "full", "restore")
+    [cut] = [candidate for candidate in ("timeout", "full", "restore", "sqlite", "transport")
              if digest(candidate) == policy]
     # ENOSPC left running in SQLite but only the receipt made it to JSONL.
     count = 15 if cut == "full" else 14
