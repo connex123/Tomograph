@@ -26,13 +26,18 @@ else:
 FAILURES = {"restore": (-signal.SIGKILL, b""),
             "hidden": (-signal.SIGKILL, b""),
             "twice": (-signal.SIGKILL, b""),
+            "receipt": (-signal.SIGKILL, b""),
+            "cleanup": (-signal.SIGKILL, b""),
             "timeout": (1, b"restore response deadline expired"),
             "full": (1, b"receipt projection ENOSPC"),
             "sqlite": (1, b"restore receipt SQLITE_FULL"),
             "transport": (1, b"restore response transport disconnected")}
 
 
-def check_databases(work, generation, prefix=None, *, replay=False):
+INTERRUPTED = {"hidden": 14, "receipt": 15, "twice": 16, "cleanup": 20}
+
+
+def check_databases(work, generation, prefix=None, *, replay=False, split_disposal=False):
     # A refused replay advances only the setup fence. Native ownership must
     # stay with the recovery writer and no command may be dispatched again.
     for filename, fence in (("unsealed.sqlite", generation + int(replay)), ("native.sqlite", generation)):
@@ -43,11 +48,13 @@ def check_databases(work, generation, prefix=None, *, replay=False):
                     "damaged trial database")
             require(db.execute("SELECT generation FROM runs").fetchall() == [(fence,)],
                     "unexpected trial generation")
-            if prefix is not None:
+            pending = split_disposal and generation == 2 and filename == "unsealed.sqlite"
+            if prefix is not None and not pending:
                 require(db.execute("SELECT 1 FROM commands WHERE state != 'completed' "
                                    "OR reply IS NULL").fetchone() is None,
                         "unresolved operation after recovery")
-    check_setup(work, prefix, db_name="unsealed.sqlite", completion_generation=generation)
+    check_setup(work, prefix, db_name="unsealed.sqlite", completion_generation=generation,
+                split_disposal=split_disposal)
 
 
 def check_projection(work, prefix):
@@ -64,35 +71,47 @@ def check_projection(work, prefix):
     return records
 
 
-def check_child(env, diagnostics, child, retained):
-    subprocess.run(["vx", "machine", "wait", child, "running"], env=env, timeout=120,
+def check_guest(env, diagnostics, machine, retained):
+    subprocess.run(["vx", "machine", "wait", machine, "running"], env=env, timeout=120,
                    check=True, stdout=diagnostics, stderr=diagnostics)
-    echo = subprocess.check_output(["vx", "machine", "exec", child, "--no-terminal",
+    echo = subprocess.check_output(["vx", "machine", "exec", machine, "--no-terminal",
                                     "--", "sh", "-ec", "echo live"],
                                    env=env, stderr=diagnostics, timeout=30)
-    require(echo == b"live\n" and inventory(env) == retained, "child or inventory changed")
+    require(echo == b"live\n" and inventory(env) == retained, "guest or inventory changed")
 
 
-def interrupted_recovery(work, recover, diagnostics, armed, identity):
+def interrupted_recovery(work, recover, diagnostics, armed, identity, prefix):
+    cut = recover[-1]
     attempt = subprocess.run(recover, cwd=work, stdout=diagnostics, stderr=subprocess.PIPE, timeout=360)
     diagnostics.write(attempt.stderr)
     require(not (work / "ready-for-kill").exists(), "unexpected handoff marker")
-    check_databases(work, 2)
-    if recover[-1] == "hidden":
+    check_databases(work, 2, prefix if cut == "cleanup" else None, split_disposal=cut == "cleanup")
+    if cut == "hidden":
         require(attempt.returncode == 1 and b"restore child not visible" in attempt.stderr
                 and verify_native(work) == armed, "missing refusal or changed restore history")
         checkpoint = armed
     else:
         require(attempt.returncode == -signal.SIGKILL, "expected a second SIGKILL")
         checkpoint = verify_native(work, armed)
-        require(len(checkpoint) == 16 and checkpoint[-1][2] == 2, "wrong second crash boundary")
-        receipt, running = [json.loads(event[3], object_pairs_hook=unique) for event in checkpoint[14:]]
+        require(len(checkpoint) == INTERRUPTED[cut] and checkpoint[-1][2] == 2,
+                "wrong second crash boundary")
+        new = [json.loads(event[3], object_pairs_hook=unique) for event in checkpoint[14:]]
+        receipt = new[0]
         require((receipt["stage"], receipt["action"]) == ("receipt", "restore")
                 and receipt["details"] == dict(identity, operation=14, recovered=True)
-                and receipt["details"]["recovered"] is True
-                and (running["stage"], running["action"]) == ("observed", "running")
-                and running["details"] == dict(identity, nics=0)
-                and type(running["details"]["nics"]) is int, "wrong recovered child evidence")
+                and receipt["details"]["recovered"] is True, "wrong recovered receipt")
+        if cut != "receipt":
+            running = new[1]
+            require((running["stage"], running["action"]) == ("observed", "running")
+                    and running["details"] == dict(identity, nics=0)
+                    and type(running["details"]["nics"]) is int, "wrong recovered child evidence")
+        if cut == "cleanup":
+            for index, action in ((2, "stop"), (4, "remove_machine")):
+                for offset, stage in enumerate(("intent", "receipt")):
+                    row = new[index + offset]
+                    require((row["stage"], row["action"]) == (stage, action)
+                            and row["details"] == dict(machine=identity["machine"], operation=15+index),
+                            "unexpected partial cleanup")
     check_dispatches(work, checkpoint)
     return checkpoint
 
@@ -127,14 +146,20 @@ def drill(binary, work, diagnostics, cut="restore"):
         require(details[14] == dict(identity, operation=14)
                 and details[15] == dict(identity, nics=0) and type(details[15]["nics"]) is int,
                 "unexpected restore receipt or running observation")
-    check_child(env, diagnostics, child, retained)
+    check_guest(env, diagnostics, child, retained)
 
     recover = [binary, "--recover-unsealed", cut]
     generation = 2
     checkpoint = armed
-    if cut in ("hidden", "twice"):
-        checkpoint = interrupted_recovery(work, recover, diagnostics, armed, identity)
-        check_child(env, diagnostics, child, retained)
+    if cut in INTERRUPTED:
+        checkpoint = interrupted_recovery(work, recover, diagnostics, armed, identity, prefix)
+        if cut == "cleanup":
+            parent = checked_id(details[5]["machine"], "mch")
+            remaining = dict(retained, machine=[parent])
+            require(inventory(env) == remaining, "unexpected resources after child removal")
+            check_guest(env, diagnostics, parent, remaining)
+        else:
+            check_guest(env, diagnostics, child, retained)
         generation = 3
     result = subprocess.run(recover, cwd=work, check=True, stderr=diagnostics,
                             stdout=subprocess.PIPE, timeout=360)
@@ -150,7 +175,7 @@ def drill(binary, work, diagnostics, cut="restore"):
     check_closed(closed, boundary)
     require(closed[14]["details"]["machine"] == child, "recovered another machine")
     check_dispatches(work, resumed)
-    check_databases(work, generation, prefix)
+    check_databases(work, generation, prefix, split_disposal=cut == "cleanup")
     check_inventory(inventory(env))
 
     replay = subprocess.run(recover, cwd=work, stdout=diagnostics, stderr=subprocess.PIPE, timeout=40)
@@ -159,13 +184,15 @@ def drill(binary, work, diagnostics, cut="restore"):
             and verify_native(work, checkpoint) == resumed and log.read_bytes() == final,
             "replay succeeded or modified history")
     check_dispatches(work, resumed)
-    check_databases(work, generation, prefix, replay=True)
+    check_databases(work, generation, prefix, replay=True, split_disposal=cut == "cleanup")
     check_inventory(inventory(env))
     if cut in ("sqlite", "transport"):
         report.update(sqlite_full=cut == "sqlite", transport_disconnected=cut == "transport")
-    if cut in ("hidden", "twice"):
-        report.update(hidden_child_refused=cut == "hidden", second_sigkill=cut == "twice",
-                      first_recovery_events=len(checkpoint), retained_unchanged=True)
+    if cut in INTERRUPTED:
+        report.update(hidden_child_refused=cut == "hidden", second_sigkill=cut != "hidden",
+                      first_recovery_events=len(checkpoint), retained_unchanged=cut != "cleanup")
+    if cut == "cleanup":
+        report.update(parent_responsive=True, child_removed=True, disposal_dispatches=1)
     return dict(report, sigkill=code == -signal.SIGKILL, response_timeout=cut == "timeout",
                 projection_repaired=cut == "full", child_responsive=True, replay_refused=True,
                 armed_events=len(armed), armed_log_lines=prefix.count(b"\n"), cli_inventory_empty=True)

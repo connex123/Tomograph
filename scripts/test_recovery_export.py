@@ -33,12 +33,15 @@ def make_trial(root, number, cut):
     if cut != "full":
         rows[14]["details"]["recovered"] = True
     write_fixture(work, rows, restart=17 if cut == "full" else 15)
-    final = 3 if cut in ("hidden", "twice") else 2
+    # Event and outbox positions differ: running has no command of its own.
+    boundaries = {"hidden": (15, 15), "twice": (17, 16), "receipt": (16, 16), "cleanup": (21, 22)}
+    final = 3 if cut in boundaries else 2
     with closing(sqlite3.connect(work / "native.sqlite")) as db, db:
         if final == 3:
             db.execute("UPDATE runs SET generation=3")
-            db.execute("UPDATE native_events SET generation=3 WHERE seq>=?", (15 if cut == "hidden" else 17,))
-            db.execute("UPDATE outbox SET generation=3 WHERE seq>=?", (15 if cut == "hidden" else 16,))
+            event, operation = boundaries[cut]
+            db.execute("UPDATE native_events SET generation=3 WHERE seq>=?", (event,))
+            db.execute("UPDATE outbox SET generation=3 WHERE seq>=?", (operation,))
         db.execute("UPDATE runs SET name=?,policy=?",
                    (token, digest(["native-v1", ENDPOINT, BUILD, 10, IMAGE])))
     lines = (work / "lab.jsonl").read_bytes().splitlines(keepends=True)
@@ -54,7 +57,10 @@ def make_trial(root, number, cut):
         db.execute("INSERT INTO commands VALUES(1,1,'setup',?,'completed',?)", (setup, prefix))
         db.execute("INSERT INTO commands VALUES(2,1,'dispose',?,'completed',?)", (prefix, b"empty"))
         for i, kind in enumerate(["intent", "dispatch", "completed"] * 2, 1):
-            db.execute("INSERT INTO outbox VALUES(1,?,?,?,?)", (i, 1+(i>3), 1 if i <= 2 else final, kind))
+            generation = 1 if i <= 2 else final
+            if cut == "cleanup" and i in (3, 4, 5):
+                generation = 2
+            db.execute("INSERT INTO outbox VALUES(1,?,?,?,?)", (i, 1+(i>3), generation, kind))
     snapshot = dict(machine=["private-m-a", "private-m-parent"], point=["private-p"],
                     disk=["private-d-a", "private-d-parent"], network=[])
     path = work / "retained.json"
@@ -197,3 +203,54 @@ class Export(unittest.TestCase):
             db.execute("UPDATE outbox SET generation=3 WHERE seq=15")
         with self.assertRaises(ValueError):
             export([hidden, twice], ENDPOINT)
+
+    def v4(self):
+        root = self.paths[0].parent
+        return [make_trial(root, i, cut) for i, cut in enumerate(("receipt", "cleanup"), 8)]
+
+    def test_v4_policy_schedules(self):
+        paths = [p.rename(p.with_name(f"unknown-{i}")) for i, p in enumerate(self.v4())]
+        bundle = export(paths[::-1], ENDPOINT)
+        self.assertEqual(bundle["schema"], "tomo.recovery.v4")
+        self.assertEqual([t["cut"] for t in bundle["trials"]], ["receipt", "cleanup"])
+        public = paths[0].parent / "v4.json"
+        public.write_text(json.dumps(bundle))
+        self.assertEqual(verify(public), bundle)
+        for t, events, commands, setup in zip(bundle["trials"], (1, 6), (1, 7),
+                                               ([1,1,3,3,3,3], [1,1,2,2,2,3]), strict=True):
+            self.assertEqual(t["prefix_lines"], 14)
+            self.assertEqual([e["generation"] for e in t["events"]], [1]*14+[2]*events+[3]*(17-events))
+            self.assertEqual([e[2] for e in t["native_outbox"]], [1]*14+[2]*commands+[3]*(22-commands))
+            self.assertEqual([e[2] for e in t["setup_outbox"]], setup)
+        with self.assertRaises(ValueError):
+            export(paths[:1] + self.v3()[1:], ENDPOINT)
+
+    def test_v4_public_wrong_boundary(self):
+        raw = json.dumps(export(self.v4(), ENDPOINT))
+        for index, stream, position, wrong in (
+            (0, "events", 15, 2), (1, "events", 19, 3), (1, "events", 20, 2),
+            (0, "native_outbox", 14, 3), (1, "native_outbox", 20, 3), (1, "native_outbox", 21, 2),
+            (0, "setup_outbox", 2, 2), (1, "setup_outbox", 2, 3), (1, "setup_outbox", 4, 3),
+            (1, "setup_outbox", 5, 2),
+        ):
+            bundle = json.loads(raw)
+            bundle["trials"][index][stream][position]["generation" if stream == "events" else 2] = wrong
+            with self.assertRaises(ValueError):
+                check(bundle)
+
+    def test_v4_private_wrong_boundary(self):
+        receipt, cleanup = self.v4()
+        for path, database, mutation in (
+            (receipt, "unsealed", "UPDATE runs SET generation=3"),
+            (cleanup, "unsealed", "UPDATE outbox SET generation=3 WHERE seq IN (3,4,5)"),
+            (cleanup, "unsealed", "UPDATE outbox SET generation=2 WHERE seq=6"),
+            (cleanup, "native", "UPDATE native_events SET generation=3 WHERE seq=20"),
+            (receipt, "native", "UPDATE native_events SET generation=2 WHERE seq=16"),
+        ):
+            dbpath = path / (database+".sqlite")
+            original = dbpath.read_bytes()
+            with closing(sqlite3.connect(dbpath)) as db, db:
+                db.execute(mutation)
+            with self.assertRaises(ValueError):
+                export([receipt, cleanup], ENDPOINT)
+            dbpath.write_bytes(original)

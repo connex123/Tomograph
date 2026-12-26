@@ -66,8 +66,12 @@ def cross_check(db, lines, events, token):
                 # Refused recoveries may acquire a generation without writing.
                 restart = seq
             else:
-                # Only a second crash after recovering the child is supported.
-                require((restart, generation, gen, seq) == (15, 2, 3, 17))
+                # A second crash may follow the recovered receipt, running
+                # observation or confirmed child removal, never an open call.
+                require((restart, generation, gen) == (15, 2, 3) and seq in (16, 17, 21))
+                if seq == 21:
+                    require([e["action"] for e in events[16:20]] ==
+                            ["stop", "stop", "remove_machine", "remove_machine"])
             elapsed, generation = 0, gen
         require(gen > 0 and event["elapsed_us"] >= elapsed)
         elapsed = event["elapsed_us"]

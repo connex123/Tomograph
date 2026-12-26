@@ -61,10 +61,13 @@ pub(super) fn parse(raw: &str, cut: &str) -> Result<Checkpoint> {
     parse_history(raw, boundary(cut)?, cut, false)
 }
 
-/// The first recovery committed both the restore receipt and the running
-/// observation. Require the recovered marker exclusively on this path.
+/// Revalidate a recovered receipt, optionally followed by a running
+/// observation and a completed child removal.
 pub(super) fn parse_resolved(raw: &str) -> Result<Checkpoint> {
-    parse_history(raw, 16, "running", true)
+    match raw.lines().count() {
+        n @ (15 | 16 | 20) => parse_history(raw, n, "running", true),
+        _ => Err("unexpected receipt count".into()),
+    }
 }
 
 fn parse_history(raw: &str, count: usize, cut: &str, resolved: bool) -> Result<Checkpoint> {
@@ -229,6 +232,10 @@ fn parse_history(raw: &str, count: usize, cut: &str, resolved: bool) -> Result<C
         receipt["recovered"] = json!(true);
     }
     check(14, "receipt", "restore", receipt)?;
+    if count == 15 {
+        state.child = Some(child);
+        return Ok(state);
+    }
     check(
         15,
         "observed",

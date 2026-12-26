@@ -44,10 +44,11 @@ def _check(db, endpoint, lines, token):
         spec = [name, endpoint, build, rules, IMAGE, cut, "exec sleep 1800", 512, 1]
         return sha256(json.dumps(spec, ensure_ascii=False, separators=(",", ":")).encode()).digest()
 
-    [cut] = [candidate for candidate in ("timeout", "full", "restore", "sqlite", "transport", "hidden", "twice")
-             if digest(candidate) == policy]
+    repeated = ("hidden", "twice", "receipt", "cleanup")
+    candidates = ("timeout", "full", "restore", "sqlite", "transport", *repeated)
+    [cut] = [candidate for candidate in candidates if digest(candidate) == policy]
     # Refused replay still acquires the lease after successful disposal.
-    completed = 3 if cut in ("hidden", "twice") else 2
+    completed = 3 if cut in repeated else 2
     require(type(generation) is int and generation == completed + 1)
     # ENOSPC left running in SQLite but only the receipt made it to JSONL.
     count = 15 if cut == "full" else 14
@@ -62,7 +63,10 @@ def _check(db, endpoint, lines, token):
     result = []
     for i, (row, kind) in enumerate(zip(rows, ("intent", "dispatch", "completed") * 2,
                                          strict=True), 1):
-        require(row == (1, i, 1 if i <= 3 else 2, 1 if i <= 2 else completed, kind))
+        expected = 1 if i <= 2 else completed
+        if cut == "cleanup" and 3 <= i <= 5:
+            expected = 2
+        require(row == (1, i, 1 if i <= 3 else 2, expected, kind))
         result.append(list(row[1:]))
     return cut, count, result
 

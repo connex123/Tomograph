@@ -190,6 +190,11 @@ def native_snapshot(work):
                      for table, key in (("native_events", "seq"), ("commands", "id"), ("outbox", "seq")))
 
 
+def aggregate_snapshot(db):
+    return [db.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+            for table in ("commands", "outbox")]
+
+
 def run_pending(binary, work, rows, mode, arg, fault, *, recorded_cut=None, resolved=False):
     """Recreate a pending aggregate setup without sealing the native prefix."""
     write_fixture(work, rows, restart=15 if resolved else None)
@@ -227,6 +232,25 @@ def run_pending(binary, work, rows, mode, arg, fault, *, recorded_cut=None, reso
             db.execute("UPDATE runs SET policy=zeroblob(32)")
         if resolved and fault != "setup_lease":
             db.execute("UPDATE runs SET generation=2")
+        if resolved and arg == "cleanup":
+            original = b"".join((work / "lab.jsonl").read_bytes().splitlines(True)[:14])
+            prefix = hashlib.sha256(original).digest()
+            db.execute("UPDATE commands SET state='completed', reply=?", (prefix,))
+            db.execute("INSERT INTO commands VALUES(2,1,'dispose',?,'dispatching',NULL)", (prefix,))
+            for i, (op, kind) in enumerate([(1, "completed"), (2, "intent"), (2, "dispatch")], 3):
+                db.execute("INSERT INTO outbox VALUES(1,?,?,2,?)", (i, op, kind))
+            mutations = {
+                "prefix": "UPDATE commands SET reply=zeroblob(32) WHERE id=1",
+                "dispose_digest": "UPDATE commands SET digest=zeroblob(32) WHERE id=2",
+                "pending": "UPDATE commands SET state='pending' WHERE id=2",
+                "done": "UPDATE commands SET state='completed',reply=x'00' WHERE id=2",
+                "late": "UPDATE outbox SET generation=3 WHERE seq=5",
+                "absent": "DELETE FROM outbox WHERE seq=5",
+                "extra": "INSERT INTO outbox VALUES(1,6,2,2,'completed')",
+            }
+            if fault in mutations:
+                db.execute(mutations[fault])
+        aggregate = aggregate_snapshot(db)
     if arg == "full":
         full_projection(work, fault)
     before = native_snapshot(work)
@@ -235,33 +259,42 @@ def run_pending(binary, work, rows, mode, arg, fault, *, recorded_cut=None, reso
                             env={"VIRTAX_API": ENDPOINT}, capture_output=True)
     if (work / "lab.jsonl").read_bytes() != projection or native_snapshot(work) != before:
         raise RuntimeError("preflight changed private records before inventory validation")
+    with closing(sqlite3.connect(path)) as db:
+        if aggregate_snapshot(db) != aggregate:
+            raise RuntimeError("preflight changed aggregate records")
     return path, result
 
 
-def check_resolved(binary, fault):
+def check_resolved(binary, fault, cut="twice"):
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
-        rows = trace("serial")[:16]
+        base = trace()
+        rows = base[:15 if cut == "receipt" else 16]
+        if cut == "cleanup":
+            rows += base[-21:-17]
         if fault != "marker":
             rows[14]["details"]["recovered"] = True
         if fault == "wrong_child":
-            rows[15]["details"]["machine"] = rows[5]["details"]["machine"]
-        if fault == "missing_observation":
-            rows.pop()
-        if fault == "cleanup":
+            rows[-1]["details"]["machine"] = rows[5]["details"]["machine"]
+        if fault == "partial":
             rows.append(dict(stage="intent", action="stop",
                              details=dict(machine=rows[14]["details"]["machine"])))
-        _, result = run_pending(binary, work, rows, "unsealed", "twice", fault, resolved=True)
+        _, result = run_pending(binary, work, rows, "unsealed", cut, fault, resolved=True)
         expected = {
-            "marker": b"fork history mismatch", "wrong_child": b"fork history mismatch",
+            "marker": b"fork history mismatch", "wrong_child": b"missing or duplicated identity" if cut == "receipt" else b"fork history mismatch",
             "setup_lease": b"unexpected recovered prefix",
-            "missing_observation": b"unexpected receipt count", "cleanup": b"unexpected receipt count",
+            "partial": b"unexpected receipt count",
+            **dict.fromkeys(DISPOSAL_FAULTS, b"setup already resolved or changed"),
         }
         reasons = (expected.get(fault, b"native ledger unavailable or inconsistent"),) if fault else (
             b"built without TOMO_LAB_IPV4", b"explicit pinned private lab endpoint required")
         if result.returncode != 1 or result.stdout or not any(r in result.stderr for r in reasons):
             raise RuntimeError(("repeat recovery", fault, result.stderr))
-        unsealed.check_setup(work, db_name="unsealed.sqlite")
+        if cut != "cleanup":
+            unsealed.check_setup(work, db_name="unsealed.sqlite")
+
+
+DISPOSAL_FAULTS = ("prefix", "dispose_digest", "pending", "done", "late", "absent", "extra")
 
 
 def check_unsealed_receipt(work, armed):
@@ -394,7 +427,7 @@ if __name__ == "__main__":
         for fault in (None, "transport", "disk", "sibling", "missing", "token", "outbox"):
             check_rejection(live, role, fault)
     print("Both unsealed rejection histories reached the endpoint guard. Twelve conflicts were refused.")
-    pending_cuts = ("restore", "timeout", "sqlite", "transport", "hidden", "twice")
+    pending_cuts = ("restore", "timeout", "sqlite", "transport", "hidden", "twice", "receipt", "cleanup")
     for cut in pending_cuts:
         for fault in (None, "missing", "point", "disk", "source", "alias", "receipt",
                       "token", "policy", "outbox", "generation"):
@@ -402,13 +435,17 @@ if __name__ == "__main__":
         for original in pending_cuts:
             if original != cut:
                 check_unsealed(live, "substitution", cut, recorded_cut=original)
-    print("Six pending restores reached the endpoint guard. Sixty conflicts and thirty cut substitutions were refused.")
+    print("Eight pending restores reached the endpoint guard. 80 conflicts and 56 cut substitutions were refused.")
     for fault in (None, "divergent", "wrong_machine", "missing", "extra", "truncated",
                   "partial", "short", "complete", "timestamp", "noncanonical", "late_observation",
                   "token", "policy", "outbox", "generation"):
         check_unsealed(live, fault, "full")
     print("Full recovery preserved the 15-line log at the endpoint guard. Fifteen conflicts were refused.")
-    for fault in (None, "writer", "completed", "native_lease", "reply", "marker",
-                  "wrong_child", "setup_lease", "missing_observation", "cleanup"):
-        check_resolved(live, fault)
-    print("Recovered child reached the endpoint guard. Nine conflicting recovery histories were refused.")
+    for cut in ("receipt", "twice", "cleanup"):
+        for fault in (None, "writer", "completed", "native_lease", "reply", "marker",
+                      "wrong_child", "setup_lease"):
+            check_resolved(live, fault, cut)
+    check_resolved(live, "partial")
+    for fault in DISPOSAL_FAULTS:
+        check_resolved(live, fault, "cleanup")
+    print("Three recovered prefixes reached the endpoint guard. 29 conflicting histories were refused.")

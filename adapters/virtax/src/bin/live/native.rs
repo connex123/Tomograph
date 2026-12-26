@@ -61,20 +61,10 @@ fn missing_line(events: &[Vec<u8>], prefix_len: usize) -> Result<String> {
     }
     let row: Value = serde_json::from_slice(bytes).map_err(failed)?;
     let d = &row["details"];
-    let id = |key: &str| {
-        d[key]
-            .as_str()
-            .filter(|v| {
-                (1..=128).contains(&v.len())
-                    && v.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            })
-            .ok_or(ERROR)
-    };
     let exact = json!({
         "elapsed_us":row["elapsed_us"].as_u64().ok_or(ERROR)?,
         "stage":"observed", "action":"running",
-        "details":{"role":"a","machine":id("machine")?,"disk":id("disk")?,"nics":0}
+        "details":{"role":"a","machine":identity(d,"machine")?,"disk":identity(d,"disk")?,"nics":0}
     })
     .to_string();
     if exact.as_bytes() != bytes {
@@ -90,25 +80,63 @@ enum Mode {
     Resolved,
 }
 
-// Row 15 must close intent 14 and bind the recovered child to the
-// canonical running observation in row 16. The caller parses full lineage.
+fn identity<'a>(d: &'a Value, key: &str) -> Result<&'a str> {
+    d[key]
+        .as_str()
+        .filter(|v| {
+            (1..=128).contains(&v.len())
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+        .ok_or_else(|| ERROR.into())
+}
+
+// The caller checks the complete fork lineage. Only a reconciled restore,
+// its running observation, or a fully removed child can end generation two.
 fn resolved_tail(events: &[Vec<u8>]) -> Result<()> {
-    missing_line(events, 0)?;
-    let receipt: Value = serde_json::from_slice(&events[14]).map_err(failed)?;
-    let running: Value = serde_json::from_slice(&events[15]).map_err(failed)?;
-    let receipt_us = receipt["elapsed_us"].as_u64().ok_or(ERROR)?;
-    let running_us = running["elapsed_us"].as_u64().ok_or(ERROR)?;
-    if receipt_us > running_us || running_us >= (1 << 53) {
+    if !matches!(events.len(), 15 | 16 | 20) {
         return Err(ERROR.into());
     }
-    let d = &running["details"];
-    let exact = json!({
-        "stage":"receipt","action":"restore",
-        "elapsed_us":receipt_us,
-        "details":{"operation":14,"role":"a","disk":d["disk"],"machine":d["machine"],"recovered":true}
-    });
-    if exact.to_string().as_bytes() != events[14] {
+    let receipt: Value = serde_json::from_slice(&events[14]).map_err(failed)?;
+    let machine = identity(&receipt["details"], "machine")?;
+    let disk = identity(&receipt["details"], "disk")?;
+    if machine == disk {
         return Err(ERROR.into());
+    }
+    let mut previous = 0;
+    for (index, bytes) in events.iter().enumerate().skip(14) {
+        let row: Value = serde_json::from_slice(bytes).map_err(failed)?;
+        let elapsed = row["elapsed_us"].as_u64().ok_or(ERROR)?;
+        let (stage, action, details) = match index + 1 {
+            15 => (
+                "receipt",
+                "restore",
+                json!({"role":"a","machine":machine,"disk":disk,"operation":14,"recovered":true}),
+            ),
+            16 => (
+                "observed",
+                "running",
+                json!({"role":"a","machine":machine,"disk":disk,"nics":0}),
+            ),
+            17 => ("intent", "stop", json!({"machine":machine,"operation":17})),
+            18 => ("receipt", "stop", json!({"machine":machine,"operation":17})),
+            19 => (
+                "intent",
+                "remove_machine",
+                json!({"machine":machine,"operation":19}),
+            ),
+            20 => (
+                "receipt",
+                "remove_machine",
+                json!({"machine":machine,"operation":19}),
+            ),
+            _ => return Err(ERROR.into()),
+        };
+        let exact = json!({"stage":stage,"action":action,"details":details,"elapsed_us":elapsed});
+        if elapsed < previous || elapsed >= (1 << 53) || exact.to_string().as_bytes() != bytes {
+            return Err(ERROR.into());
+        }
+        previous = elapsed;
     }
     Ok(())
 }
@@ -136,7 +164,7 @@ impl Native {
     }
 
     /// Resume only after generation two durably reconciled a lost restore.
-    /// No other prior recovery writes may be present.
+    /// Only the matching running observation and complete child removal may follow.
     pub fn open_resolved(token: &str, log: &str) -> Result<Self> {
         Self::load(
             Path::new("native.sqlite"),
@@ -206,7 +234,11 @@ impl Native {
                 if ledger.run.generation() < 3 || raw.len() > 32768 {
                     return Err(ERROR.into());
                 }
-                let mut expected = [1; 16];
+                let count = raw.lines().count();
+                if !matches!(count, 15 | 16 | 20) {
+                    return Err(ERROR.into());
+                }
+                let mut expected = vec![1; count];
                 expected[14..].fill(2);
                 let events = ledger
                     .db
@@ -235,7 +267,7 @@ impl Native {
             {
                 return Err(ERROR.into());
             }
-            // Only the recovered restore completion may cross generations.
+            // Recovery starts at the restore receipt, including any child teardown.
             // Refused reads can advance the handle without writing events.
             let mut outbox = ledger
                 .db
@@ -255,6 +287,11 @@ impl Native {
                 Ok(())
             };
             for bytes in events {
+                let generation = if mode == Mode::Resolved && ledger.next >= 15 {
+                    2
+                } else {
+                    1
+                };
                 let row: Value = serde_json::from_slice(&bytes).map_err(failed)?;
                 let d = &row["details"];
                 let action = row["action"].as_str().ok_or(ERROR)?;
@@ -276,8 +313,8 @@ impl Native {
                                 &Sha256::digest(&bytes).into(),
                             )
                             .map_err(failed)?;
-                        expect(cmd.id, "intent", 1)?;
-                        expect(cmd.id, "dispatch", 1)?;
+                        expect(cmd.id, "intent", generation)?;
+                        expect(cmd.id, "dispatch", generation)?;
                         if d["operation"] != seq
                             || ledger.pending.insert(key(action, d)?, (seq, cmd)).is_some()
                         {
@@ -286,8 +323,7 @@ impl Native {
                     }
                     Some("receipt") => {
                         let (seq, cmd) = ledger.pending.remove(&key(action, d)?).ok_or(ERROR)?;
-                        let recovered = mode == Mode::Resolved && ledger.next == 15;
-                        expect(cmd.id, "completed", if recovered { 2 } else { 1 })?;
+                        expect(cmd.id, "completed", generation)?;
                         if d["operation"] != seq
                             || cmd.state != "completed"
                             || cmd.reply.as_deref() != Some(bytes.as_slice())
@@ -548,6 +584,68 @@ mod tests {
     fn recovered() -> Value {
         json!({"stage":"receipt","action":"restore","elapsed_us":15,
               "details":{"role":"a","machine":"child","disk":"copy","operation":14,"recovered":true}})
+    }
+
+    fn teardown() -> Vec<Value> {
+        let mut rows = vec![recovered(), running()];
+        for (action, operation) in [("stop", 17), ("remove_machine", 19)] {
+            for stage in ["intent", "receipt"] {
+                rows.push(
+                    json!({"stage":stage,"action":action,"elapsed_us":100+rows.len(),
+                    "details":{"operation":operation,"machine":"child"}}),
+                );
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn resolved_supports_only_closed_recovery_cuts() {
+        for count in 15..=20 {
+            with_ledger(|mut n, f, db, log, id| {
+                restore_prefix(&mut n, f);
+                drop(n);
+                let prefix = fs::read_to_string(log).unwrap();
+                let mut second = Native::at(db, id, "endpoint", Some(&prefix)).unwrap();
+                for row in teardown().into_iter().take(count - 14) {
+                    second.record(f, row).unwrap();
+                }
+                drop(second);
+                let raw = fs::read_to_string(log).unwrap();
+                let result = Native::load(db, id, "endpoint", Some(&raw), Mode::Resolved);
+                if matches!(count, 15 | 16 | 20) {
+                    let (third, missing) = result.unwrap();
+                    assert!(third.settled() && missing.is_empty());
+                    assert_eq!(third.next, count as i64 + 1);
+                    assert_eq!(third.restore_dispatches().unwrap(), 1);
+                } else {
+                    assert!(result.is_err());
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn teardown_requires_ordered_exact_child_receipts() {
+        let mut rows = vec![vec![]; 14];
+        let tail = teardown();
+        rows.extend(tail.iter().map(|row| serde_json::to_vec(row).unwrap()));
+        resolved_tail(&rows).unwrap();
+        for index in 2..6 {
+            for (key, value) in [
+                ("machine", json!("parent")),
+                ("operation", json!(99)),
+                ("extra", json!(true)),
+            ] {
+                let mut changed = rows.clone();
+                let mut row = tail[index].clone();
+                row["details"][key] = value;
+                changed[14 + index] = serde_json::to_vec(&row).unwrap();
+                assert!(resolved_tail(&changed).is_err());
+            }
+        }
+        rows.swap(16, 18);
+        assert!(resolved_tail(&rows).is_err());
     }
 
     #[test]

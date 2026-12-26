@@ -76,6 +76,13 @@ async fn ordered_cleanup(
     Ok(())
 }
 
+enum Resume {
+    Normal,
+    Repair(String),
+    InterruptReceipt,
+    ObserveChild,
+}
+
 pub struct Lab {
     pub client: Client,
     journal: File,
@@ -920,13 +927,27 @@ impl Lab {
         receipts: super::receipts::Receipts,
     ) -> R<Self> {
         let native = super::native::Native::open(token, Some(&receipts.text))?;
-        Self::resume_checked(state, token, receipts, native, None).await
+        Self::resume_checked(state, token, receipts, native, Resume::Normal).await
     }
 
     pub async fn resume_resolved(token: &str, receipts: super::receipts::Receipts) -> R<Self> {
         let state = super::fork::parse_resolved(&receipts.text)?;
         let native = super::native::Native::open_resolved(token, &receipts.text)?;
-        Self::resume_checked(&state, token, receipts, native, None).await
+        let mode = if receipts.text.lines().count() == 15 {
+            Resume::ObserveChild
+        } else {
+            Resume::Normal
+        };
+        Self::resume_checked(&state, token, receipts, native, mode).await
+    }
+
+    pub async fn interrupt_receipt(
+        state: &super::fork::Checkpoint,
+        token: &str,
+        receipts: super::receipts::Receipts,
+    ) -> R<Self> {
+        let native = super::native::Native::open(token, Some(&receipts.text))?;
+        Self::resume_checked(state, token, receipts, native, Resume::InterruptReceipt).await
     }
 
     pub async fn refuse_hidden(
@@ -947,7 +968,7 @@ impl Lab {
         let (native, line) = super::native::Native::open_full(token, &receipts.text)?;
         let raw = format!("{}{line}", receipts.text);
         let state = super::fork::parse(&raw, "running")?;
-        Self::resume_checked(&state, token, receipts, native, Some(line)).await
+        Self::resume_checked(&state, token, receipts, native, Resume::Repair(line)).await
     }
 
     async fn resume_checked(
@@ -955,7 +976,7 @@ impl Lab {
         token: &str,
         receipts: super::receipts::Receipts,
         native: super::native::Native,
-        missing: Option<String>,
+        mode: Resume,
     ) -> R<Self> {
         let matches_checkpoint = match (&state.lost_removal, state.lost_restore) {
             (Some(removal), false) => {
@@ -976,7 +997,7 @@ impl Lab {
         }
         let offset = receipts.text.len() as u64;
         let mut journal = receipts.into_journal()?;
-        if let Some(line) = missing {
+        if let Resume::Repair(ref line) = mode {
             repair_projection(&mut journal, offset, line.as_bytes())?;
         }
         let mut lab = Self {
@@ -1023,6 +1044,11 @@ impl Lab {
                     "restore",
                     json!({"role":"a","machine":id,"disk":disk,"recovered":true}),
                 )?;
+                if matches!(mode, Resume::InterruptReceipt) {
+                    return super::unsealed::kill();
+                }
+            }
+            if state.lost_restore || matches!(mode, Resume::ObserveChild) {
                 lab.record(
                     "observed",
                     "running",
@@ -1125,7 +1151,7 @@ impl Lab {
         Ok(action)
     }
 
-    async fn remove_owned(&mut self) -> R<()> {
+    async fn remove_owned(&mut self, interrupt_after_child: bool) -> R<()> {
         if self.closed || !self.native.settled() {
             return Err("cleanup already attempted or native ledger unresolved".into());
         }
@@ -1140,7 +1166,13 @@ impl Lab {
                 .cloned()
                 .collect(),
             async |item| match item {
-                Removal::Machine(machine) => self.remove_machine(&machine).await,
+                Removal::Machine(machine) => {
+                    self.remove_machine(&machine).await?;
+                    if interrupt_after_child {
+                        return super::unsealed::kill();
+                    }
+                    Ok(())
+                }
                 Removal::Disk(id) => self.remove_storage(&id, false).await,
                 Removal::Point(id) => self.remove_storage(&id, true).await,
             },
@@ -1154,13 +1186,24 @@ impl Lab {
     }
 
     pub async fn cleanup_protected(&mut self, guard: &super::pair_recovery::Guard) -> R<()> {
-        self.remove_owned().await?;
+        self.remove_owned(false).await?;
         super::pair_inspect::inspect(&self.client, None, guard).await?;
         self.record("observed", "final_protected_inventory", guard.details())
     }
 
+    pub async fn interrupt_cleanup(&mut self) -> R<()> {
+        if self.machines.len() != 2
+            || self.disks.len() != 2
+            || self.machines[1].boot != self.disks[1]
+            || self.point.is_none()
+        {
+            return Err("expected one child before cleanup interruption".into());
+        }
+        self.remove_owned(true).await
+    }
+
     pub async fn cleanup(&mut self) -> R<()> {
-        self.remove_owned().await?;
+        self.remove_owned(false).await?;
         let rules = stable(&self.client).await?;
         self.record(
             "observed",

@@ -149,10 +149,16 @@ Use the same exclusive, empty lab and `fault-drills` binary. Both trials send SI
 
 ```sh
 python3 "$REPO/infra/test_unsealed_crash.py" --live-disposable "$LIVE" --cut hidden &&
-python3 "$REPO/infra/test_unsealed_crash.py" --live-disposable "$LIVE" --cut twice
+python3 "$REPO/infra/test_unsealed_crash.py" --live-disposable "$LIVE" --cut twice &&
+python3 "$REPO/infra/test_unsealed_crash.py" --live-disposable "$LIVE" --cut receipt &&
+python3 "$REPO/infra/test_unsealed_crash.py" --live-disposable "$LIVE" --cut cleanup
 ```
 
 In `hidden`, the first recovery omits one verified child from its own machine listing. The real child remains visible to the independent CLI. Recovery must refuse cleanup and leave all 14 native events unchanged. The harness checks the child and inventory again before requesting another inspection. With no visible child the restore stays unresolved. Never assume failure from an empty result or resubmit the request.
+
+In `receipt`, SIGKILL lands after the recovered receipt but before the running observation. Recovery must inspect the same live child again before appending the missing observation.
+
+In `cleanup`, SIGKILL lands after child removal. Recovery verifies the completed setup digest, the original pending disposal and its five aggregate events. It requires the exact surviving parent and storage before continuing the existing disposal. It must never reissue the child removal.
 
 In `twice`, the recovering process sends itself SIGKILL after committing the recovered receipt and running observation. The next process checks the first 14 events from writer one, events 15 and 16 from writer two, the original dispatch and its single completion. It must revalidate the same child and storage against live inventory before cleanup. The setup digest still covers exactly the original 14 lines. A partial receipt, an extra cleanup intent or a mismatched generation requires private reconciliation.
 

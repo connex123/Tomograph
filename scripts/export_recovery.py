@@ -10,11 +10,11 @@ import sys
 
 if __package__:
     from . import check_native_ledger as native
-    from .check_recovery import BUILD, CUTS, RULES, SCHEMAS, check
+    from .check_recovery import BUILD, CUTS, RULES, SCHEMAS, THIRD_START, check
     from .recovery_source import inspect_setup
 else:
     import check_native_ledger as native
-    from check_recovery import BUILD, CUTS, RULES, SCHEMAS, check
+    from check_recovery import BUILD, CUTS, RULES, SCHEMAS, THIRD_START, check
     from recovery_source import inspect_setup
 
 
@@ -28,7 +28,7 @@ def read_trial(work, endpoint, seen):
     seen.add(token)
     cut, prefix, setup = inspect_setup(work, endpoint, lines, token)
     [cuts] = [profile for profile in SCHEMAS.values() if cut in profile]
-    final = 3 if cut in SCHEMAS["tomo.recovery.v3"] else 2
+    final = 3 if cut in THIRD_START else 2
     native.require(counts == dict(events=31, generations=final, machines=2,
                                   disks=2, points=1, operations=12))
     policy = json.dumps(["native-v1", endpoint, BUILD, RULES, native.IMAGE], separators=(",", ":"))

@@ -16,16 +16,27 @@ use std::{
 use tomo_journal::Journal;
 
 pub const NAME_BYTES: usize = 4096;
+pub(super) fn kill<T>() -> Result<T> {
+    // SAFETY: SIGKILL targets only this process.
+    unsafe {
+        libc::raise(libc::SIGKILL);
+    }
+    Err("missed recovery interruption".into())
+}
+
 pub async fn drive(arm: bool, restore: bool, role: &str) -> Result<Value> {
     let (kind, scope, path, count) = match (restore, role) {
-        (true, "restore" | "timeout" | "full" | "sqlite" | "transport" | "hidden" | "twice") => {
-            ("unsealed", "unsealed-v1", "unsealed.sqlite", 1)
-        }
+        (
+            true,
+            "restore" | "timeout" | "full" | "sqlite" | "transport" | "hidden" | "twice"
+            | "receipt" | "cleanup",
+        ) => ("unsealed", "unsealed-v1", "unsealed.sqlite", 1),
         (false, "a" | "b") => ("rejection", "rejection-v1", "rejection.sqlite", 2),
         _ => return Err("unsupported interruption boundary".into()),
     };
     if !cfg!(feature = "fault-drills")
-        && ((arm && matches!(role, "sqlite" | "transport")) || matches!(role, "hidden" | "twice"))
+        && ((arm && matches!(role, "sqlite" | "transport"))
+            || matches!(role, "hidden" | "twice" | "receipt" | "cleanup"))
     {
         return Err("explicit fault-drills build required".into());
     }
@@ -100,11 +111,7 @@ pub async fn drive(arm: bool, restore: bool, role: &str) -> Result<Value> {
                 .await?;
             // The SDK returned success. No receipt, marker, or aggregate seal
             // may be written between that response and process termination.
-            // SAFETY: raise takes a valid signal and targets this process only.
-            unsafe {
-                libc::raise(libc::SIGKILL);
-            }
-            return Err("missed restore interruption".into());
+            return kill();
         }
         db.dispatch(&run, setup.id, || lab.reject_one(role))
             .map_err(|_| failed())?
@@ -127,26 +134,10 @@ pub async fn drive(arm: bool, restore: bool, role: &str) -> Result<Value> {
         .lookup(&run, "setup", &digest(token))
         .map_err(|_| failed())?;
     let events = db.events_after(&run, 0).map_err(|_| failed())?;
-    if setup.state != "dispatching"
-        || setup.reply.is_some()
-        || events.len() != 2
-        || events
-            .iter()
-            .zip(["intent", "dispatch"])
-            .enumerate()
-            .any(|(i, (e, kind))| {
-                e.seq != i as i64 + 1
-                    || e.kind != kind
-                    || e.generation != 1
-                    || e.operation != setup.id
-            })
-    {
-        return Err(format!("{kind} setup already resolved or changed"));
-    }
-
     // Bind setup to the original 14 events even if a previous recovery
     // appended its receipt and observation before dying.
-    let resumed = restore && role != "full" && evidence.text.lines().count() == 16;
+    let rows = evidence.text.lines().count();
+    let resumed = restore && role != "full" && matches!(rows, 15 | 16 | 20);
     let prefix: [u8; 32] = if resumed {
         if run.generation() < 3 {
             return Err("unexpected recovered prefix".into());
@@ -160,6 +151,42 @@ pub async fn drive(arm: bool, restore: bool, role: &str) -> Result<Value> {
     } else {
         Sha256::digest(evidence.text.as_bytes()).into()
     };
+    let changed = || format!("{kind} setup already resolved or changed");
+    let mut expected = vec![(setup.id, 1, "intent"), (setup.id, 1, "dispatch")];
+    let pending_dispose = if resumed && rows == 20 {
+        if setup.state != "completed" || setup.reply.as_deref() != Some(prefix.as_slice()) {
+            return Err(changed());
+        }
+        let dispose = db.lookup(&run, "dispose", &prefix).map_err(|_| changed())?;
+        if dispose.state != "dispatching" || dispose.reply.is_some() {
+            return Err(changed());
+        }
+        expected.extend([
+            (setup.id, 2, "completed"),
+            (dispose.id, 2, "intent"),
+            (dispose.id, 2, "dispatch"),
+        ]);
+        Some(dispose.id)
+    } else {
+        if setup.state != "dispatching" || setup.reply.is_some() {
+            return Err(changed());
+        }
+        None
+    };
+    if events.len() != expected.len()
+        || events
+            .iter()
+            .zip(expected)
+            .enumerate()
+            .any(|(i, (e, (id, generation, event)))| {
+                e.seq != i as i64 + 1
+                    || e.operation != id
+                    || e.generation != generation
+                    || e.kind != event
+            })
+    {
+        return Err(changed());
+    }
     let mut lab = if role == "full" {
         Lab::resume_full(token, evidence).await?
     } else if resumed {
@@ -168,6 +195,8 @@ pub async fn drive(arm: bool, restore: bool, role: &str) -> Result<Value> {
         let checkpoint = super::fork::parse(&evidence.text, "lost_restore")?;
         if role == "hidden" && run.generation() == 2 {
             Lab::refuse_hidden(&checkpoint, token, evidence).await?
+        } else if role == "receipt" && run.generation() == 2 {
+            Lab::interrupt_receipt(&checkpoint, token, evidence).await?
         } else {
             Lab::resume_fork(&checkpoint, token, evidence).await?
         }
@@ -180,19 +209,27 @@ pub async fn drive(arm: bool, restore: bool, role: &str) -> Result<Value> {
         return Err("unexpected restore count".into());
     }
     if role == "twice" && run.generation() == 2 {
-        // The original restore is now settled. No aggregate setup completion
-        // or disposal has been written. SAFETY: SIGKILL targets this process.
-        unsafe {
-            libc::raise(libc::SIGKILL);
-        }
-        return Err("missed recovery interruption".into());
+        return kill();
     }
-    db.complete(&run, setup.id, &prefix).map_err(|_| failed())?;
-    let dispose = db.submit(&run, "dispose", &prefix).map_err(|_| failed())?;
-    db.dispatch(&run, dispose.id, || lab.cleanup())
+    let disposal = if let Some(id) = pending_dispose {
+        // The original dispatch owns cleanup. Resume only its verified survivors.
+        lab.cleanup().await?;
+        id
+    } else {
+        db.complete(&run, setup.id, &prefix).map_err(|_| failed())?;
+        let dispose = db.submit(&run, "dispose", &prefix).map_err(|_| failed())?;
+        db.dispatch(&run, dispose.id, || async {
+            if role == "cleanup" && run.generation() == 2 {
+                lab.interrupt_cleanup().await
+            } else {
+                lab.cleanup().await
+            }
+        })
         .map_err(|_| failed())?
         .await?;
-    db.complete(&run, dispose.id, b"empty")
+        dispose.id
+    };
+    db.complete(&run, disposal, b"empty")
         .map_err(|_| failed())?;
     if restore {
         return Ok(
