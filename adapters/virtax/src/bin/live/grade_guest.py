@@ -36,16 +36,46 @@ def compact(value):
     return json.dumps(value, separators=(",", ":"), allow_nan=False).encode("ascii")
 
 
+def seeded_tail(seed):
+    """Regenerate the six bounded retry inputs independently of the host."""
+    require(type(seed) is int and 1 <= seed <= 0xffffffff)
+    state = seed
+
+    def draw():
+        nonlocal state
+        state ^= (state << 13) & 0xffffffff
+        state ^= state >> 17
+        state ^= (state << 5) & 0xffffffff
+        return state
+
+    tail = []
+    for n in (1, 3, 7, 13, 23, 41):
+        base = [[i + 1, 1 + draw() % 1000] for i in range(n)]
+        batch = base + [base[draw() % n] for _ in range(n)]
+        for j in range(len(batch) - 1, 0, -1):
+            k = draw() % (j + 1)
+            batch[k], batch[j] = batch[j], batch[k]
+        tail.append(batch)
+    return tail
+
+
 def decode(raw):
     require(0 < len(raw) <= MAX_INPUT)
     doc = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
-    require(type(doc) is dict and set(doc) == {"source", "source_sha256", "cases"})
+    fixed = {"source", "source_sha256", "cases"}
+    require(type(doc) is dict and set(doc) in (fixed, fixed | {"seed", "cases_sha256"}))
     source = doc["source"]
     require(type(source) is str)
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
     require(digest in CANDIDATES and doc["source_sha256"] == digest)
     cases = doc["cases"]
-    require(hashlib.sha256(compact(cases)).hexdigest() == CASES)
+    require(type(cases) is list and hashlib.sha256(compact(cases[:3])).hexdigest() == CASES)
+    if "seed" in doc:
+        require(len(cases) == 9 and hashlib.sha256(compact(cases)).hexdigest() == doc["cases_sha256"])
+        # Compact bytes preserve type differences such as 1, 1.0 and true.
+        require(compact(cases[3:]) == compact(seeded_tail(doc["seed"])))
+    else:
+        require(len(cases) == 3)
     return source, digest, cases
 
 
@@ -91,7 +121,8 @@ def main():
     restrict()
     source, digest, cases = decode(sys.stdin.buffer.read(MAX_INPUT + 1))
     answers = [run_case(source, case) for case in cases]
-    sys.stdout.buffer.write(compact(dict(candidate_sha256=digest, cases_sha256=CASES,
+    cases_digest = hashlib.sha256(compact(cases)).hexdigest()
+    sys.stdout.buffer.write(compact(dict(candidate_sha256=digest, cases_sha256=cases_digest,
                                          answers=answers, uid=os.getuid())))
 
 

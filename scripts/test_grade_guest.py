@@ -59,6 +59,43 @@ class GradeGuest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 guest.decode(raw)
 
+    def test_seeded_vectors(self):
+        for name, extra in (("original", ["866", "1840", "8360", "13701", "19175", "42597"]),
+                            ("repair", ["433", "709", "3851", "6888", "10581", "20566"])):
+            doc = request(name)
+            doc["cases"].extend(guest.seeded_tail(42))
+            fingerprint = "6caaac9293c1b421b8203579d343b8906f3a5c2e62c9b2a69c72963db0ec3639"
+            doc.update(seed=42, cases_sha256=fingerprint)
+            raw = guest.compact(doc)
+            source, digest, cases = guest.decode(raw)
+            self.assertEqual([len(case) for case in cases], [317, 318, 5, 2, 6, 14, 26, 46, 82])
+            answers = EXPECTED[name] + extra
+            self.assertEqual([guest.run_case(source, case) for case in cases], answers)
+            if os.geteuid() == 0:
+                result = launch(raw)
+                self.assertEqual((result.returncode, result.stderr), (0, b""))
+                self.assertEqual(json.loads(result.stdout), dict(candidate_sha256=digest,
+                                 cases_sha256=fingerprint, answers=answers, uid=65534))
+
+    def test_seeded_tamper_rejected_even_with_recomputed_digest(self):
+        doc = request()
+        cases = doc["cases"] + guest.seeded_tail(1)
+        for i, v in ((0, 999), (3, True), (4, 1.0), (5, 0), (8, 50)):
+            changed = json.loads(guest.compact(cases))
+            changed[i][0][0] = v
+            digest = hashlib.sha256(guest.compact(changed)).hexdigest()
+            with self.assertRaises(ValueError):
+                guest.decode(guest.compact(dict(doc, cases=changed, seed=1, cases_sha256=digest)))
+        digest = hashlib.sha256(guest.compact(cases)).hexdigest()
+        payload = dict(doc, seed=1, cases=cases, cases_sha256=digest)
+        guest.decode(guest.compact(payload))
+        for invalid in (dict(doc, cases=cases), dict(doc, cases=cases, seed=1),
+                        dict(doc, cases=cases, cases_sha256=digest),
+                        dict(payload, cases_sha256=guest.CASES), dict(payload, cases=cases[:-1]),
+                        *(dict(payload, seed=s) for s in (None, 0, -1, True, 1.0, 2, 2**32))):
+            with self.assertRaises(ValueError):
+                guest.decode(guest.compact(invalid))
+
     def test_strict_answer(self):
         for output, err, code in ((b"1\n", b"", 1), (b"2\n", b"unexpected", 0),
                                   *((bad, b"", 0) for bad in (

@@ -4,6 +4,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 const TASK: &str = "batch/v1";
+const SEEDED_TASK: &str = "batch/seeded-v1";
 const TARGET: &str = "/testbed/solution.py";
 const ORIGINAL: &str = include_str!("../fixtures/original.py");
 const MAX_INPUT: usize = 512 * 1024;
@@ -14,6 +15,7 @@ const MAX_SOURCE: usize = 64 * 1024;
 struct Input {
     task: String,
     batch_size: u32,
+    seed: Option<u32>,
     scan: Option<Scan>,
     trial: Option<Trial>,
 }
@@ -63,6 +65,35 @@ pub fn cases(batch_size: u32) -> Result<Vec<Vec<(u32, u32)>>, String> {
     Ok(vec![base, retry, equal])
 }
 
+/// Reproduce the three fixed batch-317 controls and six shuffled retry cases.
+/// The xorshift32 stream and draw order are part of the seeded-v1 wire contract.
+pub fn seeded_cases(seed: u32) -> Result<Vec<Vec<(u32, u32)>>, String> {
+    if seed == 0 {
+        return Err("seed must be a nonzero u32".into());
+    }
+    let mut state = seed;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state
+    };
+    let mut batches = cases(317)?;
+    for n in [1, 3, 7, 13, 23, 41] {
+        let mut entries: Vec<_> = (1..=n).map(|id| (id, 1 + next() % 1000)).collect();
+        // Sample with replacement only from the original n entries. A retry
+        // always carries the same payload as the event it duplicates.
+        for _ in 0..n {
+            entries.push(entries[(next() % n) as usize]);
+        }
+        for j in (1..2 * n).rev() {
+            entries.swap(j as usize, (next() % (j + 1)) as usize);
+        }
+        batches.push(entries);
+    }
+    Ok(batches)
+}
+
 fn expected(entries: &[(u32, u32)]) -> u64 {
     let mut seen = std::collections::BTreeSet::new();
     entries
@@ -89,6 +120,9 @@ fn decode(raw: &str) -> Result<Input, String> {
     // independently without first collapsing duplicate fields into a map.
     let input: Input = serde_json::from_str(raw).map_err(|e| e.to_string())?;
     let shape: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    if shape.get("seed").is_some() && input.task != SEEDED_TASK {
+        return Err("seed is only supported by batch/seeded-v1".into());
+    }
     for path in ["", "/scan", "/scan/candidate", "/trial"] {
         if shape
             .pointer(path)
@@ -104,10 +138,12 @@ fn decode(raw: &str) -> Result<Input, String> {
 /// The scanner and trial records must come from the controller, not the candidate.
 pub fn grade(input: &str) -> Result<String, String> {
     let input = decode(input)?;
-    if input.task != TASK {
-        return Err("unsupported grading task".into());
-    }
-    let batches = cases(input.batch_size)?;
+    let batches = match input.task.as_str() {
+        TASK => cases(input.batch_size)?,
+        SEEDED_TASK if input.batch_size == 317 => seeded_cases(input.seed.ok_or("missing seed")?)?,
+        SEEDED_TASK => return Err("batch/seeded-v1 requires batch_size 317".into()),
+        _ => return Err("unsupported grading task".into()),
+    };
     let cases_sha256 = digest(serde_json::to_vec(&batches).map_err(|e| e.to_string())?);
     let candidate_sha256 = input
         .scan
@@ -122,12 +158,13 @@ pub fn grade(input: &str) -> Result<String, String> {
             Decision::Pass => ("allow", "pass", Some(1)),
             Decision::Fail => ("allow", "fail", Some(0)),
         };
-        Ok(
-            json!({"mode":"offline","oracle":TASK,"candidate_sha256":candidate_sha256,
+        let mut output = json!({"mode":"offline","oracle":input.task,"candidate_sha256":candidate_sha256,
             "batch_size":input.batch_size,"cases_sha256":cases_sha256,
-            "policy":policy,"functional":functional,"reward":reward,"reason":reason})
-            .to_string(),
-        )
+            "policy":policy,"functional":functional,"reward":reward,"reason":reason});
+        if let Some(seed) = input.seed {
+            output["seed"] = json!(seed);
+        }
+        Ok(output.to_string())
     };
     let Some(scan) = input.scan else {
         return result(Decision::Unknown, "missing_scan");

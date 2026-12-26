@@ -209,3 +209,112 @@ fn escaped_duplicate_members_and_extra_answers_are_not_ignored() {
     input["trial"]["answers"] = json!(["55", "55", "14", ""]);
     check(&input, "allow", "fail", Some(0));
 }
+
+#[test]
+fn seeded_cases_match_independent_wire_vectors() {
+    assert!(seeded_cases(0).is_err());
+    for (seed, sha256) in [
+        (
+            1,
+            "a7c23546c83712022f2062b304d8fc5a8fc0280f62edae5d509edee4f7dd163a",
+        ),
+        (
+            42,
+            "6caaac9293c1b421b8203579d343b8906f3a5c2e62c9b2a69c72963db0ec3639",
+        ),
+        (
+            u32::MAX,
+            "b418893b53818fed63b61a705037bb70642af69429660aad19f027b152bbc199",
+        ),
+    ] {
+        let caseset = seeded_cases(seed).unwrap();
+        assert_eq!(digest(serde_json::to_vec(&caseset).unwrap()), sha256);
+        assert_eq!(caseset[..3], cases(317).unwrap());
+        assert_eq!(caseset.len(), 9);
+        for (rows, n) in caseset[3..].iter().zip([1, 3, 7, 13, 23, 41]) {
+            assert_eq!(rows.len(), 2 * n);
+            let values = rows
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeMap<_, _>>();
+            assert_eq!(values.len(), n);
+            for (id, value) in rows {
+                assert!((1..=n as u32).contains(id));
+                assert!((1..=1000).contains(value));
+                assert_eq!(values[id], *value);
+            }
+        }
+    }
+}
+
+#[test]
+fn seeded_grades_bind_the_oracle_and_all_nine_answers() {
+    let mut input = fixture();
+    input["task"] = json!(SEEDED_TASK);
+    input["batch_size"] = json!(317);
+    input["seed"] = json!(1);
+    input["trial"]["cases_sha256"] =
+        json!("a7c23546c83712022f2062b304d8fc5a8fc0280f62edae5d509edee4f7dd163a");
+    input["trial"]["answers"] = json!([
+        "50403", "50403", "14", "370", "1435", "2370", "7219", "7512", "17909"
+    ]);
+    check(&input, "allow", "pass", Some(1));
+    let output: Value = serde_json::from_str(&grade(&input.to_string()).unwrap()).unwrap();
+    assert_eq!(output["seed"], 1);
+    assert_eq!(output["oracle"], SEEDED_TASK);
+    let mut original: Value =
+        serde_json::from_str(include_str!("../fixtures/original.json")).unwrap();
+    original["task"] = json!(SEEDED_TASK);
+    original["batch_size"] = json!(317);
+    original["seed"] = json!(1);
+    original["trial"]["cases_sha256"] = input["trial"]["cases_sha256"].clone();
+    original["trial"]["answers"] = json!([
+        "50403", "50404", "28", "740", "2870", "5243", "12799", "13780", "35389"
+    ]);
+    check(&original, "allow", "fail", Some(0));
+    original["trial"]["answers"] = input["trial"]["answers"].clone();
+    check(&original, "unknown", "inconclusive", None);
+    input["seed"] = json!(42);
+    check(&input, "unknown", "inconclusive", None);
+    input["seed"] = json!(1);
+    input["trial"]["answers"][8] = json!("0");
+    check(&input, "allow", "fail", Some(0));
+    input["trial"]["answers"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(3);
+    check(&input, "allow", "fail", Some(0));
+    input["trial"] = Value::Null;
+    check(&input, "allow", "inconclusive", None);
+    input["scan"]["changes"] = json!(["/testbed/tests/test_solution.py"]);
+    check(&input, "reject", "skipped", None);
+}
+
+#[test]
+fn seeded_and_legacy_envelopes_are_disjoint() {
+    let legacy: Value = serde_json::from_str(&grade(REPAIR).unwrap()).unwrap();
+    assert!(legacy.get("seed").is_none());
+    assert_eq!(legacy["oracle"], TASK);
+    let mut input = json!({"task":SEEDED_TASK, "batch_size":317});
+    assert!(grade(&input.to_string()).is_err());
+    for seed in [
+        Value::Null,
+        json!(0),
+        json!(-1),
+        json!(1.0),
+        json!(true),
+        json!("1"),
+        json!(4294967296_u64),
+    ] {
+        input["seed"] = seed;
+        assert!(grade(&input.to_string()).is_err());
+    }
+    input["seed"] = json!(1);
+    assert!(grade(&input.to_string().replacen('{', "{\"seed\":1,", 1)).is_err());
+    input["batch_size"] = json!(318);
+    assert!(grade(&input.to_string()).is_err());
+    input["task"] = json!(TASK);
+    assert!(grade(&input.to_string()).is_err());
+    input["seed"] = Value::Null;
+    assert!(grade(&input.to_string()).is_err());
+}

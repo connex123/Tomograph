@@ -1300,6 +1300,7 @@ dependencies = [
  "sha2",
  "tokio",
  "tokio-stream",
+ "tomo-grader",
  "tomo-journal",
  "tomo-verify",
  "tonic",

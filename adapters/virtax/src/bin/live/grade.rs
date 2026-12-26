@@ -1,4 +1,4 @@
-//! Run only the two reviewed sources on the fixed 317-entry case set.
+//! Run only the two reviewed sources on pinned controls or their seeded extension.
 //! The controller binds a private handoff to this run. Never forward that
 //! identifier, a verdict, or expected answers into either guest.
 use super::{Lab, Result, exec};
@@ -16,7 +16,13 @@ pub(super) const CASES: &str = "9856a6497286713313c534a18928f1c97dfbb19ef899900c
 const LIMIT: usize = 32768;
 const INVALID: &str = "invalid grading handoff";
 
-type Cases = [Vec<[u32; 2]>; 3];
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Profile {
+    Fixed,
+    Seeded,
+}
+
+type Cases = Vec<Vec<(u32, u32)>>;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -31,6 +37,8 @@ struct Input {
     left: Candidate,
     right: Candidate,
     cases: Cases,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seed: Option<std::num::NonZeroU32>,
     handoff_sha256: String,
 }
 
@@ -38,7 +46,11 @@ fn sha(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn load(reader: impl Read) -> Result<Input> {
+fn cases_digest(input: &Input) -> Result<String> {
+    Ok(sha(&serde_json::to_vec(&input.cases).map_err(|_| INVALID)?))
+}
+
+fn load(reader: impl Read, profile: Profile) -> Result<Input> {
     let mut raw = Vec::new();
     reader
         .take((LIMIT + 1) as u64)
@@ -56,9 +68,13 @@ fn load(reader: impl Read) -> Result<Input> {
             .handoff_sha256
             .bytes()
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-        || sha(&serde_json::to_vec(&data.cases).map_err(|_| INVALID)?) != CASES
     {
         return Err(INVALID.into());
+    }
+    match (profile, data.seed) {
+        (Profile::Fixed, None) if cases_digest(&data)? == CASES => {}
+        (Profile::Seeded, Some(seed)) if data.cases == tomo_grader::seeded_cases(seed.get())? => {}
+        _ => return Err(INVALID.into()),
     }
     for (candidate, source) in [(&data.left, ORIGINAL), (&data.right, REPAIR)] {
         if candidate.source != source || candidate.source_sha256 != sha(source.as_bytes()) {
@@ -68,11 +84,13 @@ fn load(reader: impl Read) -> Result<Input> {
     Ok(data)
 }
 
-fn payload(candidate: &Candidate, cases: &Cases) -> Result<Vec<u8>> {
-    serde_json::to_vec(
-        &json!({"source":candidate.source,"source_sha256":candidate.source_sha256,"cases":cases}),
-    )
-    .map_err(|_| INVALID.into())
+fn payload(candidate: &Candidate, input: &Input) -> Result<Vec<u8>> {
+    let mut request = json!({"source":candidate.source,"source_sha256":candidate.source_sha256,"cases":input.cases});
+    if let Some(seed) = input.seed {
+        request["seed"] = json!(seed);
+        request["cases_sha256"] = json!(cases_digest(input)?);
+    }
+    serde_json::to_vec(&request).map_err(|_| INVALID.into())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -80,7 +98,7 @@ fn payload(candidate: &Candidate, cases: &Cases) -> Result<Vec<u8>> {
 struct Trial {
     candidate_sha256: String,
     cases_sha256: String,
-    answers: [String; 3],
+    answers: Vec<String>,
     uid: u32,
 }
 
@@ -100,12 +118,16 @@ fn checked(raw: &[u8], input: &Input, side: &str) -> Result<Value> {
             .answers
             .iter()
             .any(|v| !v.parse::<u64>().is_ok_and(|n| n.to_string() == *v))
-        || trial.cases_sha256 != CASES
+        || trial.answers.len() != input.cases.len()
+        || trial.cases_sha256 != cases_digest(input)?
         || trial.candidate_sha256 != candidate.source_sha256
     {
         return Err(bad.into());
     }
     let mut details = json!(trial);
+    if let Some(seed) = input.seed {
+        details["seed"] = json!(seed);
+    }
     details["side"] = json!(side);
     details["handoff_sha256"] = json!(input.handoff_sha256);
     Ok(details)
@@ -116,7 +138,7 @@ async fn exercise(lab: &mut Lab, input: &Input, cut: Option<&str>) -> Result<Vec
     for (side, candidate) in [("left", &input.left), ("right", &input.right)] {
         let id = lab.grade_machine(side).await?;
         let cmd = Exec::new(["/usr/local/bin/python3", "-I", "-S", "-B", "-c", GUEST]);
-        let raw = exec(&lab.client, &id, cmd, payload(candidate, &input.cases)?).await?;
+        let raw = exec(&lab.client, &id, cmd, payload(candidate, input)?).await?;
         let details = checked(&raw, input, side)?;
         // Model loss of a validated guest response before it reaches SQLite.
         if side == "right" && cut == Some("before-record") {
@@ -131,9 +153,10 @@ async fn exercise(lab: &mut Lab, input: &Input, cut: Option<&str>) -> Result<Vec
     Ok(trials)
 }
 
-pub async fn run(cut: Option<&str>) -> Result<Value> {
+pub async fn run(profile: Profile, cut: Option<&str>) -> Result<Value> {
     if let Some(boundary) = cut
-        && (!cfg!(feature = "fault-drills")
+        && (profile != Profile::Fixed
+            || !cfg!(feature = "fault-drills")
             || !matches!(boundary, "before-record" | "after-record" | "cleanup"))
     {
         return Err("unsupported grading interruption or missing fault-drills feature".into());
@@ -141,7 +164,11 @@ pub async fn run(cut: Option<&str>) -> Result<Value> {
     if !cfg!(feature = "virtax-021") {
         return Err("grading requires Virtax 0.1.21".into());
     }
-    let input = load(std::io::stdin().lock())?;
+    let input = load(std::io::stdin().lock(), profile)?;
+    let schema = match profile {
+        Profile::Fixed => "tomo.grade.v1",
+        Profile::Seeded => "tomo.grade.v2",
+    };
     let mut lab = timeout(Duration::from_secs(30), Lab::connect())
         .await
         .map_err(|_| "grading connection deadline")??;
@@ -156,7 +183,7 @@ pub async fn run(cut: Option<&str>) -> Result<Value> {
         .await
         .map_err(|_| "grading cleanup deadline, reconcile private journal")??;
     let trials = result.map_err(|_| "grading deadline")??;
-    Ok(json!({"schema":"tomo.grade.v1","trials":trials,"inventory_empty":true}))
+    Ok(json!({"schema":schema,"trials":trials,"inventory_empty":true}))
 }
 
 #[derive(Deserialize)]
@@ -207,10 +234,10 @@ mod tests {
     #[test]
     fn only_exact_input_and_pinned_cases_are_admitted() {
         let original = sample();
-        let parse = |v: &Value| load(v.to_string().as_bytes());
+        let parse = |v: &Value| load(v.to_string().as_bytes(), Profile::Fixed);
         let data = parse(&original).unwrap();
         for c in [&data.left, &data.right] {
-            let guest: Value = serde_json::from_slice(&payload(c, &data.cases).unwrap()).unwrap();
+            let guest: Value = serde_json::from_slice(&payload(c, &data).unwrap()).unwrap();
             assert_eq!(
                 guest,
                 json!({"source":c.source,"source_sha256":c.source_sha256,"cases":data.cases})
@@ -240,13 +267,65 @@ mod tests {
             raw.replacen('{', "{\"extra\":null,", 1),
             format!("{raw}{}", " ".repeat(LIMIT)),
         ] {
-            assert!(load(bad.as_bytes()).is_err());
+            assert!(load(bad.as_bytes(), Profile::Fixed).is_err());
         }
     }
 
     #[test]
+    fn seeded_input_and_response_are_bound_to_profile() {
+        let mut doc = sample();
+        let parse = |v: &Value| load(v.to_string().as_bytes(), Profile::Seeded);
+        assert!(parse(&doc).is_err());
+        doc["seed"] = json!(null);
+        assert!(load(doc.to_string().as_bytes(), Profile::Fixed).is_err());
+        doc["seed"] = json!(42);
+        assert!(parse(&doc).is_err());
+        doc["cases"] = json!(tomo_grader::seeded_cases(42).unwrap());
+        assert!(load(doc.to_string().as_bytes(), Profile::Fixed).is_err());
+        let input = parse(&doc).unwrap();
+        for seed in [
+            json!(0),
+            json!(true),
+            json!(42.0),
+            json!(43),
+            json!(4294967296u64),
+        ] {
+            let mut bad = doc.clone();
+            bad["seed"] = seed;
+            assert!(parse(&bad).is_err());
+        }
+        for path in ["/cases/0/0/1", "/cases/8/0/1", "/left/source"] {
+            let mut bad = doc.clone();
+            *bad.pointer_mut(path).unwrap() = json!(0);
+            assert!(parse(&bad).is_err());
+        }
+        let request = payload(&input.right, &input).unwrap();
+        assert!(request.len() <= 16384);
+        let guest: Value = serde_json::from_slice(&request).unwrap();
+        let digest = cases_digest(&input).unwrap();
+        assert_eq!(
+            digest,
+            "6caaac9293c1b421b8203579d343b8906f3a5c2e62c9b2a69c72963db0ec3639"
+        );
+        assert_eq!(
+            guest,
+            json!({"source":REPAIR,"source_sha256":input.right.source_sha256,
+                                  "seed":42,"cases":input.cases,"cases_sha256":digest})
+        );
+        let mut row = json!({"candidate_sha256":input.right.source_sha256,"uid":65534,
+                             "cases_sha256":digest,"answers":vec!["123";9]});
+        let check = |row: &Value| checked(row.to_string().as_bytes(), &input, "right");
+        assert_eq!(check(&row).unwrap()["seed"], 42);
+        row["cases_sha256"] = json!(CASES);
+        assert!(check(&row).is_err());
+        row["cases_sha256"] = guest["cases_sha256"].clone();
+        row["answers"] = json!(["123", "123", "123"]);
+        assert!(check(&row).is_err());
+    }
+
+    #[test]
     fn validates_guest_evidence_before_adding_private_binding() {
-        let data = load(sample().to_string().as_bytes()).unwrap();
+        let data = load(sample().to_string().as_bytes(), Profile::Fixed).unwrap();
         for (side, c, answers) in [
             ("left", &data.left, ["50403", "50404", "28"]),
             ("right", &data.right, ["50403", "50403", "14"]),

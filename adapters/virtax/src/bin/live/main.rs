@@ -202,13 +202,15 @@ async fn main() -> ExitCode {
     let result = if let Some(n) = batch(&args) {
         run(n).await
     } else if args == ["--live-grade"] {
-        grade::run(None).await
+        grade::run(grade::Profile::Fixed, None).await
+    } else if args == ["--live-seeded-grade"] {
+        grade::run(grade::Profile::Seeded, None).await
     } else if args == ["--recover-active-grade"] {
         grade::recover().await
     } else if let [flag, cut] = args.as_slice()
         && flag == "--interrupt-grade"
     {
-        grade::run(Some(cut)).await
+        grade::run(grade::Profile::Fixed, Some(cut)).await
     } else if args == ["--live-attachment-probe"] {
         attachment::run().await
     } else if args == ["--live-storage-probe"] {

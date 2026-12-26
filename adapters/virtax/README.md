@@ -310,3 +310,16 @@ Use the private job name printed before grading. The controller holds the lab lo
 For a closed journal with both answers, use the separate `--resume-grade` command above. Do not retry a missing answer or infer a reward from a single completed candidate. If the history ends at an unsupported boundary, preserve the journal and reconcile it separately.
 
 To run the fault drill on a fresh empty lab, build the driver with `--features virtax-021,fault-drills` and replace `--recover "$JOB"` with `--drill "$SCANNER"`. The drill starts three independent jobs and sends SIGKILL to each grading driver at a different boundary. The first interruption occurs after the right guest answers and before the driver commits that answer.
+
+### Seeded evaluation and timing
+
+Build the scanner, grader CLI and Virtax 0.1.21 driver as for isolated grading. On the same dedicated, empty lab, run the following command under the operator account.
+
+```sh
+python3 infra/test_seeded_grade.py --root "$LAB_ROOT" --live-disposable "$LIVE" \
+  --scanner "$SCANNER" --scanner-sha256 "$SCANNER_SHA256" --grader "$PWD/target/debug/tomo"
+```
+
+Each invocation creates three independent jobs. Each job uses a new pair of inspection controls and two grading VMs. The default seeds are sampled without replacement from the nonzero unsigned 32-bit range. Pass `--seeds 1 42 317` to reproduce those particular workloads. Record the returned JSON and keep private receipts on the host. The live command requires Linux, procfs, private directories and a filesystem supporting the write-once grade store.
+
+This profile uses `batch/seeded-v1` and the same two trusted solutions. It requires uninterrupted journals for timing. If a run fails, preserve the private directory and reconcile the inventory. The fixed-profile recovery commands do not support seeded trials.

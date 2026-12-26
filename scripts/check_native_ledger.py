@@ -30,6 +30,30 @@ def require(ok):
         raise ValueError
 
 
+def seeded_cases(seed):
+    """Recreate batch/seeded-v1 from the seed, independently of the Rust grader."""
+    require(type(seed) is int and 1 <= seed <= 0xffffffff)
+    state = seed
+
+    def draw():
+        nonlocal state
+        state ^= (state << 13) & 0xffffffff
+        state ^= state >> 17
+        state ^= (state << 5) & 0xffffffff
+        return state
+
+    batch = [[i, i] for i in range(1, 318)]
+    cases = [batch, batch + [[1, 1]], [[11, 7], [3, 7], [11, 7], [2, 0], [3, 7]]]
+    for size in (1, 3, 7, 13, 23, 41):
+        base = [[i + 1, 1 + draw() % 1000] for i in range(size)]
+        case = base + [base[draw() % size].copy() for _ in range(size)]
+        for j in range(len(case) - 1, 0, -1):
+            k = draw() % (j + 1)
+            case[j], case[k] = case[k], case[j]
+        cases.append(case)
+    return cases
+
+
 def unique(items):
     obj = dict(items)
     require(len(obj) == len(items))
@@ -356,6 +380,8 @@ class Lifecycle:
         # committed (15), or the right VM's removal acknowledged (19).
         require(self.restart in (None, 15, 16, 20))
         handoff = None
+        seed = None
+        cases_digest, answer_count = GRADE_CASES, 3
         for side, source in SOURCES.items():
             role = "grade" + side
             self.disk(role, GRADE_IMAGE)
@@ -365,14 +391,22 @@ class Lifecycle:
                 # answer arriving after this restart can never be graded.
                 return
             result = self.take("observed", "grade_trial", side=side, uid=65534,
-                               candidate_sha256=hashlib.sha256(source.encode()).hexdigest(),
-                               cases_sha256=GRADE_CASES)
+                               candidate_sha256=hashlib.sha256(source.encode()).hexdigest())
+            if side == "left" and "seed" in result:
+                require(self.restart is None)
+                seed = result["seed"]
+                cases = seeded_cases(seed)
+                cases_digest = hashlib.sha256(json.dumps(cases, separators=(",", ":")).encode()).hexdigest()
+                answer_count = len(cases)
+            if seed is not None:
+                require(type(result["seed"]) is int and result.pop("seed") == seed)
+            require(result.pop("cases_sha256") == cases_digest)
             require(set(result) == {"answers", "handoff_sha256"})
             digest = hex_value(result["handoff_sha256"], 64)
             require(handoff is None or handoff == digest)
             handoff = digest
             answers = result["answers"]
-            require(type(answers) is list and len(answers) == 3)
+            require(type(answers) is list and len(answers) == answer_count)
             # Check the wire format independently of the grader's verdict.
             for answer in answers:
                 require(type(answer) is str and re.fullmatch(r"0|[1-9][0-9]{0,19}", answer)

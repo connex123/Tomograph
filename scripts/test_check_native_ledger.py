@@ -12,10 +12,10 @@ from copy import deepcopy
 from unittest.mock import patch
 
 if __package__:
-    from .check_native_ledger import GRADE_IMAGE, IMAGE, verify, verify_records
+    from .check_native_ledger import GRADE_IMAGE, IMAGE, seeded_cases, verify, verify_records
     from .test_control_room import journal
 else:
-    from check_native_ledger import GRADE_IMAGE, IMAGE, verify, verify_records
+    from check_native_ledger import GRADE_IMAGE, IMAGE, seeded_cases, verify, verify_records
     from test_control_room import journal
 
 TOKEN = "0123456789abcdef" * 2
@@ -77,12 +77,14 @@ def attachment(passed=True):
     return rows + base[-1:]
 
 
-def grade_inspection(handoff_sha256="cd"*32):
+def grade_inspection(handoff_sha256="cd"*32, seed=None):
     base = trace()
     rows = base[:1]
     fixtures = SCHEMA.parents[1] / "grader/fixtures"
     batch = [[i, i] for i in range(1, 318)]
     cases = [batch, batch + [[1, 1]], [[11, 7], [3, 7], [11, 7], [2, 0], [3, 7]]]
+    if seed is not None:
+        cases = seeded_cases(seed)
     digest = hashlib.sha256(json.dumps(cases, separators=(",", ":")).encode()).hexdigest()
 
     def log(stage, action, **details):
@@ -104,6 +106,8 @@ def grade_inspection(handoff_sha256="cd"*32):
             handoff_sha256=handoff_sha256,
             candidate_sha256=hashlib.sha256((fixtures / filename).read_bytes()).hexdigest(),
             answers=answers)
+        if seed is not None:
+            rows[-1]["details"]["seed"] = seed
     for side in ("right", "left"):
         for action in ("stop", "remove_machine"):
             for stage in ("intent", "receipt"):
@@ -571,6 +575,57 @@ class Ledger(unittest.TestCase):
                         rows[:15]+rows[19:23]+rows[15:19]+rows[23:],
                         rows[:23]+rows[25:27]+rows[23:25]+rows[27:]):
             self.write(altered)
+            self.reject()
+
+    def test_seeded_grade_vectors(self):
+        for seed, pin in (
+            (1, "a7c23546c83712022f2062b304d8fc5a8fc0280f62edae5d509edee4f7dd163a"),
+            (42, "6caaac9293c1b421b8203579d343b8906f3a5c2e62c9b2a69c72963db0ec3639"),
+            (0xffffffff, "b418893b53818fed63b61a705037bb70642af69429660aad19f027b152bbc199"),
+        ):
+            cases = seeded_cases(seed)
+            self.assertEqual([len(case) for case in cases], [317, 318, 5, 2, 6, 14, 26, 46, 82])
+            for case in cases[3:]:
+                self.assertEqual(set(dict(case)), set(range(1, len(case)//2 + 1)))
+                self.assertEqual(len(set(map(tuple, case))), len(case)//2)
+            self.write(grade_inspection(seed=seed))
+            counts, records = verify_records(self.path)
+            self.assertEqual(counts["events"], 28)
+            for i in (7, 14):
+                details = records[i]["details"]
+                self.assertEqual(details["seed"], seed)
+                self.assertEqual(details["cases_sha256"], pin)
+                self.assertEqual(len(details["answers"]), 9)
+
+    def test_seeded_grade_requires_one_valid_seed_and_corresponding_cases(self):
+        for wrong in (0, -1, 2**32, 1.0, True, None, "1"):
+            with self.assertRaises(ValueError):
+                seeded_cases(wrong)
+            for index in (7, 14):
+                rows = grade_inspection(seed=1)
+                rows[index]["details"]["seed"] = wrong
+                self.write(rows)
+                self.reject()
+        for key, value in (("seed", 42), ("cases_sha256", "a"*64),
+                           ("answers", ["1"]*3), ("answers", ["0"]*8 + ["00"])):
+            rows = grade_inspection(seed=1)
+            for index in (7, 14):
+                rows[index]["details"][key] = value
+            self.write(rows)
+            self.reject()
+
+    def test_seeded_grade_rejects_mixed_modes_and_restarts(self):
+        for index in (7, 14):
+            for other in (None, 42):
+                rows = grade_inspection(seed=1)
+                rows[index] = grade_inspection(seed=other)[index]
+                self.write(rows)
+                self.reject()
+        for cut in (14, 15, 19):
+            rows = grade_inspection(seed=1)
+            if cut == 14:
+                del rows[14]
+            self.write(rows, restart=cut+1)
             self.reject()
 
     def test_grade_restart_boundaries(self):
