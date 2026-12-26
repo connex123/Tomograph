@@ -6,6 +6,8 @@ mod file_probe;
 mod fork;
 mod fork_inspect;
 mod grade;
+mod grade_inspect;
+mod grade_recovery;
 mod inspect;
 mod lost;
 mod meter;
@@ -200,7 +202,13 @@ async fn main() -> ExitCode {
     let result = if let Some(n) = batch(&args) {
         run(n).await
     } else if args == ["--live-grade"] {
-        grade::run().await
+        grade::run(None).await
+    } else if args == ["--recover-active-grade"] {
+        grade::recover().await
+    } else if let [flag, cut] = args.as_slice()
+        && flag == "--interrupt-grade"
+    {
+        grade::run(Some(cut)).await
     } else if args == ["--live-attachment-probe"] {
         attachment::run().await
     } else if args == ["--live-storage-probe"] {

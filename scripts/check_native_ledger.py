@@ -75,6 +75,9 @@ def cross_check(db, lines, events, token):
             else:
                 # A second crash may follow the recovered receipt, running
                 # observation or confirmed child removal, never an open call.
+                # This exception is restricted to fork recovery. A grade
+                # may skip unused generations but has one writing restart.
+                require(events[1]["details"].get("role") == "parent")
                 require((restart, generation, gen) == (15, 2, 3) and seq in (16, 17, 21))
                 if seq == 21:
                     require([e["action"] for e in events[16:20]] ==
@@ -348,11 +351,19 @@ class Lifecycle:
 
     def grade(self, inventory):
         require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
+        # The first event of generation two must begin a settled teardown.
+        # Cuts leave the right VM running without a trial (14), both trials
+        # committed (15), or the right VM's removal acknowledged (19).
+        require(self.restart in (None, 15, 16, 20))
         handoff = None
         for side, source in SOURCES.items():
             role = "grade" + side
             self.disk(role, GRADE_IMAGE)
             self.start_machine(role)
+            if side == "right" and self.restart == 15:
+                # The common reverse cleanup must follow immediately. An
+                # answer arriving after this restart can never be graded.
+                return
             result = self.take("observed", "grade_trial", side=side, uid=65534,
                                candidate_sha256=hashlib.sha256(source.encode()).hexdigest(),
                                cases_sha256=GRADE_CASES)
@@ -369,10 +380,10 @@ class Lifecycle:
 
     def check(self, inventory):
         self.exact("observed", "inventory", **inventory)
-        if self.restart:
-            self.recovery()
-        elif self.events[self.index]["details"].get("role") == "gradeleft":
+        if self.events[self.index]["details"].get("role") == "gradeleft":
             self.grade(inventory)
+        elif self.restart:
+            self.recovery()
         else:
             self.launch("parent")
             self.exercise()

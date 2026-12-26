@@ -12,7 +12,7 @@ use virtax::Exec;
 const ORIGINAL: &str = include_str!("../../../../../crates/grader/fixtures/original.py");
 const REPAIR: &str = include_str!("../../../../../crates/grader/fixtures/repair.py");
 const GUEST: &str = include_str!("grade_guest.py");
-const CASES: &str = "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8";
+pub(super) const CASES: &str = "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8";
 const LIMIT: usize = 32768;
 const INVALID: &str = "invalid grading handoff";
 
@@ -111,20 +111,33 @@ fn checked(raw: &[u8], input: &Input, side: &str) -> Result<Value> {
     Ok(details)
 }
 
-async fn exercise(lab: &mut Lab, input: &Input) -> Result<Vec<Value>> {
+async fn exercise(lab: &mut Lab, input: &Input, cut: Option<&str>) -> Result<Vec<Value>> {
     let mut trials = Vec::new();
     for (side, candidate) in [("left", &input.left), ("right", &input.right)] {
         let id = lab.grade_machine(side).await?;
         let cmd = Exec::new(["/usr/local/bin/python3", "-I", "-S", "-B", "-c", GUEST]);
         let raw = exec(&lab.client, &id, cmd, payload(candidate, &input.cases)?).await?;
         let details = checked(&raw, input, side)?;
+        // Model loss of a validated guest response before it reaches SQLite.
+        if side == "right" && cut == Some("before-record") {
+            return super::unsealed::kill();
+        }
         lab.record("observed", "grade_trial", details.clone())?;
         trials.push(details);
+    }
+    if cut == Some("after-record") {
+        return super::unsealed::kill();
     }
     Ok(trials)
 }
 
-pub async fn run() -> Result<Value> {
+pub async fn run(cut: Option<&str>) -> Result<Value> {
+    if let Some(boundary) = cut
+        && (!cfg!(feature = "fault-drills")
+            || !matches!(boundary, "before-record" | "after-record" | "cleanup"))
+    {
+        return Err("unsupported grading interruption or missing fault-drills feature".into());
+    }
     if !cfg!(feature = "virtax-021") {
         return Err("grading requires Virtax 0.1.21".into());
     }
@@ -132,12 +145,51 @@ pub async fn run() -> Result<Value> {
     let mut lab = timeout(Duration::from_secs(30), Lab::connect())
         .await
         .map_err(|_| "grading connection deadline")??;
-    let result = timeout(Duration::from_secs(420), exercise(&mut lab, &input)).await;
+    let result = timeout(Duration::from_secs(420), exercise(&mut lab, &input, cut)).await;
+    if cut == Some("cleanup") && matches!(result, Ok(Ok(_))) {
+        timeout(Duration::from_secs(240), lab.interrupt_grade_cleanup())
+            .await
+            .map_err(|_| "interruption deadline")??;
+        return Err("missed grading interruption".into());
+    }
     timeout(Duration::from_secs(240), lab.cleanup())
         .await
         .map_err(|_| "grading cleanup deadline, reconcile private journal")??;
     let trials = result.map_err(|_| "grading deadline")??;
     Ok(json!({"schema":"tomo.grade.v1","trials":trials,"inventory_empty":true}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Recovery {
+    token: String,
+    handoff_sha256: String,
+}
+
+pub async fn recover() -> Result<Value> {
+    if !cfg!(feature = "virtax-021") {
+        return Err("grading requires Virtax 0.1.21".into());
+    }
+    let mut raw = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(513)
+        .read_to_end(&mut raw)
+        .map_err(|_| INVALID)?;
+    if raw.len() > 512 || raw.first() != Some(&b'{') {
+        return Err(INVALID.into());
+    }
+    let expected: Recovery = serde_json::from_slice(&raw).map_err(|_| INVALID)?;
+    let receipts = super::receipts::Receipts::open(32768)?;
+    let state =
+        super::grade_recovery::parse(&receipts.text, &expected.token, &expected.handoff_sha256)?;
+    let mut lab = timeout(Duration::from_secs(90), Lab::resume_grade(&state, receipts))
+        .await
+        .map_err(|_| "grading reconciliation deadline")??;
+    timeout(Duration::from_secs(240), lab.cleanup())
+        .await
+        .map_err(|_| "grading disposal deadline")??;
+    Ok(json!({"schema":"tomo.grade-cleanup.v1", "cut":state.cut, "inventory_empty":true}))
 }
 
 #[cfg(test)]

@@ -573,6 +573,77 @@ class Ledger(unittest.TestCase):
             self.write(altered)
             self.reject()
 
+    def test_grade_restart_boundaries(self):
+        for complete in (False, True):
+            rows = grade_inspection()
+            if not complete:
+                del rows[14]
+            for cut in range(1, len(rows)):
+                with self.subTest(complete=complete, cut=cut):
+                    self.write(deepcopy(rows), restart=cut+1)
+                    if cut in ((15, 19) if complete else (14,)):
+                        self.assertEqual(verify(self.path),
+                                         dict(events=len(rows), operations=10, generations=2,
+                                              machines=2, disks=2, points=0))
+                    else:
+                        self.reject()
+
+    def test_grade_restart_requires_exact_receipts(self):
+        for cut in (14, 15, 19):
+            rows = grade_inspection()
+            if cut == 14:
+                del rows[14]
+            for index, row in enumerate(rows):
+                if row["stage"] == "receipt":
+                    altered = deepcopy(rows)
+                    altered[index]["details"]["recovered"] = True
+                    self.write(altered, restart=cut+1)
+                    self.reject()
+            self.write(rows, restart=cut+1)
+            with closing(sqlite3.connect(self.db)) as db:
+                for table in ("runs", "native_events", "outbox"):
+                    db.execute(f"UPDATE {table} SET generation=3 WHERE generation=2")
+                db.commit()
+            self.assertEqual(verify(self.path)["generations"], 3)
+
+        # A generation gap is allowed only if there were no intervening
+        # writes. Split the first stop across two generations, making the
+        # outbox consistent so it cannot independently explain the refusal.
+        rows = grade_inspection()
+        del rows[14]
+        self.write(rows, restart=15)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE runs SET generation=3")
+            db.execute("UPDATE native_events SET generation=3 WHERE seq>=16")
+            db.execute("UPDATE outbox SET generation=3 WHERE operation>5 OR "
+                       "(operation=5 AND kind='completed')")
+            db.commit()
+        self.reject()
+
+    def test_grade_restart_scoring_gate(self):
+        with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1]), *sys.path]):
+            from infra.grade_evidence import closed_grade
+            from infra.test_attachment_live import _encode
+
+        handoff = dict(schema="tomo.handoff.v1", scope="task-v1")
+        digest = hashlib.sha256(_encode(handoff)).hexdigest()
+        for cut in (14, 15, 19):
+            rows = grade_inspection(digest)
+            if cut == 14:
+                del rows[14]
+            self.write(rows, restart=cut+1)
+            with patch("infra.test_attachment_live.score", return_value={}) as score:
+                with self.assertRaises(RuntimeError):
+                    closed_grade(self.path, handoff, Path("grader"))
+                if cut == 14:
+                    with self.assertRaises(RuntimeError):
+                        closed_grade(self.path, handoff, Path("grader"), repair=True)
+                    score.assert_not_called()
+                else:
+                    result = closed_grade(self.path, handoff, Path("grader"), repair=True)
+                    score.assert_called_once()
+                    self.assertEqual(result["ledger"]["generations"], 2)
+
     def test_grade_bindings(self):
         for i, key, bad in ((1, "source", IMAGE), (8, "source", IMAGE), (4, "restore", 0),
                             (7, "uid", 65534.0), (14, "uid", 0), (7, "side", "right"),

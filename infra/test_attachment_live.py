@@ -227,8 +227,7 @@ def reserve(work, source, negative, pin, grader, env):
     print(f"Private grading job {work.name}", file=sys.stderr, flush=True)
 
 
-def finish(work, pin, grader, env, *, repair):
-    """Rebuild the verdict under the exclusive lab lock, without a VM operation."""
+def verified_job(work, pin, grader, env):
     raw = _read_job(work / "intent.json")
     intent = json.loads(raw, object_pairs_hook=unique)
     source = _job(work.parent, intent["source"])
@@ -240,7 +239,12 @@ def finish(work, pin, grader, env, *, repair):
         policy = policy_check(path, pin, grader)
         require(policy["right"]["policy"] == expected, "wrong control")
         controls.append(dict(check(path, pin), policy=policy, cli_empty_reads=2))
-    handoff = verified_handoff(source, pin)
+    return raw, controls, verified_handoff(source, pin)
+
+
+def finish(work, pin, grader, env, *, repair):
+    """Rebuild the verdict under the exclusive lab lock, without a VM operation."""
+    raw, controls, handoff = verified_job(work, pin, grader, env)
     graded = closed_grade(work, handoff, grader, repair=repair)
     for _ in range(2):
         require(not any(inventory(env).values()), "resources remain")
@@ -274,35 +278,42 @@ def execute(root, lock, env, command, payload=None, *, work=None):
         sys.exit(f"Probe incomplete. Inspect private {work.name} before retry.")
 
 
+def prepare_grade(root, lock, env, binary, scanner, pin, grader, functional=True):
+    def inspect(tamper):
+        flag = "--live-tamper-probe" if tamper else "--live-file-probe"
+        work = execute(root, lock, env, [binary, flag, scanner, pin])
+        try:
+            checked = stage_handoff(work, pin)
+            policy = policy_check(work, pin, grader)
+            require(policy["right"]["policy"] == ("reject" if tamper else "allow"),
+                    "wrong policy control")
+            return work, dict(checked, policy=policy, cli_empty_reads=2)
+        except Exception:
+            sys.exit(f"Inspection verification failed. Inspect private {work.name} before retry.")
+
+    source, control = inspect(False)
+    if not functional:
+        return None, control
+    negative, _ = inspect(True)
+    handoff = verified_handoff(source, pin)
+    payload = _encode(grade_request(handoff))
+    work = Path(tempfile.mkdtemp(prefix="attachment-", dir=root))
+    reserve(work, source, negative, pin, grader, env)
+    return work, payload
+
+
 def run(root, binary, scanner=None, pin=None, grader=None, functional=False):
     private(root, directory=True)
     env = cli_env()
     with (root / "native.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
-        def inspect(tamper):
-            flag = "--live-tamper-probe" if tamper else "--live-file-probe"
-            work = execute(root, lock, env, [binary, flag, scanner, pin])
-            try:
-                checked = stage_handoff(work, pin)
-                policy = policy_check(work, pin, grader)
-                require(policy["right"]["policy"] == ("reject" if tamper else "allow"),
-                        "wrong policy control")
-                return work, dict(checked, policy=policy, cli_empty_reads=2)
-            except Exception:
-                sys.exit(f"Inspection verification failed. Inspect private {work.name} before retry.")
-
         if scanner is None:
             work = execute(root, lock, env, [binary, "--live-attachment-probe"])
             return dict(check(work), cli_empty_reads=2)
-        source, control = inspect(False)
+        work, payload = prepare_grade(root, lock, env, binary, scanner, pin, grader, functional)
         if not functional:
-            return control
-        negative, _ = inspect(True)
-        handoff = verified_handoff(source, pin)
-        payload = _encode(grade_request(handoff))
-        work = Path(tempfile.mkdtemp(prefix="attachment-", dir=root))
-        reserve(work, source, negative, pin, grader, env)
+            return payload
         execute(root, lock, env, [binary, "--live-grade"], payload, work=work)
         try:
             return finish(work, pin, grader, env, repair=False)["result"]

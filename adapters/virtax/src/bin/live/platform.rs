@@ -447,6 +447,64 @@ impl Lab {
         self.launch(role, false, "exec sleep 1200").await
     }
 
+    /// Resume only the cleanup suffix. Neither a missing grade nor a
+    /// machine whose removal was acknowledged is started a second time.
+    pub(super) async fn resume_grade(
+        state: &super::grade_recovery::State,
+        receipts: super::receipts::Receipts,
+    ) -> R<Self> {
+        let count = super::grade_inspect::retained(state.cut)?;
+        let native = super::native::Native::open(&state.token, Some(&receipts.text))?;
+        if !native.settled() || native.restore_dispatches()? != 0 {
+            return Err("unresolved grading lifecycle".into());
+        }
+        let (client, _) = Self::session().await?;
+        super::grade_inspect::inspect(&client, state).await?;
+        Ok(Self {
+            client,
+            journal: receipts.into_journal()?,
+            native,
+            trace: Vec::new(),
+            started: Instant::now(),
+            machines: state.machines[..count]
+                .iter()
+                .zip(&state.disks)
+                .map(|(id, disk)| OwnedMachine::new(id, disk))
+                .collect(),
+            disks: state.disks.to_vec(),
+            point: None,
+            earlier_points: vec![],
+            inspector_sizes: None,
+            frozen: None,
+            closed: false,
+            drop_boot_receipt: false,
+            token: state.token.clone(),
+        })
+    }
+
+    pub(super) async fn interrupt_grade_cleanup(&mut self) -> R<()> {
+        if self.machines.len() != 2
+            || self.disks.len() != 2
+            || self.point.is_some()
+            || !self.earlier_points.is_empty()
+            || self.frozen.is_some()
+            || self.trace.len() != 15
+            || !self.trace.last().is_some_and(|r| {
+                r["stage"] == "observed"
+                    && r["action"] == "grade_trial"
+                    && r["details"]["side"] == "right"
+            })
+            || self
+                .machines
+                .iter()
+                .zip(&self.disks)
+                .any(|(machine, disk)| machine.boot != *disk || machine.attachments.is_some())
+        {
+            return Err("expected two completed grade trials".into());
+        }
+        self.remove_owned(true).await
+    }
+
     pub async fn parent(&mut self, worker_shell: &str) -> R<String> {
         if self.closed || !self.disks.is_empty() {
             return Err("parent already requested or lab closed".into());

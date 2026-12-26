@@ -41,7 +41,13 @@ def closed_grade(work: Path, handoff: dict, grader: Path, *, repair=False) -> di
         from test_attachment_live import _encode, require, score, unique, verify_records
 
     counts, rows = verify_records(work)
-    require(counts == dict(events=28, operations=10, generations=1, machines=2, disks=2, points=0),
+    # Cleanup of an interrupted VM is valid evidence even without its
+    # answer, but only the full 28-event schedule can authorize scoring.
+    generations = counts["generations"]
+    # Refused recoveries can acquire a generation without writing events.
+    require((generations == 1 or (repair is True and generations >= 2))
+            and counts == dict(events=28, operations=10, generations=generations,
+                               machines=2, disks=2, points=0),
             "unexpected grading lifecycle")
     trials = [row["details"] for row in rows if row["action"] == "grade_trial"]
     require(type(handoff) is dict and handoff.get("schema") == "tomo.handoff.v1"
