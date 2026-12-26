@@ -38,6 +38,7 @@ jobs:
       - run: python3 infra/test_live_crash.py --help
       - run: python3 infra/test_fork_crash.py --help
       - run: python3 infra/test_operator_live.py --help
+      - run: python3 infra/test_attachment_live.py --help
       - run: bash -n infra/live-smoke.sh
       - run: python3 docs/implementation/next_tasks.py
       - run: |

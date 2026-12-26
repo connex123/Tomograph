@@ -31,6 +31,8 @@ fn disposable_lab_requires_an_exact_gate_and_an_explicit_private_endpoint() {
     for args in [
         vec![],
         vec!["--live-disposable"],
+        vec!["--live-attachment-probe"],
+        vec!["--live-attachment-probe", "extra"],
         vec!["--live-disposable", "1"],
         vec!["--live-disposable", "17", "--extra"],
         vec!["--live-disposable", "17"],

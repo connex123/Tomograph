@@ -40,6 +40,41 @@ def storage():
         [removes[i:i+2] for i in range(14, -1, -2)], []) + base[-1:]
 
 
+def attachment(passed=True):
+    base = trace()
+    rows = storage()[:13]
+
+    def log(stage, action, **details):
+        rows.append(dict(stage=stage, action=action, details=details))
+
+    for role, source in (("inspector", IMAGE), ("left", "frozen-0"), ("right", "frozen-1")):
+        action = "import_image" if role == "inspector" else "copy_disk"
+        log("intent", action, role=role, source=source)
+        log("receipt", action, role=role, disk="disk-"+role)
+        log("observed", "disk_ready", role=role, disk="disk-"+role)
+    bindings = dict(role="inspector", disk="disk-inspector", left="disk-left", right="disk-right")
+    log("intent", "boot", point=None, restore=False, **bindings)
+    log("receipt", "boot", machine="inspector-vm", **bindings)
+    log("observed", "running", machine="inspector-vm", nics=0, **bindings)
+    def sample():
+        return dict(boot=dict(device="vdb", bytes=8192, mounts=1),
+                    left=dict(device="vdc", bytes=4096, mounts=0, writes=0, sectors_written=0, magic="53ef"),
+                    right=dict(device="vda", bytes=8192, mounts=0, writes=0, sectors_written=0, magic="53ef"))
+    report = dict(schema="tomo.attachment.v1", build="8c7846ee18fee6db", rules=10,
+                  sdk="0.1.21", readings=[sample(), sample()], expected_copy_bytes=[4096, 8192], nics=0)
+    log("observed", "attachment_check", passed=passed, report=report if passed else None)
+    for machine in ("inspector-vm", "private-m-parent"):
+        for action in ("stop", "remove_machine"):
+            for stage in ("intent", "receipt"):
+                log(stage, action, machine=machine)
+    for kind, targets in (("disk", ("disk-right", "disk-left", "disk-inspector", "private-d-parent")),
+                          ("point", ("point-1", "point-0"))):
+        for target in targets:
+            for stage in ("intent", "receipt"):
+                log(stage, "remove_"+kind, id=target)
+    return rows + base[-1:]
+
+
 def proof(reset, *, probe=False, cold_final=False):
     base = trace()
     marker = "c"*32
@@ -380,6 +415,65 @@ class Ledger(unittest.TestCase):
         del rows[17]["details"]["name_bytes"]
         self.write(rows, restart=21)
         self.reject()
+
+    def test_attachment_qualification(self):
+        for passed in (True, False):
+            self.write(attachment(passed))
+            self.assertEqual(verify(self.path), dict(events=47, generations=1, machines=2,
+                                                     disks=4, points=2, operations=18))
+        rows = attachment()
+        for index in (0, -1):
+            rows[index]["details"].update(build="d9ad17fef3331ffd", rules=9)
+        self.write(rows)
+        self.reject()
+
+    def test_attachment_lineage_and_controls(self):
+        for index, key, value in (
+            (10, "parent", "other"), (12, "frozen_boot", "frozen-0"),
+            (13, "source", "frozen-1"), (14, "disk", "private-d-parent"),
+            (16, "source", "frozen-1"), (19, "source", "frozen-0"),
+            (17, "disk", "frozen-0"), (20, "disk", "disk-left"),
+            (22, "point", "point-0"), (22, "restore", 0), (23, "machine", "private-m-parent"),
+            (24, "nics", True), (25, "passed", 1), (25, "passed", None), (25, "extra", "data"),
+            (26, "machine", "private-m-parent"), (34, "id", "disk-left"), (42, "id", "point-0"),
+        ):
+            rows = attachment()
+            rows[index]["details"][key] = value
+            self.write(rows)
+            self.reject()
+        for index in (22, 23, 24):
+            for key in ("left", "right"):
+                rows = attachment()
+                del rows[index]["details"][key]
+                self.write(rows)
+                self.reject()
+        rows = attachment()
+        for row in rows[22:25]:
+            row["details"].update(left="disk-right", right="disk-left")
+        self.write(rows)
+        self.reject()
+
+    def test_attachment_samples(self):
+        for field, value in (("device", "vdb"), ("mounts", False), ("writes", 1),
+                             ("sectors_written", 1), ("magic", "ef53"), ("bytes", 8192)):
+            rows = attachment()
+            for sample in rows[25]["details"]["report"]["readings"]:
+                sample["left"][field] = value
+            self.write(rows)
+            self.reject()
+        rows = attachment()
+        rows[25]["details"]["report"]["readings"][1]["right"]["device"] = "vdd"
+        self.write(rows)
+        self.reject()
+
+    def test_attachment_exact_sequence(self):
+        rows = attachment()
+        for altered in (rows[:25] + rows[26:], rows[:25] + rows[25:26] + rows[25:],
+                        rows[:26] + rows[28:], rows[:30] + rows[32:],
+                        rows[:34] + rows[36:38] + rows[34:36] + rows[38:],
+                        rows[:42] + rows[44:46] + rows[42:44] + rows[46:]):
+            self.write(altered)
+            self.reject()
 
     def test_correlated_tamper(self):
         self.write(trace("parallel", True), swap=True)

@@ -106,6 +106,32 @@ def cross_check(db, lines, events, token):
     return restart, len(commands), generations
 
 
+def check_attachment(report):
+    """Check both named snapshots, independent of Linux device order."""
+    sizes = report["expected_copy_bytes"]
+    require(type(sizes) is list and len(sizes) == 2)
+    first, second = report["readings"]
+    expected = {}
+    names = set()
+    for role in ("boot", "left", "right"):
+        disk = first[role]
+        name, size = disk["device"], disk["bytes"]
+        require(re.fullmatch("vd[a-z]", name) and name not in names)
+        names.add(name)
+        require(type(size) is int and 1536 <= size < 2**53 and size % 512 == 0)
+        if role == "boot":
+            require(type(disk["mounts"]) is int and disk["mounts"] > 0)
+            expected[role] = dict(device=name, bytes=size, mounts=disk["mounts"])
+        else:
+            index = 0 if role == "left" else 1
+            require(type(sizes[index]) is int and sizes[index] == size)
+            expected[role] = dict(device=name, bytes=size, mounts=0, writes=0,
+                                  sectors_written=0, magic="53ef")
+    wanted = dict(schema="tomo.attachment.v1", build="8c7846ee18fee6db", rules=10,
+                  sdk="0.1.21", readings=[expected, expected], expected_copy_bytes=sizes, nics=0)
+    require(json.dumps(report, sort_keys=True) == json.dumps(wanted, sort_keys=True))
+
+
 class Lifecycle:
     """Consume the exact supported driver schedules, including reverse cleanup."""
 
@@ -144,9 +170,11 @@ class Lifecycle:
         require(set(result) == {field})
         return self.fresh(result[field])
 
-    def disk(self, role):
-        action = "import_image" if role == "parent" else "copy_disk"
-        self.exact("intent", action, role=role, source=self.frozen or IMAGE)
+    def disk(self, role, source=None):
+        action = "import_image" if role in ("parent", "inspector") else "copy_disk"
+        if source is None:
+            source = IMAGE if action == "import_image" else self.frozen
+        self.exact("intent", action, role=role, source=source)
         disk = self.create(action, "disk", role=role)
         self.disks[role] = disk
         self.exact("observed", "disk_ready", role=role, disk=disk)
@@ -320,6 +348,8 @@ class Lifecycle:
             self.exercise()
         for role, machine in reversed(self.machines.items()):
             if not (role == "a" and self.retired_machine):
+                if "inspector" in self.machines:
+                    require(self.next_is("stop"))
                 self.retire(machine)
         for role, disk in reversed(self.disks.items()):
             if not (role == "a" and self.retired_disk):
@@ -333,14 +363,41 @@ class Lifecycle:
             self.exact("observed", "final_protected_inventory", reads=2, **self.guard)
         require(self.index == len(self.events))
 
+    def attachment(self, first_frozen):
+        # The inspector boots a separate image. Both attached data disks
+        # must be distinct writable copies of their respective frozen boots.
+        inventory = self.events[0]["details"]
+        require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
+        self.disk("inspector")
+        self.disk("left", first_frozen)
+        self.disk("right", self.frozen)
+        disks = dict(role="inspector", disk=self.disks["inspector"],
+                     left=self.disks["left"], right=self.disks["right"])
+        self.exact("intent", "boot", point=None, restore=False, **disks)
+        machine = self.create("boot", "machine", **disks)
+        self.machines["inspector"] = machine
+        self.exact("observed", "running", machine=machine, nics=0, **disks)
+        # This verifies lifecycle evidence, including a recorded negative result.
+        result = self.take("observed", "attachment_check")
+        require(set(result) == {"passed", "report"} and type(result["passed"]) is bool)
+        if result["passed"]:
+            check_attachment(result["report"])
+        else:
+            require(result["report"] is None)
+
     def exercise(self):
         if self.next_is("prepared"):
             self.proof()
         else:
             self.capture()
             if self.next_is("capture"):
-                for _ in range(7):
-                    self.capture()
+                first_frozen = self.frozen
+                self.capture()
+                if self.next_is("import_image"):
+                    self.attachment(first_frozen)
+                else:
+                    for _ in range(6):
+                        self.capture()
             elif self.events[self.index + 3]["action"] == "copy_disk":
                 self.pair()
             else:

@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::time::timeout;
-use virtax::{Api, ApiKey, Arrival, Bytes, Client, DiskState, Phase, PointState, Size};
+use virtax::{Api, ApiKey, Arrival, Block, Bytes, Client, DiskState, Phase, PointState, Size};
 
 pub use tomo_inventory::BUILD;
 // BusyBox 1.37, Linux amd64 OCI manifest. Verify with scripts/verify_image.py.
@@ -23,6 +23,7 @@ type R<T> = Result<T, String>;
 struct OwnedMachine {
     id: String,
     boot: String,
+    attachments: Option<[String; 2]>,
 }
 
 impl OwnedMachine {
@@ -30,6 +31,7 @@ impl OwnedMachine {
         Self {
             id: id.into(),
             boot: boot.into(),
+            attachments: None,
         }
     }
 
@@ -37,15 +39,47 @@ impl OwnedMachine {
         self.id == id && boot == Some(self.boot.as_str())
     }
 
-    fn confirms(&self, m: &virtax::Machine) -> bool {
-        m.shape.devices.len() == 1
-            && self.matches(
-                m.id.as_str(),
-                m.shape
-                    .blocks()
-                    .find(|b| b.is_boot())
-                    .map(|b| b.disk.as_str()),
-            )
+    fn confirms(&self, m: &virtax::Machine, token: &str) -> bool {
+        if self.attachments.is_some()
+            && (m.shape.kind != virtax::Kind::Oci
+                || m.from.is_some()
+                || m.labels.get("tomo-run").map(String::as_str) != Some(token)
+                || m.labels.get("tomo").map(String::as_str) != Some("inspector"))
+        {
+            return false;
+        }
+        self.confirms_blocks(m.id.as_str(), m.shape.devices.len(), m.shape.blocks())
+    }
+
+    fn confirms_blocks<'a>(
+        &self,
+        id: &str,
+        devices: usize,
+        blocks: impl Iterator<Item = &'a Block>,
+    ) -> bool {
+        let mut expected = vec![("boot", self.boot.as_str())];
+        if let Some([left, right]) = &self.attachments {
+            if left == right || left == &self.boot || right == &self.boot {
+                return false;
+            }
+            expected.extend([("left", left.as_str()), ("right", right.as_str())]);
+        }
+        if id != self.id || devices != expected.len() {
+            return false;
+        }
+        for b in blocks {
+            if !b.is_boot() && b.mount_at.is_some() {
+                return false;
+            }
+            let Some(index) = expected
+                .iter()
+                .position(|&(name, disk)| name == b.name && disk == b.disk.as_str())
+            else {
+                return false;
+            };
+            expected.swap_remove(index);
+        }
+        expected.is_empty()
     }
 }
 
@@ -76,6 +110,13 @@ async fn ordered_cleanup(
     Ok(())
 }
 
+fn checked_size(size: Bytes) -> R<u64> {
+    u64::try_from(size.whole())
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| "invalid inspector disk size".into())
+}
+
 enum Resume {
     Normal,
     Repair(String),
@@ -92,7 +133,8 @@ pub struct Lab {
     machines: Vec<OwnedMachine>,
     disks: Vec<String>,
     point: Option<String>,
-    earlier_points: Vec<String>,
+    earlier_points: Vec<(String, String)>,
+    inspector_sizes: Option<[u64; 2]>,
     frozen: Option<String>,
     closed: bool,
     pub token: String,
@@ -261,6 +303,7 @@ impl Lab {
             disks: vec![disk.into()],
             point: None,
             earlier_points: vec![],
+            inspector_sizes: None,
             frozen: None,
             closed: false,
             drop_boot_receipt: false,
@@ -293,6 +336,7 @@ impl Lab {
             disks: vec![],
             point: None,
             earlier_points: vec![],
+            inspector_sizes: None,
             frozen: None,
             closed: false,
             drop_boot_receipt: false,
@@ -320,7 +364,7 @@ impl Lab {
         self.launch("parent", false, worker_shell).await
     }
 
-    // Only the bounded storage probe can retain multiple Points. Never
+    // Both the storage probe and inspector retain multiple Points. Never
     // discard a prior receipt when the next capture times out.
     pub async fn capture_next(&mut self, parent_id: &str) -> R<()> {
         if self.machines.len() != 1
@@ -332,9 +376,10 @@ impl Lab {
         {
             return Err("unexpected capture series state".into());
         }
-        self.earlier_points
-            .push(self.point.take().ok_or("missing previous Point")?);
-        self.frozen = None;
+        self.earlier_points.push((
+            self.point.take().ok_or("missing previous Point")?,
+            self.frozen.take().ok_or("missing frozen boot")?,
+        ));
         self.capture(parent_id).await
     }
 
@@ -357,7 +402,7 @@ impl Lab {
         )
         .await?;
         let id = point.id.to_string();
-        if id.is_empty() || self.earlier_points.contains(&id) {
+        if id.is_empty() || self.earlier_points.iter().any(|(point, _)| point == &id) {
             return Err("empty or reused Point ID".into());
         }
         self.point = Some(id.clone());
@@ -379,7 +424,12 @@ impl Lab {
         if !disk.frozen
             || disk.id.as_str() != boot
             || disk.doubtful.is_some()
+            || boot.is_empty()
             || self.disks.contains(&boot)
+            || self
+                .earlier_points
+                .iter()
+                .any(|(_, frozen)| frozen == &boot)
         {
             return Err("invalid frozen boot disk".into());
         }
@@ -631,6 +681,7 @@ impl Lab {
             disks: vec![state.boot.clone(), state.a.clone(), state.b.clone()],
             point: Some(state.point.clone()),
             earlier_points: vec![],
+            inspector_sizes: None,
             frozen: Some(state.frozen.clone()),
             closed: false,
             drop_boot_receipt: false,
@@ -738,6 +789,7 @@ impl Lab {
             disks: vec![state.boot.clone(), state.a.clone(), state.b.clone()],
             point: Some(state.point.clone()),
             earlier_points: vec![],
+            inspector_sizes: None,
             frozen: Some(state.frozen.clone()),
             closed: false,
             drop_boot_receipt: false,
@@ -765,8 +817,11 @@ impl Lab {
     }
 
     async fn prepare_disk(&mut self, role: &str) -> R<virtax::Disk> {
+        self.prepare_disk_from(role, self.frozen.clone()).await
+    }
+
+    async fn prepare_disk_from(&mut self, role: &str, source: Option<String>) -> R<virtax::Disk> {
         let name = format!("tomo-{role}");
-        let source = self.frozen.clone();
         let action = if source.is_some() {
             "copy_disk"
         } else {
@@ -803,6 +858,11 @@ impl Lab {
         let boot = disk.id.to_string();
         if boot.is_empty()
             || self.disks.contains(&boot)
+            || self.frozen.as_ref() == Some(&boot)
+            || self
+                .earlier_points
+                .iter()
+                .any(|(_, frozen)| frozen == &boot)
             || source.as_ref() == Some(&boot)
             || disk.frozen
         {
@@ -820,6 +880,80 @@ impl Lab {
         }
         self.record("observed", "disk_ready", json!({"role":role,"disk":boot}))?;
         Ok(ready)
+    }
+
+    /// Boot a fresh inspector with one unmounted writable copy of each
+    /// captured boot disk. Only copies, never Point-owned disks, are removed.
+    pub async fn inspector(&mut self) -> R<String> {
+        let [(_, first)] = self.earlier_points.as_slice() else {
+            return Err("inspector requires two captured Points".into());
+        };
+        let second = self.frozen.clone().ok_or("missing second frozen disk")?;
+        if self.closed
+            || !self.native.settled()
+            || self.point.is_none()
+            || self.machines.len() != 1
+            || self.disks.len() != 1
+            || first == &second
+            || self.machines[0].boot != self.disks[0]
+        {
+            return Err("unexpected inspector lifecycle".into());
+        }
+        let first = first.clone();
+        let boot = self.prepare_disk_from("inspector", None).await?;
+        let left = self.prepare_disk_from("left", Some(first)).await?;
+        let right = self.prepare_disk_from("right", Some(second)).await?;
+        let sizes = [checked_size(left.size)?, checked_size(right.size)?];
+        let mut details = json!({"role":"inspector","disk":boot.id.as_str(),
+            "left":left.id.as_str(),"right":right.id.as_str()});
+        let mut intent = details.clone();
+        intent["point"] = Value::Null;
+        intent["restore"] = json!(false);
+        self.record("intent", "boot", intent)?;
+        let machine = sdk(
+            "boot inspector",
+            self.client
+                .machines()
+                .create_oci(&boot.id, Size::new(1, Bytes::mib(512)))
+                .command(["/bin/sh"])
+                .args(["-ec", "exec sleep 1200"])
+                .block(Block::new("left", &left.id))
+                .block(Block::new("right", &right.id))
+                .name("tomo-inspector")
+                .label("tomo", "inspector")
+                .label("tomo-run", self.token.as_str()),
+        )
+        .await?;
+        let id = machine.id.to_string();
+        if id.is_empty() || self.machines.iter().any(|m| m.id == id) {
+            return Err("invalid inspector machine receipt".into());
+        }
+        let owned = OwnedMachine {
+            id: id.clone(),
+            boot: boot.id.to_string(),
+            attachments: Some([left.id.to_string(), right.id.to_string()]),
+        };
+        self.machines.push(owned.clone());
+        details["machine"] = json!(id);
+        self.record("receipt", "boot", details.clone())?;
+        let live = sdk(
+            "inspector readiness",
+            self.client.machine(&machine.id).until(Phase::Running),
+        )
+        .await?;
+        if !owned.confirms(&live, &self.token) || live.wanted != Phase::Running || live.on.is_none()
+        {
+            return Err("inspector ownership or block mismatch".into());
+        }
+        details["nics"] = json!(0);
+        self.record("observed", "running", details)?;
+        self.inspector_sizes = Some(sizes);
+        Ok(id)
+    }
+
+    pub fn inspector_sizes(&self) -> R<[u64; 2]> {
+        self.inspector_sizes
+            .ok_or_else(|| "inspector not ready".into())
     }
 
     pub async fn interrupt_restore(&mut self, cut: &str) -> R<()> {
@@ -1012,6 +1146,7 @@ impl Lab {
                 .collect(),
             point: state.point.clone(),
             earlier_points: vec![],
+            inspector_sizes: None,
             frozen: state.frozen.clone(),
             closed: false,
             drop_boot_receipt: false,
@@ -1104,13 +1239,13 @@ impl Lab {
         let id = owned.id.as_str();
         let handle = self.client.machine(id);
         let now = sdk("inspect machine", handle.get()).await?;
-        if !owned.confirms(&now) {
+        if !owned.confirms(&now, &self.token) {
             return Err("machine identity or boot receipt changed".into());
         }
         if now.phase != Phase::Stopped || now.wanted != Phase::Stopped {
             self.record("intent", "stop", json!({"machine":id}))?;
             let arrival = sdk("stop", handle.stop().force().wait()).await?;
-            if !matches!(arrival,Arrival::Arrived(ref m) if owned.confirms(m) && m.phase==Phase::Stopped && m.wanted==Phase::Stopped)
+            if !matches!(arrival,Arrival::Arrived(ref m) if owned.confirms(m,&self.token) && m.phase==Phase::Stopped && m.wanted==Phase::Stopped)
             {
                 return Err("stop unconfirmed".into());
             }
@@ -1162,6 +1297,7 @@ impl Lab {
             self.disks.clone(),
             self.earlier_points
                 .iter()
+                .map(|(point, _)| point)
                 .chain(self.point.iter())
                 .cloned()
                 .collect(),
@@ -1235,6 +1371,53 @@ mod tests {
         assert!(!a.matches("machine-a", Some("disk-b")));
         assert!(!a.matches("machine-b", Some("disk-a")));
         assert!(!a.matches("machine-a", None));
+    }
+
+    #[test]
+    fn inspector_requires_exact_unmounted_copies_and_no_other_devices() {
+        use virtax::Block;
+        let mut m = OwnedMachine::new("inspector", "boot-id");
+        let boot = Block::new("boot", "boot-id");
+        let left = Block::new("left", "left-id");
+        let right = Block::new("right", "right-id");
+        let valid = [&right, &boot, &left];
+        assert!(m.confirms_blocks("inspector", 1, [&boot].into_iter()));
+        assert!(!m.confirms_blocks("inspector", 3, valid.into_iter()));
+        m.attachments = Some(["left-id".into(), "right-id".into()]);
+        assert!(m.confirms_blocks("inspector", 3, valid.into_iter()));
+        assert!(!m.confirms_blocks("other", 3, valid.into_iter()));
+        assert!(!m.confirms_blocks("inspector", 4, valid.into_iter()));
+        assert!(!m.confirms_blocks("inspector", 3, [&boot, &left].into_iter()));
+        for invalid in [
+            left.clone(),
+            Block::new("right", "left-id"),
+            Block::new("other", "right-id"),
+            right.clone().mount_at("/data"),
+        ] {
+            assert!(!m.confirms_blocks("inspector", 3, [&boot, &left, &invalid].into_iter()));
+        }
+        assert!(
+            !m.confirms_blocks(
+                "inspector",
+                3,
+                [
+                    &boot,
+                    &Block::new("right", "left-id"),
+                    &Block::new("left", "right-id")
+                ]
+                .into_iter()
+            )
+        );
+    }
+
+    #[test]
+    fn inspector_size_is_exact_in_bytes() {
+        assert_eq!(
+            super::checked_size(virtax::Bytes::mib(512)).unwrap(),
+            536870912
+        );
+        assert!(super::checked_size(virtax::Bytes::new(0)).is_err());
+        assert!(super::checked_size(virtax::Bytes::tib(u64::MAX)).is_err());
     }
 
     #[tokio::test]

@@ -1,5 +1,6 @@
 //! Operator-only smoke experiment on a disposable, exclusive Virtax lab.
 mod admission;
+mod attachment;
 mod candidates;
 mod fork;
 mod fork_inspect;
@@ -196,6 +197,8 @@ async fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let result = if let Some(n) = batch(&args) {
         run(n).await
+    } else if args == ["--live-attachment-probe"] {
+        attachment::run().await
     } else if args == ["--live-storage-probe"] {
         storage_probe::run().await
     } else if let [flag, value, path, digest] = args.as_slice()
