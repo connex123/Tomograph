@@ -1,30 +1,53 @@
 # Live recovery and randomized branch tests
 
-## Verify three recoveries offline
+## Verify five recoveries offline
 
-[Download the reviewer kit](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/recovery/tomograph-recovery.zip) · [Walk through one restore](VERIFY.md) · [Public event records](replay-021.json) · [Standalone verifier](../../../scripts/check_recovery.py)
+[Download the reviewer kit](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/recovery/tomograph-recovery.zip) · [Walk through one restore](VERIFY.md) · [First three recordings](replay-021.json) · [Two additional recordings](replay-v2-021.json) · [Standalone verifier](../../../scripts/check_recovery.py)
 
 Unzip the kit or use the repository root. Run on Linux with Python 3.10 or newer. No credentials or third-party packages are needed.
 
 ```sh
 python3 scripts/check_recovery.py docs/runs/recovery/replay-021.json
+python3 scripts/check_recovery.py docs/runs/recovery/replay-v2-021.json
 python3 scripts/test_recovery.py
 ```
 
-The verifier checks 93 ordered events, six command histories and six inventory snapshots. It requires one restore dispatch in each trial. Each recovered receipt must match the original operation and the child identified in the inventory. The tests also change individual records to check that the verifier rejects inconsistent histories.
+The verifier checks 155 ordered events, ten command histories and ten inventory snapshots across the two files. It requires one restore dispatch in each trial. Each recovered receipt must match the original operation and the child identified in the inventory. The tests also change individual records to check that the verifier rejects inconsistent histories.
 
-The [exporter](../../../scripts/export_recovery.py) ran on the original private records from the three trials below. It checked the native ledger, the setup policy and token, the hash of the original JSONL prefix and the disposal result. It replaced private resource IDs and run tokens with trial-local aliases. The verifier can check these relationships without access to the lab. A consistent recording alone cannot prove its origin or distinguish the physical causes of two identical event sequences.
+The [exporter](../../../scripts/export_recovery.py) ran on the original private records from the five trials below. It checked the native ledger, the setup policy and token, the hash of the original JSONL prefix and the disposal result. It replaced private resource IDs and run tokens with trial-local aliases. The verifier can check these relationships without access to the lab. A consistent recording alone cannot prove its origin or distinguish the physical causes of two identical event sequences.
 
 ### Rebuild from new private trials
 
-Use a separate private directory for each of the three [unsealed drills](../../../adapters/virtax/README.md#restore-timeout-and-a-full-receipt-log). Supply their paths under the same private lab root and the original VIRTAX_API value. The exporter obtains the shared lab lock itself. Keep the raw records private.
+Use a separate private directory for each of the [unsealed drills](../../../adapters/virtax/README.md#restore-timeout-and-a-full-receipt-log). Supply their paths under the same private lab root and the original VIRTAX_API value. The exporter obtains the shared lab lock itself. Keep the raw records private.
 
 ```sh
 python3 scripts/export_recovery.py "$TIMEOUT_DIR" "$FULL_DIR" "$RESTORE_DIR" > replay.json &&
 python3 scripts/check_recovery.py replay.json
 ```
 
+For the [SQLite and transport pair](../../../adapters/virtax/README.md#sqlite-rollback-and-transport-disconnect), supply exactly those two directories.
+
+```sh
+python3 scripts/export_recovery.py "$SQLITE_DIR" "$TRANSPORT_DIR" > replay-v2.json &&
+python3 scripts/check_recovery.py replay-v2.json
+```
+
 The published kit includes only the public evidence, summary, verifier, tests and instructions. Rebuild with `python3 scripts/package_recovery.py`. CI compares the archive byte for byte with these sources.
+
+## SQLite rollback and transport disconnect
+
+[Driver eac3944](https://github.com/connex123/Tomograph/commit/eac394473b509bbe3920f8d50b02fdef886c1149) · [Reports](faults-v2-021.json) · [Replay](replay-v2-021.json) · [Reproduction](../../../adapters/virtax/README.md#sqlite-rollback-and-transport-disconnect)
+
+| Live interruption | Last durable event | Restore dispatches | Child answered | Second recovery |
+|---|---|---:|---|---|
+| SQLite completion returned SQLITE_FULL | Restore intent 14 | 1 | Yes | Refused |
+| Connection dropped during response DATA | Restore intent 14 | 1 | Yes | Refused |
+
+The SQLite trial forced page allocation after the reply and its completion event were staged in a transaction. A connection-local cap caused SQLITE_FULL. The reopened journal showed the original dispatch with no reply or completion event. Host storage remained available.
+
+The transport trial used the generated Virtax gRPC client on one dedicated TCP connection. The connector withheld response headers and closed on the first response DATA byte. The client failed before decoding a machine ID. This tests a lost reply after provider acceptance. It bypasses the high-level SDK's leader routing and does not establish behavior under a prolonged outage or an unaccepted request.
+
+Each recovery found the same child as the separate CLI observation and recorded receipt 15 against intent 14. Each closed ledger contained 12 operations and 31 events across two generations. The harness checked both databases and final inventory after cleanup and after attempted replay. A final external inventory found no machines, disks, Points or networks.
 
 ## Controller timeout and receipt log exhaustion
 

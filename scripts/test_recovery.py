@@ -12,16 +12,19 @@ else:
 
 
 RUNS = Path(__file__).resolve().parents[1] / "docs/runs/recovery"
-REPLAY = RUNS / "replay-021.json"
-SUMMARY = RUNS / "faults-021.json"
+
 
 
 class Recovery(unittest.TestCase):
+    replay = RUNS / "replay-021.json"
+    summary = RUNS / "faults-021.json"
+    cuts = ["timeout", "full", "restore"]
+
     def setUp(self):
-        self.recording = json.loads(REPLAY.read_bytes())
+        self.recording = json.loads(self.replay.read_bytes())
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.path = Path(temp.name) / REPLAY.name
+        self.path = Path(temp.name) / self.replay.name
 
     def reject(self, data):
         self.path.write_bytes(data if isinstance(data, bytes) else json.dumps(data).encode())
@@ -42,12 +45,12 @@ class Recovery(unittest.TestCase):
                 self.reject(doc)
 
     def test_published_summary(self):
-        verify(REPLAY)
-        summary = json.loads(SUMMARY.read_bytes())
+        verify(self.replay)
+        summary = json.loads(self.summary.read_bytes())
         for key in ("build", "rules"):
             self.assertEqual(self.recording[key], summary[key])
         trials = self.recording["trials"]
-        self.assertEqual([t["cut"] for t in trials], ["timeout", "full", "restore"])
+        self.assertEqual([t["cut"] for t in trials], self.cuts)
         for trial, published in zip(trials, summary["trials"], strict=True):
             cut = trial["cut"]
             rows = trial["events"]
@@ -69,6 +72,8 @@ class Recovery(unittest.TestCase):
                           armed_events=sum(r["generation"] == 1 for r in rows),
                           inventory_empty=rows[-1]["details"]["empty_reads"] == 2,
                           child_responsive=True, replay_refused=True, cli_inventory_empty=True)
+            if cut in ("sqlite", "transport"):
+                report.update(sqlite_full=cut == "sqlite", transport_disconnected=cut == "transport")
             # These last three checks are harness claims, outside the public event stream.
             self.assertEqual(json.dumps(report, sort_keys=True),
                              json.dumps(published["report"], sort_keys=True))
@@ -76,12 +81,12 @@ class Recovery(unittest.TestCase):
     def test_envelope(self):
         trials = self.recording["trials"]
         self.mutations([
-            (("schema",), "tomo.recovery.v2"), (("build",), "d9ad17fef3331ffd"),
+            (("schema",), "tomo.recovery.invalid"), (("build",), "d9ad17fef3331ffd"),
             (("rules",), 10.0), (("metadata",), "private"),
             (("trials",), trials[:-1]), (("trials",), trials[::-1]),
-            (("trials",), [trials[0], trials[0], trials[2]]),
+            (("trials",), [trials[0], trials[0], *trials[2:]]),
             (("trials", 0, "cut"), "unknown"), (("trials", 1, "prefix_lines"), 16),
-            (("trials", 2, "prefix_lines"), 15), (("trials", 0, "prefix_lines"), 14.0),
+            (("trials", -1, "prefix_lines"), 15), (("trials", 0, "prefix_lines"), 14.0),
             (("trials", 1, "events"), None), (("trials", 0, "endpoint"), "private"),
         ])
         raw = json.dumps(self.recording).encode()
@@ -91,11 +96,11 @@ class Recovery(unittest.TestCase):
                 self.reject(data)
 
     def test_file_boundary(self):
-        raw = REPLAY.read_bytes()
+        raw = self.replay.read_bytes()
         self.reject(raw + b" " * (256 * 1024))
         self.reject(raw + b"\xff")
         self.path.unlink()
-        self.path.symlink_to(REPLAY)
+        self.path.symlink_to(self.replay)
         with self.assertRaises(ValueError):
             verify(self.path)
 
@@ -172,6 +177,12 @@ class Recovery(unittest.TestCase):
                     snapshot["disk"] = disks
             self.path.write_text(json.dumps(doc))
             verify(self.path)
+
+
+class RecoveryFaults(Recovery):
+    replay = RUNS / "replay-v2-021.json"
+    summary = RUNS / "faults-v2-021.json"
+    cuts = ["sqlite", "transport"]
 
 
 if __name__ == "__main__":
