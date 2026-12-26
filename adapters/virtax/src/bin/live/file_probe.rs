@@ -19,6 +19,21 @@ fn source(side: &str) -> Result<&'static str> {
     }
 }
 
+pub(super) async fn remount(lab: &Lab, parent: &str, mode: &str) -> Result<()> {
+    let cmd = Exec::new([
+        "sh",
+        "-ec",
+        r#"mount -o "remount,$1" /dev/vda /
+awk -v mode="$1" '$2 == "/" && $3 == "ext4" && index($4, mode ",") == 1 { print mode }' /proc/mounts"#,
+        "fixture",
+        mode,
+    ]);
+    if exec(&lab.client, parent, cmd, vec![]).await? != format!("{mode}\n").as_bytes() {
+        return Err("parent remount verification failed".into());
+    }
+    Ok(())
+}
+
 pub(super) async fn write(lab: &Lab, parent: &str, side: &str) -> Result<()> {
     // Fixed arguments, never shell interpolation of source code.
     let cmd = Exec::new([
@@ -52,6 +67,7 @@ struct Files {
 fn checked(raw: &[u8], side: &str) -> Result<Value> {
     let data: Files = serde_json::from_slice(raw).map_err(|_| "scanner output malformed")?;
     if raw.first() != Some(&b'{')
+        || data.needs_recovery
         || data.marker != side
         || data.source != source(side)?
         || data.test != TEST
@@ -155,7 +171,7 @@ mod tests {
     use super::*;
     #[test]
     fn require_exact_files_and_bounded_reads() {
-        let sample = json!({"marker":"left","source":BUG,"test":TEST,"bytes_read":4096,"needs_recovery":true});
+        let sample = json!({"marker":"left","source":BUG,"test":TEST,"bytes_read":4096,"needs_recovery":false});
         let raw = sample.to_string();
         assert_eq!(checked(raw.as_bytes(), "left").unwrap(), sample);
         assert!(checked(raw.as_bytes(), "right").is_err());
@@ -166,6 +182,7 @@ mod tests {
             ("bytes_read", json!(0)),
             ("bytes_read", json!(16777217)),
             ("needs_recovery", json!(0)),
+            ("needs_recovery", json!(true)),
             ("extra", json!(false)),
         ] {
             let mut bad = sample.clone();

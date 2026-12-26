@@ -398,7 +398,7 @@ class Lifecycle:
             require(entry["marker"] == side and entry["source"] == source
                     and entry["test"] == "assert retry_total == 50403\n")
             require(type(entry["bytes_read"]) is int and 1 <= entry["bytes_read"] <= 16 * 1024 * 1024
-                    and type(entry["needs_recovery"]) is bool)
+                    and entry["needs_recovery"] is False)
         return pin, sizes, files
 
     def attachment(self, first_frozen):

@@ -123,8 +123,15 @@ pub(super) async fn prepare(lab: &mut Lab, files: bool) -> Result<String> {
         {
             return Err("parent fixture mismatch".into());
         }
+        if files {
+            // Quiesce only the disposable parent. Never mount Inspector copies.
+            super::file_probe::remount(lab, &parent, "ro").await?;
+        }
         if marker == "left" {
             lab.capture(&parent).await?;
+            if files {
+                super::file_probe::remount(lab, &parent, "rw").await?;
+            }
         } else {
             lab.capture_next(&parent).await?;
         }

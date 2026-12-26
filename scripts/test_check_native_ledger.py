@@ -81,7 +81,7 @@ def file_inspection():
     reports = base[25]["details"]["report"]
     fixtures = SCHEMA.parents[1] / "grader/fixtures"
     files = {side: dict(marker=side, source=(fixtures / filename).read_bytes().decode(),
-                        test="assert retry_total == 50403\n", bytes_read=4096, needs_recovery=True)
+                        test="assert retry_total == 50403\n", bytes_read=4096, needs_recovery=False)
              for side, filename in (("left", "original.py"), ("right", "repair.py"))}
 
     def check(number):
@@ -518,7 +518,7 @@ class Ledger(unittest.TestCase):
         for key, wrong in (("marker", "left\n"), ("source", "replacement"),
                            ("test", "assert retry_total == 50403"), ("bytes_read", 0),
                            ("bytes_read", 16777217), ("bytes_read", True),
-                           ("needs_recovery", 1), ("unknown", 0)):
+                           ("needs_recovery", True), ("needs_recovery", 0), ("unknown", 0)):
             rows = file_inspection()
             for index in (25, 38):
                 rows[index]["details"]["files"]["left"][key] = wrong
@@ -531,7 +531,7 @@ class Ledger(unittest.TestCase):
         self.reject()
 
     def test_file_inspection_rounds_must_agree(self):
-        for key, value in (("bytes_read", 1), ("needs_recovery", False)):
+        for key, value in (("bytes_read", 1), ("needs_recovery", True)):
             rows = file_inspection()
             rows[38]["details"]["files"]["right"][key] = value
             self.write(rows)
