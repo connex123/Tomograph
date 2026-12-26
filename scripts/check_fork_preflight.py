@@ -10,9 +10,13 @@ import tempfile
 
 from test_check_native_ledger import SCHEMA, TOKEN, IMAGE, trace, write_fixture
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "infra"))
+import test_fork_crash as drill
+
 ENDPOINT = "http://192.0.2.1:7400"  # Documentation address, never a valid private pin.
 BUILD = "8c7846ee18fee6db"
-CUTS = dict(disk=4, capture=10, copy=13, lost_restore=14, running=16, removed=20, disk_removed=22)
+CUTS = dict(disk=4, capture=10, copy=13, lost_restore=14, running=16, removed=20, disk_removed=22,
+            lost_machine_remove=19, lost_disk_remove=21, lost_point_remove=11)
 
 
 def digest(values):
@@ -39,10 +43,16 @@ def check(binary, cut, change=None):
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
         rows = trace("serial")[:CUTS[cut]]
+        if cut == "lost_point_remove":
+            rows[-1] = dict(stage="intent", action="remove_point", details=dict(id=rows[8]["details"]["point"]))
         if change:
             index, field, value = change
             rows[index]["details"][field] = value
         prepare(work, cut, rows)
+        if not change:
+            armed = drill.verify_native(work)
+            drill.check_cut(rows, cut)
+            drill.check_dispatches(work, armed)
         result = subprocess.run([binary, "--recover-fork", cut], cwd=work, timeout=10,
                                 env={"VIRTAX_API": ENDPOINT}, capture_output=True)
         # An intact prefix must reach endpoint validation. A self-consistent
@@ -58,6 +68,8 @@ def check(binary, cut, change=None):
 
 if __name__ == "__main__":
     live = Path(sys.argv[1]).resolve(strict=True)
+    if CUTS != drill.CUTS:
+        raise RuntimeError("live and offline checkpoint sets differ")
     for boundary in CUTS:
         check(live, boundary)
     for cut, edit in [
@@ -67,8 +79,12 @@ if __name__ == "__main__":
         ("lost_restore", (13, "point", "other")),
         ("lost_restore", (13, "machine", "unconfirmed")),
         ("running", (15, "nics", 1)),
+        ("lost_machine_remove", (18, "machine", "private-m-parent")),
+        ("lost_disk_remove", (20, "id", "private-d-parent")),
+        ("lost_point_remove", (10, "id", "private-f")),
+        ("lost_point_remove", (10, "recovered", True)),
         ("removed", (19, "machine", "private-m-parent")),
         ("disk_removed", (21, "id", "private-d-parent")),
     ]:
         check(live, cut, edit)
-    print("All seven prefixes reached the endpoint guard. Eight conflicting histories were refused.")
+    print("All ten prefixes reached the endpoint guard. Twelve conflicting histories were refused.")

@@ -172,10 +172,15 @@ impl Native {
                 }
                 ledger.next += 1;
             }
-            // Only a single lost parent boot or child A restore may be reconciled.
+            // Only one pending command is recoverable. The caller must also
+            // verify the exact action and target against its sealed checkpoint.
             if ledger.pending.len() > 1
                 || ledger.pending.iter().any(|(k, (_, c))| {
-                    !matches!(k.as_str(), "boot/parent" | "restore/a") || c.state != "dispatching"
+                    let supported = matches!(k.as_str(), "boot/parent" | "restore/a")
+                        || k.split_once('/').is_some_and(|(action, _)| {
+                            matches!(action, "remove_machine" | "remove_disk" | "remove_point")
+                        });
+                    !supported || c.state != "dispatching"
                 })
                 || outbox.next().is_some()
             {
@@ -185,8 +190,10 @@ impl Native {
         Ok(ledger)
     }
 
-    pub fn pending_restore(&self) -> bool {
-        !self.poisoned && self.pending.len() == 1 && self.pending.contains_key("restore/a")
+    pub fn pending_target(&self, action: &str, target: &str) -> bool {
+        !self.poisoned
+            && self.pending.len() == 1
+            && self.pending.contains_key(&format!("{action}/{target}"))
     }
 
     pub fn settled(&self) -> bool {
@@ -317,6 +324,41 @@ mod tests {
             assert!(resumed.settled());
         })
     }
+    #[test]
+    fn missing_deletion_receipts_complete_the_original_command() {
+        for (action, field) in [
+            ("remove_machine", "machine"),
+            ("remove_disk", "id"),
+            ("remove_point", "id"),
+        ] {
+            with_ledger(|mut n, f, db, log, id| {
+                let intent = json!({"stage":"intent","action":action,"details":{(field):"target"}});
+                n.record(f, intent.clone()).unwrap();
+                drop(n);
+                let raw = fs::read_to_string(log).unwrap();
+                let mut resumed = Native::at(db, id, "endpoint", Some(&raw)).unwrap();
+                assert!(resumed.pending_target(action, "target"));
+                assert!(!resumed.pending_target(action, "other"));
+                assert!(!resumed.pending_target("restore", "a"));
+                assert!(resumed.record(f, intent).is_err());
+                drop(resumed);
+                let mut resumed = Native::at(db, id, "endpoint", Some(&raw)).unwrap();
+                let receipt = json!({"stage":"receipt","action":action,"details":{(field):"target","recovered":true,"absent_reads":2}});
+                let bound = resumed.record(f, receipt.clone()).unwrap();
+                assert_eq!(bound["details"]["operation"], 2);
+                assert!(resumed.settled());
+                assert!(resumed.record(f, receipt).is_err());
+                let history = resumed.db.events_after(&resumed.run, 0).unwrap();
+                assert_eq!(
+                    history.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
+                    ["intent", "dispatch", "completed"]
+                );
+                assert_eq!(history[0].operation, history[2].operation);
+                assert_eq!(history[2].generation, 3);
+            });
+        }
+    }
+
     #[test]
     fn failed_projection_is_terminal() {
         with_ledger(|mut n, f, db, log, id| {

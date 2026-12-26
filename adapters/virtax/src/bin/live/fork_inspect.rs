@@ -1,6 +1,6 @@
 //! Read-only recovery fence. Hold the external exclusive lab lock across both
 //! observations and the subsequent mutation. This API has no atomic read lease.
-use super::fork::Checkpoint;
+use super::fork::{Checkpoint, LostRemoval};
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
@@ -24,13 +24,28 @@ struct Snapshot {
 impl Expected<'_> {
     fn valid(&self) -> bool {
         let s = self.state;
-        let captured = s.parent.is_some();
+        let captured = s.point.is_some();
+        // Only survivors may be present. A lost Point removal also consumes
+        // its frozen disk, leaving the running parent and its writable boot.
+        let removed = match &s.lost_removal {
+            None => [None, None],
+            Some(_) if s.lost_restore || s.child.is_some() => return false,
+            Some(LostRemoval::Machine(id)) if s.copy.is_some() => [Some(id.as_str()), None],
+            Some(LostRemoval::Disk(id)) if captured && s.copy.is_none() => {
+                [Some(id.as_str()), None]
+            }
+            Some(LostRemoval::Point { id, frozen }) if !captured && s.parent.is_some() => {
+                [Some(id.as_str()), Some(frozen.as_str())]
+            }
+            Some(_) => return false,
+        };
         if self.token.len() != 32
             || !self
                 .token
                 .bytes()
                 .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-            || s.point.is_some() != captured
+            || s.parent.is_some()
+                != (captured || matches!(s.lost_removal, Some(LostRemoval::Point { .. })))
             || s.frozen.is_some() != captured
             || (s.copy.is_some() && !captured)
             || ((s.lost_restore || s.child.is_some()) && s.copy.is_none())
@@ -48,18 +63,36 @@ impl Expected<'_> {
             s.child.as_deref(),
         ]
         .into_iter()
+        .chain(removed)
         .flatten()
         .all(|id| valid_id(id) && ids.insert(id))
     }
 
     fn counts(&self) -> (usize, usize, usize) {
         let s = self.state;
-        let captured = usize::from(s.parent.is_some());
+        let captured = usize::from(s.point.is_some());
         (
-            captured + usize::from(s.lost_restore || s.child.is_some()),
+            usize::from(s.parent.is_some()) + usize::from(s.lost_restore || s.child.is_some()),
             1 + captured + usize::from(s.copy.is_some()),
             captured,
         )
+    }
+
+    // Check the exact storage set on each read. A stale entry that replaces
+    // a survivor must fail even when inventory cardinality has not changed.
+    fn storage_matches(&self, disks: &[&str], point: Option<&str>) -> bool {
+        let s = self.state;
+        let expected = [
+            Some(s.boot.as_str()),
+            s.copy.as_deref(),
+            s.frozen.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<BTreeSet<_>>();
+        point == s.point.as_deref()
+            && disks.len() == expected.len()
+            && disks.iter().copied().collect::<BTreeSet<_>>() == expected
     }
 
     fn resolve<'a>(&self, ids: &[&'a str]) -> Result<Option<&'a str>, String> {
@@ -178,6 +211,10 @@ impl Expected<'_> {
             return Err("unexpected fork recovery inventory".into());
         }
         let point = points.pop();
+        let disk_ids = disks.iter().map(|d| d.id.as_str()).collect::<Vec<_>>();
+        if !self.storage_matches(&disk_ids, point.as_ref().map(|p| p.id.as_str())) {
+            return Err("unexpected fork recovery inventory".into());
+        }
         if point.as_ref().is_some_and(|p| !self.point(p)) {
             return Err("fork Point provenance mismatch".into());
         }
@@ -188,7 +225,7 @@ impl Expected<'_> {
         if !machines.iter().all(|m| self.machine(m, child, allow_start)) {
             return Err("fork machine ownership, boot, or running state mismatch".into());
         }
-        if disks.windows(2).any(|w| w[0].id == w[1].id) || !disks.iter().all(|d| self.disk(d)) {
+        if !disks.iter().all(|d| self.disk(d)) {
             return Err("fork disk ownership or readiness mismatch".into());
         }
         Ok(Snapshot {
@@ -262,6 +299,7 @@ mod tests {
             copy: field(8, "copy"),
             child: field(16, "child"),
             lost_restore: mask & 32 != 0,
+            lost_removal: None,
         }
     }
     fn expect(state: &Checkpoint) -> Expected<'_> {
@@ -289,6 +327,98 @@ mod tests {
             assert!(e.valid());
             assert_eq!(e.counts(), shape)
         }
+    }
+
+    #[test]
+    fn lost_removals_require_exact_survivor_shapes() {
+        for mask in 0..64 {
+            for (wanted, removal, counts) in [
+                (15, LostRemoval::Machine("gone".into()), (1, 3, 1)),
+                (7, LostRemoval::Disk("gone".into()), (1, 2, 1)),
+                (
+                    1,
+                    LostRemoval::Point {
+                        id: "gone".into(),
+                        frozen: "old".into(),
+                    },
+                    (1, 1, 0),
+                ),
+            ] {
+                let mut s = state(mask);
+                s.lost_removal = Some(removal);
+                let e = expect(&s);
+                assert_eq!(e.valid(), mask == wanted);
+                if mask == wanted {
+                    assert_eq!(e.counts(), counts);
+                    assert_eq!(e.resolve(&["parent"]).unwrap(), None);
+                    assert!(e.resolve(&["gone"]).is_err());
+                    assert!(e.resolve(&["parent", "gone"]).is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_and_aliased_pending_removals() {
+        for (mask, removal) in [
+            (15, LostRemoval::Machine("copy".into())),
+            (7, LostRemoval::Disk("frozen".into())),
+            (7, LostRemoval::Disk("".into())),
+            (
+                1,
+                LostRemoval::Point {
+                    id: "parent".into(),
+                    frozen: "old".into(),
+                },
+            ),
+            (
+                1,
+                LostRemoval::Point {
+                    id: "gone".into(),
+                    frozen: "boot".into(),
+                },
+            ),
+            (
+                1,
+                LostRemoval::Point {
+                    id: "gone".into(),
+                    frozen: "gone".into(),
+                },
+            ),
+            (
+                1,
+                LostRemoval::Point {
+                    id: "gone".into(),
+                    frozen: "/".into(),
+                },
+            ),
+        ] {
+            let mut s = state(mask);
+            s.lost_removal = Some(removal);
+            assert!(!expect(&s).valid());
+        }
+    }
+
+    #[test]
+    fn stale_or_unrelated_storage_cannot_replace_survivors() {
+        let mut s = state(7);
+        s.lost_removal = Some(LostRemoval::Disk("copy".into()));
+        let e = expect(&s);
+        assert!(e.storage_matches(&["frozen", "boot"], Some("point")));
+        assert!(!e.storage_matches(&["boot", "copy"], Some("point")));
+        assert!(!e.storage_matches(&["boot", "boot"], Some("point")));
+        assert!(!e.storage_matches(&["boot", "frozen"], Some("other")));
+        let mut s = state(1);
+        s.lost_removal = Some(LostRemoval::Point {
+            id: "point".into(),
+            frozen: "frozen".into(),
+        });
+        let e = expect(&s);
+        assert!(e.storage_matches(&["boot"], None));
+        assert!(!e.storage_matches(&["boot"], Some("point")));
+        assert!(!e.storage_matches(&["boot", "frozen"], None));
+        assert!(!e.storage_matches(&["frozen"], None));
+        assert!(!e.storage_matches(&["boot", "other"], None));
     }
 
     #[test]

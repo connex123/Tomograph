@@ -110,7 +110,7 @@ class Lifecycle:
         self.used = set()
         self.machines, self.disks, self.points = {}, {}, []
         self.frozen = None
-        self.retired_machine = self.retired_disk = False
+        self.retired_machine = self.retired_disk = self.retired_point = False
 
     def fresh(self, rid):
         require(type(rid) is str and 0 < len(rid) <= 256 and rid.isprintable()
@@ -188,8 +188,11 @@ class Lifecycle:
         self.frozen = self.fresh(result["frozen_boot"])
 
     def remove(self, action, **fields):
-        for stage in ("intent", "receipt"):
-            self.exact(stage, action, **fields)
+        self.exact("intent", action, **fields)
+        if self.restart == self.index + 1:
+            require(action in ("remove_machine", "remove_disk", "remove_point"))
+            fields.update(recovered=True, absent_reads=2)
+        self.exact("receipt", action, **fields)
 
     def retire(self, machine):
         if self.next_is("stop"):
@@ -251,9 +254,9 @@ class Lifecycle:
 
     def recovery(self):
         # The last event in generation one identifies a sealed crash cut.
-        # Only lost boot/restore receipts can span the generation boundary.
+        # Lost creation and removal receipts must open the new generation.
         cut = self.restart - 1
-        require(cut in (4, 5, 7, 10, 13, 14, 16, 20, 22))
+        require(cut in (4, 5, 7, 10, 11, 13, 14, 16, 19, 20, 21, 22))
         self.disk("parent")
         if cut == 4:
             return
@@ -262,6 +265,10 @@ class Lifecycle:
             return
         self.capture()
         if cut == 10:
+            return
+        if cut == 11:
+            self.remove("remove_point", id=self.points[-1])
+            self.retired_point = True
             return
         self.disk("a")
         if cut == 13:
@@ -272,10 +279,10 @@ class Lifecycle:
         self.remove("stop", machine=self.machines["a"])
         self.remove("remove_machine", machine=self.machines["a"])
         self.retired_machine = True
-        if cut == 22:
+        if cut in (21, 22):
             self.remove("remove_disk", id=self.disks["a"])
             self.retired_disk = True
-        require(self.index == cut)
+        require(self.index == cut + int(cut in (19, 21)))
 
     def check(self, inventory):
         self.exact("observed", "inventory", **inventory)
@@ -290,8 +297,9 @@ class Lifecycle:
         for role, disk in reversed(self.disks.items()):
             if not (role == "a" and self.retired_disk):
                 self.remove("remove_disk", id=disk)
-        for point in reversed(self.points):
-            self.remove("remove_point", id=point)
+        if not self.retired_point:
+            for point in reversed(self.points):
+                self.remove("remove_point", id=point)
         self.exact("observed", "final_inventory", **inventory)
         require(self.index == len(self.events))
 

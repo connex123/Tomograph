@@ -12,7 +12,26 @@ use std::{
 };
 use tomo_journal::Journal;
 
+// Removed resources never enter the survivor cleanup plan. Their original
+// IDs are retained only to verify absence and complete the pending command.
+pub enum LostRemoval {
+    Machine(String),
+    Disk(String),
+    Point { id: String, frozen: String },
+}
+
+impl LostRemoval {
+    pub fn target(&self) -> (&'static str, &str) {
+        match self {
+            Self::Machine(id) => ("remove_machine", id),
+            Self::Disk(id) => ("remove_disk", id),
+            Self::Point { id, .. } => ("remove_point", id),
+        }
+    }
+}
+
 pub struct Checkpoint {
+    pub lost_removal: Option<LostRemoval>,
     pub boot: String,
     pub parent: Option<String>,
     pub point: Option<String>,
@@ -26,10 +45,13 @@ fn boundary(cut: &str) -> Result<usize> {
     match cut {
         "disk" => Ok(4),
         "capture" => Ok(10),
+        "lost_point_remove" => Ok(11),
         "copy" => Ok(13),
         "lost_restore" => Ok(14),
         "running" => Ok(16),
+        "lost_machine_remove" => Ok(19),
         "removed" => Ok(20),
+        "lost_disk_remove" => Ok(21),
         "disk_removed" => Ok(22),
         _ => Err("unknown cut".into()),
     }
@@ -99,6 +121,7 @@ fn parse(raw: &str, cut: &str) -> Result<Checkpoint> {
         frozen: None,
         copy: None,
         child: None,
+        lost_removal: None,
         lost_restore: cut == "lost_restore",
     };
     if count == 4 {
@@ -144,6 +167,16 @@ fn parse(raw: &str, cut: &str) -> Result<Checkpoint> {
         json!({"point":point,"frozen_boot":frozen}),
     )?;
     state.parent = Some(parent);
+    if count == 11 {
+        check(
+            10,
+            "intent",
+            "remove_point",
+            json!({"id":point,"operation":11}),
+        )?;
+        state.lost_removal = Some(LostRemoval::Point { id: point, frozen });
+        return Ok(state);
+    }
     state.point = Some(point);
     state.frozen = Some(frozen);
     if count == 10 {
@@ -199,25 +232,23 @@ fn parse(raw: &str, cut: &str) -> Result<Checkpoint> {
         return Ok(state);
     }
     for (i, action) in [(16, "stop"), (18, "remove_machine")] {
-        for (j, stage) in ["intent", "receipt"].iter().enumerate() {
-            check(
-                i + j,
-                stage,
-                action,
-                json!({"machine":child,"operation":i+1}),
-            )?;
+        let details = json!({"machine":child,"operation":i+1});
+        check(i, "intent", action, details.clone())?;
+        if count == i + 1 {
+            state.lost_removal = Some(LostRemoval::Machine(child));
+            return Ok(state);
         }
+        check(i + 1, "receipt", action, details)?;
     }
-    if count == 22 {
-        for (j, stage) in ["intent", "receipt"].iter().enumerate() {
-            check(
-                20 + j,
-                stage,
-                "remove_disk",
-                json!({"id":state.copy,"operation":21}),
-            )?;
+    if count >= 21 {
+        let disk = state.copy.take().ok_or("missing child copy")?;
+        let details = json!({"id":disk,"operation":21});
+        check(20, "intent", "remove_disk", details.clone())?;
+        if count == 21 {
+            state.lost_removal = Some(LostRemoval::Disk(disk));
+        } else {
+            check(21, "receipt", "remove_disk", details)?;
         }
-        state.copy = None;
     }
     Ok(state)
 }

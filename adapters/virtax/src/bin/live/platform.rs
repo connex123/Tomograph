@@ -177,6 +177,9 @@ impl Lab {
         receipts: super::receipts::Receipts,
     ) -> R<Self> {
         let native = super::native::Native::open(token, Some(&receipts.text))?;
+        if !native.settled() && !native.pending_target("boot", "parent") {
+            return Err("unexpected parent ledger state".into());
+        }
         let (client, _) = Self::session().await?;
         super::inspect::inspect(&client, machine, disk, token).await?;
         let journal = receipts.into_journal()?;
@@ -569,6 +572,10 @@ impl Lab {
         self.capture(&parent).await?;
         match cut {
             "capture" => {}
+            "lost_point_remove" => {
+                let point = self.point.clone().ok_or("missing captured Point")?;
+                self.submit_storage_removal(&point, true).await?;
+            }
             "copy" => {
                 self.prepare_disk("a").await?;
             }
@@ -578,18 +585,25 @@ impl Lab {
                 let disk = self.prepare_disk("a").await?;
                 drop(self.submit_machine("a", true, "", &disk).await?);
             }
-            "running" | "removed" | "disk_removed" => {
+            "running" | "removed" | "disk_removed" | "lost_machine_remove" | "lost_disk_remove" => {
                 let child = self.child("A", true, "").await?;
                 if cut == "disk_removed" {
                     self.retire_child(&child).await?;
-                } else if cut == "removed" {
+                } else if cut != "running" {
                     let owned = self
                         .machines
                         .last()
                         .filter(|m| m.id == child)
                         .ok_or("missing child receipt")?
                         .clone();
+                    if cut == "lost_machine_remove" {
+                        return self.submit_machine_removal(&owned).await;
+                    }
                     self.remove_machine(&owned).await?;
+                    if cut == "lost_disk_remove" {
+                        self.submit_storage_removal(&owned.boot, false).await?;
+                        return Ok(());
+                    }
                     self.machines.pop();
                 }
             }
@@ -604,9 +618,16 @@ impl Lab {
         receipts: super::receipts::Receipts,
     ) -> R<Self> {
         let native = super::native::Native::open(token, Some(&receipts.text))?;
-        if state.lost_restore != native.pending_restore()
-            || (!state.lost_restore && !native.settled())
-        {
+        let matches_checkpoint = match (&state.lost_removal, state.lost_restore) {
+            (Some(removal), false) => {
+                let (action, id) = removal.target();
+                native.pending_target(action, id)
+            }
+            (None, true) => native.pending_target("restore", "a"),
+            (None, false) => native.settled(),
+            _ => false,
+        };
+        if !matches_checkpoint {
             return Err("unexpected native ledger state".into());
         }
         let (client, _) = Self::session().await?;
@@ -632,6 +653,22 @@ impl Lab {
             drop_boot_receipt: false,
             token: token.into(),
         };
+        // Only the read-only inspection above may reconcile an unknown
+        // delete. A missing target in both exact snapshots closes the original
+        // operation. The target is never submitted for removal again.
+        if let Some(removal) = &state.lost_removal {
+            let (action, id) = removal.target();
+            let field = if action == "remove_machine" {
+                "machine"
+            } else {
+                "id"
+            };
+            lab.record(
+                "receipt",
+                action,
+                json!({(field):id,"recovered":true,"absent_reads":2}),
+            )?;
+        }
         if let Some(parent) = &state.parent {
             lab.machines.push(OwnedMachine::new(parent, &state.boot));
         }
@@ -652,7 +689,7 @@ impl Lab {
             lab.machines.push(OwnedMachine::new(&id, disk));
         }
         if !lab.native.settled() {
-            return Err("unresolved restore".into());
+            return Err("unresolved fork operation".into());
         }
         Ok(lab)
     }
@@ -690,6 +727,11 @@ impl Lab {
     }
 
     async fn remove_machine(&mut self, owned: &OwnedMachine) -> R<()> {
+        self.submit_machine_removal(owned).await?;
+        self.record("receipt", "remove_machine", json!({"machine":owned.id}))
+    }
+
+    async fn submit_machine_removal(&mut self, owned: &OwnedMachine) -> R<()> {
         let id = owned.id.as_str();
         let handle = self.client.machine(id);
         let now = sdk("inspect machine", handle.get()).await?;
@@ -710,10 +752,15 @@ impl Lab {
         if receipt.removed.as_str() != id {
             return Err("removed machine ID mismatch".into());
         }
-        self.record("receipt", "remove_machine", json!({"machine":id}))
+        Ok(())
     }
 
     async fn remove_storage(&mut self, id: &str, is_point: bool) -> R<()> {
+        let action = self.submit_storage_removal(id, is_point).await?;
+        self.record("receipt", action, json!({"id":id}))
+    }
+
+    async fn submit_storage_removal(&mut self, id: &str, is_point: bool) -> R<&'static str> {
         let action = if is_point {
             "remove_point"
         } else {
@@ -732,7 +779,7 @@ impl Lab {
         if removed != id {
             return Err(format!("{action} identity mismatch"));
         }
-        self.record("receipt", action, json!({"id":id}))
+        Ok(action)
     }
 
     pub async fn cleanup(&mut self) -> R<()> {

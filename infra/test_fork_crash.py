@@ -2,6 +2,7 @@
 import argparse
 from contextlib import closing
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,9 +14,9 @@ import time
 
 
 if __package__:
-    from .test_live_crash import native_rows, sentinel_check, verify_native
+    from .test_live_crash import corroborate, native_rows, sentinel_check, verify_native
 else:
-    from test_live_crash import native_rows, sentinel_check, verify_native
+    from test_live_crash import corroborate, native_rows, sentinel_check, verify_native
 
 
 def require(ok, message):
@@ -65,7 +66,9 @@ def check_native_refusal(work, recover, original, armed, env):
 
 
 CUTS = {"disk": 4, "capture": 10, "copy": 13, "lost_restore": 14,
-        "running": 16, "removed": 20, "disk_removed": 22}
+        "running": 16, "removed": 20, "disk_removed": 22,
+        "lost_machine_remove": 19, "lost_disk_remove": 21, "lost_point_remove": 11}
+LOST = {"lost_restore", "lost_machine_remove", "lost_disk_remove", "lost_point_remove"}
 
 
 def unique(items):
@@ -98,7 +101,8 @@ ARM = ([("observed", "inventory")] + pair("import_image") + [("observed", "disk_
 
 
 def check_cut(rows, cut):
-    require([(r["stage"], r["action"]) for r in rows] == ARM[:CUTS[cut]],
+    prefix = ARM[:10] + [("intent", "remove_point")] if cut == "lost_point_remove" else ARM[:CUTS[cut]]
+    require([(r["stage"], r["action"]) for r in rows] == prefix,
             "unexpected position at SIGKILL")
     require(all("recovered" not in r["details"] for r in rows),
             "recovery flag before interruption")
@@ -106,7 +110,15 @@ def check_cut(rows, cut):
         require(rows[-1]["details"]["role"] == "a"
                 and rows[-1]["details"]["disk"] == rows[11]["details"]["disk"]
                 and "machine" not in rows[-1]["details"], "unexpected lost restore intent")
-    if cut in ("removed", "disk_removed"):
+    if cut.startswith("lost_") and cut != "lost_restore":
+        source, field, target = {
+            "lost_machine_remove": (14, "machine", "machine"),
+            "lost_disk_remove": (11, "disk", "id"),
+            "lost_point_remove": (8, "point", "id"),
+        }[cut]
+        require(rows[-1]["details"] == {target: rows[source]["details"][field],
+                                        "operation": CUTS[cut]}, "wrong pending removal")
+    if cut in ("removed", "disk_removed", "lost_disk_remove"):
         require(rows[19]["details"]["machine"] == rows[14]["details"]["machine"],
                 "wrong machine removed before interruption")
     if cut == "disk_removed":
@@ -118,8 +130,16 @@ def check_closed(rows, cut):
     count = CUTS[cut]
     check_cut(rows[:count], cut)
     recovered = [i for i, r in enumerate(rows, 1) if "recovered" in r["details"]]
-    require(recovered == ([15] if cut == "lost_restore" else []),
+    require(recovered == ([count + 1] if cut in LOST else []),
             "unexpected recovered receipt position")
+    absence = [i for i, r in enumerate(rows, 1) if "absent_reads" in r["details"]]
+    removal = cut in LOST and cut != "lost_restore"
+    require(absence == ([count + 1] if removal else []), "unexpected absence evidence")
+    if removal:
+        receipt = rows[count]["details"]
+        require(receipt == {**rows[count-1]["details"], "recovered": True, "absent_reads": 2}
+                and receipt["recovered"] is True and type(receipt["absent_reads"]) is int,
+                "wrong recovered removal")
     if cut == "lost_restore":
         receipt = rows[14]["details"]
         running = rows[15]["details"]
@@ -133,6 +153,8 @@ def check_closed(rows, cut):
     end = min(count, 16)
     if cut == "lost_restore":
         end = 16
+    elif cut == "lost_point_remove":
+        end = 10
     expected = ARM[:end]
     machines = [rows[5]["details"]["machine"]] if end >= 7 else []
     disks = [rows[2]["details"]["disk"]]
@@ -147,7 +169,9 @@ def check_closed(rows, cut):
     cleanup = [(action, "machine", machine) for machine in reversed(machines)
                for action in ("stop", "remove_machine")]
     # A child retired before SIGKILL also loses its disk before parent disposal.
-    if cut == "disk_removed":
+    if cut == "lost_point_remove":
+        cleanup.insert(0, ("remove_point", "id", points.pop()))
+    if cut in ("disk_removed", "lost_disk_remove"):
         cleanup.insert(2, ("remove_disk", "id", disks.pop()))
     cleanup.extend(("remove_disk", "id", d) for d in reversed(disks))
     cleanup.extend(("remove_point", "id", p) for p in points)
@@ -167,6 +191,35 @@ def check_closed(rows, cut):
                     "intent and receipt operation mismatch")
 
 
+def check_dispatches(work, records):
+    """A recovered receipt completes the original operation without redispatch."""
+    uri = (work / "native.sqlite").resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        commands = db.execute(
+            "SELECT id,request,digest,state,reply FROM commands ORDER BY id").fetchall()
+        events = db.execute(
+            "SELECT operation,generation,kind FROM outbox ORDER BY seq").fetchall()
+    expected = []
+    index = 0
+    for pos, (_, seq, generation, raw) in enumerate(records):
+        event = json.loads(raw)
+        if event["stage"] != "intent":
+            continue
+        require(index < len(commands), "missing native command")
+        op, request, digest, state, reply = commands[index]
+        index += 1
+        require(request == f"native/{seq}/{event['action']}"
+                and digest == hashlib.sha256(raw).digest(), "unknown native intent")
+        expected.extend([(op, generation, "intent"), (op, generation, "dispatch")])
+        if pos + 1 == len(records):
+            require(state == "dispatching" and reply is None, "missing unresolved dispatch")
+        else:
+            next_record = records[pos + 1]
+            require(state == "completed" and reply == next_record[3], "native reply mismatch")
+            expected.append((op, next_record[2], "completed"))
+    require(index == len(commands) and events == expected, "duplicate or missing native dispatch")
+
+
 def drill(binary, root, cut, sentinel=False):
     require(cut in CUTS, "unsupported cut")
     work = Path(tempfile.mkdtemp(prefix="fork-", dir=root))
@@ -178,7 +231,10 @@ def drill(binary, root, cut, sentinel=False):
         inventory(work, "after")
     print(json.dumps(dict(report, sigkill=True, paired=True, replay_refused=True,
                           altered_log_refused=True, cli_inventory_empty=True,
-                          armed_events=CUTS[cut], sentinel_checked=sentinel, recovered_restore=cut == "lost_restore")),
+                          armed_events=CUTS[cut], sentinel_checked=sentinel,
+                          recovered_restore=cut == "lost_restore",
+                          recovered_removal=cut in LOST and cut != "lost_restore",
+                          retained_reads=2 if cut in LOST else 0)),
           flush=True)
 
 
@@ -202,7 +258,9 @@ def exercise(binary, work, cut, sentinel):
     log = work / "lab.jsonl"
     original = log.read_bytes()
     armed = verify_native(work)
-    check_cut([json.loads(r[3], object_pairs_hook=unique) for r in armed], cut)
+    prefix = [json.loads(r[3], object_pairs_hook=unique) for r in armed]
+    check_cut(prefix, cut)
+    check_dispatches(work, armed)
     # Preflight must reject both conflicts before establishing any session.
     env = dict(os.environ)
     env.pop("VIRTAX_API_KEY", None)
@@ -211,22 +269,32 @@ def exercise(binary, work, cut, sentinel):
     require(result.returncode == 1 and b"receipt log changed" in result.stderr,
             "altered evidence was not explicitly refused")
     check_native_refusal(work, recover, original, armed, env)
+    retained = corroborate(work, [r["details"] for r in prefix], cut) if cut in LOST else None
     if sentinel:
-        sentinel_check(work, recover, fork=True)
+        sentinel_check(work, recover, fork=True, retained=retained)
         require(verify_native(work) == armed, "foreign inventory refusal changed native events")
+        check_dispatches(work, armed)
     result = subprocess.run(recover, cwd=work, check=True, capture_output=True, timeout=300)
     report = json.loads(result.stdout, object_pairs_hook=unique)
     require(report == dict(schema="tomo.fork-recovery.v1", cut=cut, generation=3 if sentinel else 2,
                            setup_dispatches=1, cleanup_dispatches=1, inventory_empty=True),
             "incomplete recovery")
     resumed = verify_native(work, armed)
+    require(resumed[-1][2] == report["generation"], "wrong native recovery generation")
+    check_dispatches(work, resumed)
     final = log.read_bytes()
     require(final.startswith(original), "original log changed")
-    check_closed([json.loads(line, object_pairs_hook=unique) for line in final.splitlines()], cut)
+    closed = [json.loads(line, object_pairs_hook=unique) for line in final.splitlines()]
+    check_closed(closed, cut)
+    if cut == "lost_restore":
+        require(retained["machine"] == sorted([closed[5]["details"]["machine"],
+                                               closed[14]["details"]["machine"]]),
+                "recovered child not in pre-recovery CLI inventory")
     replay = subprocess.run(recover, cwd=work, capture_output=True, timeout=30)
     require(replay.returncode == 1 and b"receipt log changed" in replay.stderr
             and log.read_bytes() == final, "expected replay refusal")
     require(verify_native(work, armed) == resumed, "replay changed native events")
+    check_dispatches(work, resumed)
     return report
 
 
@@ -234,12 +302,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live-disposable", type=Path, required=True)
     parser.add_argument("--cuts", nargs="+", choices=tuple(CUTS), default=list(CUTS),
-                        help="One or more interruption boundaries, default all seven")
+                        help="One or more interruption boundaries, default all ten")
     parser.add_argument("--with-sentinel", action="store_true",
-                        help="Exercise an extra foreign disk during lost_restore")
+                        help="Exercise an extra foreign disk during each lost receipt drill")
     args = parser.parse_args()
-    if args.with_sentinel and "lost_restore" not in args.cuts:
-        parser.error("--with-sentinel requires lost_restore")
+    if args.with_sentinel and LOST.isdisjoint(args.cuts):
+        parser.error("--with-sentinel requires at least one lost receipt cut")
     if len(args.cuts) != len(set(args.cuts)):
         parser.error("duplicate cut")
     os.umask(0o077)
@@ -249,7 +317,7 @@ if __name__ == "__main__":
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for boundary in args.cuts:
             try:
-                drill(args.live_disposable.resolve(strict=True), root, boundary, args.with_sentinel and boundary == "lost_restore")
+                drill(args.live_disposable.resolve(strict=True), root, boundary, args.with_sentinel and boundary in LOST)
             except (RuntimeError, OSError, KeyError, TypeError, ValueError, IndexError,
                     sqlite3.Error, subprocess.SubprocessError):
                 parser.exit(1, f"{boundary} drill incomplete. Review private evidence and inventory.\n")

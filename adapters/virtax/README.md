@@ -63,13 +63,13 @@ The optional sentinel creates a separate 1 GiB disk. Recovery must refuse to tou
 
 ## Fork recovery and candidate grading
 
-Use the same pinned host, private environment, single operator and disposable lab as above. From LAB_ROOT, with no other experiment running, the fork harness acquires native.lock and runs seven real SIGKILL drills. Keep vx on PATH for independent inventory checks.
+Use the same pinned host, private environment, single operator and disposable lab as above. From LAB_ROOT, with no other experiment running, the fork harness acquires native.lock and runs ten real SIGKILL drills. Keep vx on PATH for independent inventory checks.
 
 ```sh
 python3 "$REPO/infra/test_fork_crash.py" --live-disposable "$LIVE" --with-sentinel
 ```
 
-Use `--cuts` followed by one or more checkpoint names to select a subset. The optional `--with-sentinel` requires `lost_restore`. It creates a separate 1 GiB disk and requires refusal with unchanged inventory before the harness removes that disk by its returned ID.
+Use `--cuts` followed by one or more checkpoint names to select a subset. The optional `--with-sentinel` requires at least one lost-receipt checkpoint. For each selected lost-receipt checkpoint it creates a separate 1 GiB disk and requires refusal with unchanged inventory before the harness removes that disk by its returned ID.
 
 | Checkpoint | Last event before SIGKILL |
 |---|---|
@@ -80,8 +80,13 @@ Use `--cuts` followed by one or more checkpoint names to select a subset. The op
 | running | Restored child running |
 | removed | Child removal confirmed |
 | disk_removed | Child writable disk removal confirmed |
+| lost_machine_remove | Child machine delete dispatched, receipt omitted |
+| lost_disk_remove | Child writable disk delete dispatched, receipt omitted |
+| lost_point_remove | Point delete dispatched before creating a child, receipt omitted |
 
 For a lost restore, the driver requires one additional machine with the expected run token, role, shape and boot disk. It may observe an existing start. It never resubmits the restore. A recovered receipt completes the original dispatch before any cleanup. Confirmed removals are excluded from the remaining cleanup plan.
+
+For each lost removal the test process checks the SDK response and deliberately omits the durable receipt. The harness kills the process, independently lists the surviving IDs twice and exercises the foreign disk guard if enabled. Recovery checks two full SDK snapshots against the exact expected survivors. Removing a Point must also release its frozen disk. Recovery completes the original journal command with `recovered=true` and `absent_reads=2`. A still-present target, inconsistent inventories or missing survivor blocks cleanup. This procedure only covers the sealed interruption boundaries above.
 
 A successful checkpoint stores the run token and exact receipt log in fork.sqlite. Each recovery first compares the log, then checks the live machine, disk, network and Point inventories twice. Any uncertainty requires private reconciliation. Do not discard the drill directory or rerun a failed mutation blindly.
 

@@ -56,27 +56,83 @@ def verify_native(work, prefix=None):
     return rows
 
 
-def sentinel_check(work, recover, *, fork=False):
-    """Add one foreign disk and require the recovery process to leave it alone."""
+def cli_env():
     env = dict(os.environ)
     env["VIRTAX_API"] = env["VIRTAX_API"].removeprefix("http://").removesuffix(":7400")
+    return env
+
+
+def unique(items):
+    obj = dict(items)
+    require(len(obj) == len(items), "duplicate inventory field")
+    return obj
+
+
+def inventory(env):
+    observed = {}
+    for kind in ("machine", "disk", "point", "network"):
+        raw = subprocess.check_output(["vx", kind, "list", "--json"], env=env,
+                                      stderr=subprocess.DEVNULL, timeout=30)
+        doc = json.loads(raw, object_pairs_hook=unique)
+        items = doc[kind + "s"]
+        require(set(doc) == {kind + "s"} and type(items) is list, "incomplete CLI inventory")
+        ids = [item["id"] for item in items]
+        require(all(isinstance(i, str) and i.strip() for i in ids)
+                and len(set(ids)) == len(ids), "invalid inventory identity")
+        observed[kind] = sorted(ids)
+    return observed
+
+
+def check_retained(initial, rows, cut):
+    """Check the retained set against committed IDs, including implicit Point disks."""
+    parent = rows[5]["machine"]
+    frozen = rows[9]["frozen_boot"]
+    disks = {rows[2]["disk"]}
+    point_removed = cut == "lost_point_remove"
+    if cut in ("lost_machine_remove", "lost_restore"):
+        disks.add(rows[11]["disk"])
+    if cut == "lost_restore":
+        require(len(initial["machine"]) == 2 and parent in initial["machine"],
+                "missing existing child")
+    else:
+        require(initial["machine"] == [parent], "unexpected machine inventory")
+    # Some vx versions omit frozen disks. A removed Point must leave neither ID.
+    disk_sets = (disks,) if point_removed else (disks, disks | {frozen})
+    require(set(initial["disk"]) in disk_sets
+            and initial["point"] == ([] if point_removed else [rows[8]["point"]])
+            and not initial["network"], "unexpected fork inventory")
+    if cut == "lost_machine_remove":
+        require(rows[14]["machine"] not in initial["machine"], "child still present")
+    elif cut == "lost_disk_remove":
+        require(rows[11]["disk"] not in initial["disk"], "child disk still present")
+    elif point_removed:
+        require(frozen not in initial["disk"], "frozen disk still present")
+
+
+def corroborate(work, rows, cut):
+    env = cli_env()
+    initial = inventory(env)
+    check_retained(initial, rows, cut)
+    repeat = inventory(env)
+    require(initial == repeat, "unstable pre-recovery inventory")
+    with (work / "retained.json").open("x") as output:
+        json.dump([initial, repeat], output)
+    return initial
+
+
+def sentinel_check(work, recover, *, fork=False, retained=None):
+    """Add one foreign disk and require the recovery process to leave it alone."""
+    env = cli_env()
 
     def vx(*args):
-        return json.loads(subprocess.check_output(["vx", *args, "--json"], env=env, stderr=subprocess.DEVNULL, timeout=60))
+        return json.loads(subprocess.check_output(["vx", *args, "--json"], env=env,
+                          stderr=subprocess.DEVNULL, timeout=60), object_pairs_hook=unique)
 
-    def inventory():
-        return {kind: sorted(item["id"] for item in vx(kind, "list")[kind + "s"])
-                for kind in ("machine", "disk", "point", "network")}
-
-    initial = inventory()
+    initial = inventory(env)
     if fork:
-        # Some CLI versions omit the frozen disk from the writable disk list.
         rows = [json.loads(row[3])["details"] for row in verify_native(work)]
-        disks = {rows[2]["disk"], rows[11]["disk"]}
-        require(len(initial["machine"]) == 2 and rows[5]["machine"] in initial["machine"]
-                and set(initial["disk"]) in (disks, disks | {rows[9]["frozen_boot"]})
-                and initial["point"] == [rows[8]["point"]] and not initial["network"],
-                "unexpected fork inventory")
+        check_retained(initial, rows, recover[-1])
+        require(initial == retained, "inventory changed before sentinel")
         reason = b"unexpected fork recovery inventory"
     else:
         require(len(initial["machine"]) == len(initial["disk"]) == 1
@@ -86,16 +142,16 @@ def sentinel_check(work, recover, *, fork=False):
     require(isinstance(sentinel, str) and sentinel.startswith("dsk_")
             and sentinel not in initial["disk"], "unconfirmed sentinel")
     (work / "sentinel-id").write_text(sentinel)
-    before = inventory()
+    before = inventory(env)
     require(before == {**initial, "disk": sorted(initial["disk"] + [sentinel])},
             "unexpected inventory after sentinel creation")
     refused = subprocess.run(recover, cwd=work, capture_output=True, timeout=90)
     require(refused.returncode == 1 and reason in refused.stderr,
             "missing foreign inventory refusal")
-    require(before == inventory(), "foreign inventory changed")
+    require(before == inventory(env), "foreign inventory changed")
     subprocess.run(["vx", "disk", "remove", sentinel], check=True, env=env,
-                   stdout=subprocess.DEVNULL, timeout=60)
-    require(initial == inventory(), "unexpected inventory after sentinel removal")
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    require(initial == inventory(env), "unexpected inventory after sentinel removal")
 
 
 def campaign(live, root, with_sentinel, lost):

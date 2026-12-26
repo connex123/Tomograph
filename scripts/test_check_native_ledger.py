@@ -249,6 +249,38 @@ class Ledger(unittest.TestCase):
             self.write(rows, restart=23)
             self.reject()
 
+    def test_lost_removal_receipts(self):
+        base = trace()
+        parent, child = base[-17:-13], base[-21:-17]
+        copy, boot, point, end = base[-7:-5], base[-5:-3], base[-3:-1], base[-1:]
+        for cut, rows, target, machines in (
+            (11, base[:10] + point + parent + boot + end, "id", 1),
+            (19, base[:16] + child + parent + copy + boot + point + end, "machine", 2),
+            (21, base[:16] + child + copy + parent + boot + point + end, "id", 2),
+        ):
+            with self.subTest(cut=cut):
+                self.write(rows, restart=cut+1)
+                self.reject()
+                receipt = rows[cut]
+                fields = dict(receipt["details"], recovered=True, absent_reads=2)
+                rows[cut] = dict(receipt, details=fields)
+                self.write(rows, restart=cut+1)
+                result = verify(self.path)
+                self.assertEqual((result["machines"], result["disks"], result["points"]),
+                                 (machines, machines, 1))
+                for key, bad in ((target, "foreign"), ("absent_reads", 1), ("absent_reads", 2.0),
+                                 ("absent_reads", True), ("recovered", 1), ("recovered", False)):
+                    altered = rows.copy()
+                    altered[cut] = dict(receipt, details={**fields, key: bad})
+                    self.write(altered, restart=cut+1)
+                    self.reject()
+                for wrong_restart in (cut, cut+2):
+                    self.write(rows, restart=wrong_restart)
+                    self.reject()
+                # Re-dispatching an already reconciled removal is forbidden.
+                self.write(rows[:cut+1] + [rows[cut-1], receipt] + rows[cut+1:], restart=cut+1)
+                self.reject()
+
     def test_correlated_tamper(self):
         self.write(trace("parallel", True), swap=True)
         self.reject()
