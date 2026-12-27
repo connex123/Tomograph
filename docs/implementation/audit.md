@@ -1,5 +1,7 @@
 # Engineering audit · release blocked
 
+**G5 template comparison at df91c0f.** [Three paired jobs](../runs/grading/#grading-from-a-clean-template) saved 30.6–32.2% of measured grading time across two pairs. All answers matched and 12 marker checks passed. Peak allocation doubled to four VMs plus a fifth disk for the template. Keep fresh grading as the default while testing earlier cleanup. Template trials require uninterrupted journals.
+
 **G5 seeded trials at ccde97a.** [Three fresh jobs](../runs/grading/#seeded-workloads-and-timing) exercised two pinned solutions on 27 case executions each. The repair passed all 27. The original failed 24. Test edits were rejected before execution. The first grader disk took a median 6.981 seconds to prepare. This experiment used fixed ordering on one host. Seeded grading currently requires uninterrupted journals. The recovery results below apply to the fixed profile.
 
 **G5 active recovery at 9e0de2e.** [Three live SIGKILL trials](../runs/grading/#interrupted-grading-with-live-vms) recovered ownership and completed cleanup after events 14, 15 and 19. Missing trial evidence withheld both rewards. The other two trials matched uninterrupted scores. This covers settled grading boundaries. Unknown provider outcomes, repeated interruptions during disposal and external reward delivery remain open.

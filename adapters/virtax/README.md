@@ -323,3 +323,14 @@ python3 infra/test_seeded_grade.py --root "$LAB_ROOT" --live-disposable "$LIVE" 
 Each invocation creates three independent jobs. Each job uses a new pair of inspection controls and two grading VMs. The default seeds are sampled without replacement from the nonzero unsigned 32-bit range. Pass `--seeds 1 42 317` to reproduce those particular workloads. Record the returned JSON and keep private receipts on the host. The live command requires Linux, procfs, private directories and a filesystem supporting the write-once grade store.
 
 This profile uses `batch/seeded-v1` and the same two trusted solutions. It requires uninterrupted journals for timing. If a run fails, preserve the private directory and reconcile the inventory. The fixed-profile recovery commands do not support seeded trials.
+
+### Compare fresh imports with a clean template
+
+Use the same build and exclusive lab as the seeded evaluation. Reserve capacity for four simultaneous grading VMs and five disks. Run only with the two trusted fixtures.
+
+```sh
+python3 infra/test_grade_startup.py --root "$LAB_ROOT" --live-disposable "$LIVE" \
+  --scanner "$SCANNER" --scanner-sha256 "$SCANNER_SHA256" --grader "$PWD/target/debug/tomo"
+```
+
+The command repeats the three published seeds. Each fresh handoff authorizes one comparison with two independent grading lifecycles and one template lifecycle. Each template guest must create a new marker on its writable root before the candidate runs. The second template pair runs in reverse order. All four pairs must agree on the answers and decisions. The wrapper writes one private `comparison.json` per successful job and emits the aggregate JSON on stdout. Keep the private journals for inspection. An interrupted campaign is incomplete and requires inventory reconciliation before a new run.

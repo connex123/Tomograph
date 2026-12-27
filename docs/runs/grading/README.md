@@ -8,7 +8,7 @@ The repair passed all 27 case executions. The original passed the three plain ba
 
 ![Measured checkpoint and grading intervals](intervals.svg)
 
-**The first grader disk dominated the grading lifecycle.** Its median import-to-ready time was 6.981 seconds, compared with 0.103 seconds for the second. The median grading lifecycle lasted 11.273 seconds from initial to final inventory observation. This excludes the two earlier inspection lifecycles. The original always ran first and the repair always ran second. The ordering prevents separating image reuse, storage state and position effects. A follow-up should alternate order and measure image preparation independently.
+**The first grader disk dominated the grading lifecycle.** Its median import-to-ready time was 6.981 seconds, compared with 0.103 seconds for the second. The median grading lifecycle lasted 11.273 seconds from initial to final inventory observation. This excludes the two earlier inspection lifecycles. The original always ran first and the repair always ran second. The ordering prevents separating image reuse, storage state and position effects. The [template comparison](#grading-from-a-clean-template) below measures preparation separately and reverses the second template pair.
 
 | Journal interval | Samples | Minimum | Median | Maximum |
 |---|---:|---:|---:|---:|
@@ -22,6 +22,26 @@ These intervals include driver work, journal writes and guest communication betw
 **Workloads.** Each seed keeps three fixed controls and adds six shuffled cases with 1, 3, 7, 13, 23 and 41 distinct IDs. Each case has as many retries as original entries. Every retry preserves its ID and value. Rust, the controller and the Python guest regenerate the same sequence. The grader counts each ID once. Seeds are public so reviewers can reproduce the exact workloads. They are unsuitable as hidden challenges.
 
 **Replay.** Run `cargo build --workspace --locked` then `python3 -m unittest discover -s scripts -p test_grade_seeded.py`. CI reconstructs all cases and answers, checks policy and grading decisions against synthetic receipt bindings, recomputes the timing summary and verifies the chart. Exact private receipt verification requires the lab journals. For a live repeat append `--seeds 2185029208 1096460911 2219781459` to the benchmark command.
+
+## Grading from a clean template
+
+[Recorded timings and answers](startup-021.json) · [Tested revision](https://github.com/connex123/Tomograph/commit/df91c0f67ffccc98a7442fbe8ad568e5f3fc3eab) · [Repeat the comparison](../../../adapters/virtax/README.md#compare-fresh-imports-with-a-clean-template)
+
+**One never-booted template saved a median 6.453 seconds across two grading pairs.** Each row compares four sequential guest trials on the same Linux host running Virtax 0.1.21. The fresh path sums two independent grading lifecycles. The template path includes the initial import, four writable copies, VM startup, execution and teardown in a single lifecycle. Both measure from initial to final inventory observation and exclude inspection, host-side evaluation and gaps between lifecycles.
+
+| Seed | Template ran | Fresh | Template | Time saved | Reduction |
+|---|---|---:|---:|---:|---:|
+| 2185029208 | First | 21.231 s | 14.404 s | 6.826 s | 32.2% |
+| 1096460911 | Second | 20.830 s | 14.466 s | 6.364 s | 30.6% |
+| 2219781459 | Third | 20.386 s | 13.933 s | 6.453 s | 31.7% |
+
+Deltas use unrounded microseconds. The median first import for a fresh pair took 6.224 s and the second took 99.7 ms. The template import took 6.726 s at the median and its copies took 16.6 ms each. Median VM startup stayed near 1.02 s and execution near 0.75 s on both paths. The experiment varies lifecycle grouping as well as disk preparation, so it cannot attribute all savings to copying.
+
+Each seed used a new handoff. The two fresh pairs ran original then repair. The template ran original, repair, repair, original. Every pair matched the earlier seeded answers and verdicts. All three edited-test controls were rejected before grading. Each of the 12 copy guests exclusively created and read back a marker on its root before running the fixture as UID 65534. This checks for inherited marker files only. It cannot establish general isolation.
+
+**Capacity tradeoff.** Earlier VMs stay alive through the final trial. The template path peaks at four VMs and five disks versus two VMs and two disks. Keep this experiment opt-in. The next comparison should retire each pair before allocating its successor and measure peak resource use. These three jobs on one exclusive host do not establish production throughput.
+
+The public file retains one matching pair per seed and the timestamps for all nine grading lifecycles. Run `python3 -m unittest discover -s scripts -p test_grade_startup.py` after building the CLI to recompute the summary and compare against the earlier seeded records. Full journals stay private.
 
 ## Isolated grading on Virtax 0.1.21
 

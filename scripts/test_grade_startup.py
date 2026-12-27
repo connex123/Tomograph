@@ -58,3 +58,21 @@ class Startup(unittest.TestCase):
             runs[0]["elapsed_us"]["first"][4] = bad
             with self.assertRaises(RuntimeError):
                 startup.summary(runs)
+
+    def test_published_campaign(self):
+        root = Path(__file__).resolve().parents[1]/"docs/runs/grading"
+        data, previous = [json.loads((root/name).read_bytes(), object_pairs_hook=live.unique)
+                          for name in ("startup-021.json", "seeded-021.json")]
+        self.assertEqual(data["schema"], "tomo.grade-startup.v1")
+        self.assertEqual(data["scanner_sha256"], previous["scanner_sha256"])
+        self.assertEqual(startup.bench.compact(data["summary_us"]),
+                         startup.bench.compact(startup.summary(data["runs"])))
+        for run, reference in zip(data["runs"], previous["runs"], strict=True):
+            for name in ("seed", "decisions", "tamper"):
+                self.assertEqual(startup.bench.compact(run[name]), startup.bench.compact(reference[name]))
+            self.assertEqual(run["isolation_checks"], 4)
+            self.assertEqual(run["cli_empty_reads"], 10)
+            self.assertRegex(run["handoff_sha256"], r"^[0-9a-f]{64}$")
+            self.assertNotEqual(run["handoff_sha256"], reference["handoff_sha256"])
+            expected = [dict(t, handoff_sha256=run["handoff_sha256"]) for t in reference["trials"]]
+            self.assertEqual(startup.bench.compact(run["trials"]), startup.bench.compact(expected))

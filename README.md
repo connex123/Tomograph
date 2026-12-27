@@ -2,7 +2,7 @@
 
 **[Open the offline judge walkthrough](docs/demo/index.html)** · [Demo guide](docs/demo/) · [Resource admission trials](docs/runs/admission/)
 
-[Virtax 0.1.21 qualification and storage comparison](docs/runs/virtax-021/) · [Live Inspector checkpoint comparison](docs/runs/inspection/) · [Isolated grading and tamper controls](docs/runs/grading/#isolated-grading-on-virtax-0121) · [Seeded benchmarks](docs/runs/grading/#seeded-workloads-and-timing)
+[Virtax 0.1.21 qualification and storage comparison](docs/runs/virtax-021/) · [Live Inspector checkpoint comparison](docs/runs/inspection/) · [Isolated grading and tamper controls](docs/runs/grading/#isolated-grading-on-virtax-0121) · [Seeded benchmarks](docs/runs/grading/#seeded-workloads-and-timing) · [Template comparison](docs/runs/grading/#grading-from-a-clean-template)
 
 [Rust worker results and reset control](docs/runs/proof/) · [Reproduce on Virtax](adapters/virtax/PROOF.md)
 
