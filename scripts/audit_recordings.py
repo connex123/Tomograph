@@ -1,0 +1,104 @@
+"""Verify five recorded reviewer drills together without a live lab."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from infra import test_branch_grade as branch
+
+RECORDINGS = {
+    "review": "c050ce5a59af768df8073a4e7e4304c27aed059ca0c2b0e790455f31f675c987",
+    "active": "77898a8e079573dc96e1e08e366a79f19f2e3a8fd55eba8da9d7056843f5f616",
+    "removal": "1a4ac99419696bf48e511a4e2fd75709e512560e957807440c60f7460f7ee588",
+    "capture": "035e42cf644dda7d185d83b8156fbc8fbd1c1764ad0272502ec3330f4d86a7ad",
+    "inspection": "92b91e7dcb9c790515cf99a3fda57cd2a6f2db39647c3fae758a08bd46017cec",
+}
+PINS = ("21607ea668593fed464d241f083b74b2d8289337707aadf30c9fdf839d7f9e38",
+        "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744")
+
+
+def verify(name, root=ROOT):
+    base = root/"docs/runs/branch-grade"
+    raw = (base/(name+".json")).read_bytes()
+    branch.require(hashlib.sha256(raw).hexdigest() == RECORDINGS[name], "unreviewed recording")
+    bundle = json.loads(raw, object_pairs_hook=branch.live.unique)
+    inputs = base/("challenges.hex" if name == "review" else name+".hex")
+    pair = bytes.fromhex(inputs.read_text())
+    challenges = branch.checked_challenges((pair[:32], pair[32:]))
+    summary = branch.replay(bundle, root/"target/debug/tomo", challenges, PINS)
+    return bundle, challenges, summary
+
+
+def check_freshness(seen, bundle, challenges):
+    """Nonces repeat within a fork by design. Reject reuse across forks or recordings."""
+    def remember(values, label):
+        branch.require(seen.isdisjoint(values), "reused "+label)
+        seen.update(values)
+
+    for key in ("positive", "negative", "grade"):
+        rows = bundle[key]
+        remember({rows[0]["details"]["run_token"]}, "run token")
+        if key != "grade":
+            remember({branch.details(rows, "prepared")[0]["marker"]}, "marker")
+            remember({q["nonce"] for q in branch.details(rows, "query")}, "nonce")
+    for value in challenges:
+        remember({value.hex()}, "reviewer input")
+
+
+def audit(root=ROOT):
+    seen, results = set(), []
+    for name in RECORDINGS:
+        try:
+            bundle, challenges, summary = verify(name, root)
+            check_freshness(seen, bundle, challenges)
+            expected = [str(sum(dict(case).values())) for case in branch.ledger.seeded_cases(summary["seed"])]
+            scores = {trial["side"]: sum(a == b for a, b in zip(trial["answers"], expected, strict=True))
+                      for trial in branch.details(bundle["grade"], "grade_trial")}
+            restarts = {}
+            for key in ("positive", "negative"):
+                index = branch.restart_index(bundle[key])
+                if index is not None:
+                    restarts[key] = [index + 1]
+            if "grade_restart" in bundle:
+                restart = bundle["grade_restart"]
+                restarts["grade"] = [restart["first_event"]]
+                if "resume" in restart:
+                    restarts["grade"].append(restart["resume"]["first_event"])
+            results.append(dict(name=name, sha256=RECORDINGS[name], restarts=restarts,
+                                events=sum(len(bundle[k]) for k in ("positive", "negative", "grade")),
+                                replies=summary["challenge_replies_verified"], cases=len(expected),
+                                scores=scores, test_edit=summary["tamper"]["reason"]))
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            raise RuntimeError(f"{name} failed verification ({exc})") from exc
+    return dict(schema="tomo.recording-audit.v1", recordings=results,
+                events=sum(r["events"] for r in results), replies=sum(r["replies"] for r in results))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="emit a machine-readable report")
+    args = parser.parse_args()
+    if not (ROOT/"target/debug/tomo").is_file():
+        parser.error("build the grader first with cargo build --locked -p tomo")
+    try:
+        report = audit()
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from None
+    if args.json:
+        print(json.dumps(report, sort_keys=True))
+        return
+    print("Recording    Original  Repair  Test edit         Restart events")
+    for row in report["recordings"]:
+        events = ", ".join(f"{k} {n}" for k, nums in row["restarts"].items() for n in nums)
+        print(f"{row['name']:12} {row['scores']['left']}/{row['cases']}       "
+              f"{row['scores']['right']}/{row['cases']}     {row['test_edit']:17} {events or 'none in journals'}")
+    print(f"Verified {report['events']} recorded events and {report['replies']} challenge replies.")
+    print("Offline consistency only. Host identity and live inventory require independent checks.")
+
+
+if __name__ == "__main__":
+    main()

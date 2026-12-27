@@ -6,6 +6,20 @@
 
 The review at `379beae` found 6 local deliverables, 3 scoped live demonstrations, 21 partial implementations and 5 open tickets. These labels describe component evidence. Each release gate retains its dependencies.
 
+## Recording audit
+
+[The offline audit](../../scripts/audit_recordings.py) checks the five challenge-backed recordings from publication recovery through interrupted inspection. The earlier `run.json` lacks public challenges and stays outside this count. Each replay checks the pinned recording, worker and scanner hashes, the challenge responses, the journal order and the Rust grading decisions. The audit rejects repeated run tokens, markers, reviewer inputs and cross-fork nonce reuse. The protocol deliberately repeats a question across machines within a fork.
+
+Restart numbers identify the first event in each new writer generation. The publication drill has no writer transition in its journals. The other four recordings cover grade event 16, grade events 16 and 19, both forks at event 57 and both forks at event 70. These are repeated trials of one trusted fixture. The recordings cannot establish independent host identity, real-time inventory or behavior on new workloads.
+
+### Recovery review after `c047345`
+
+- A guest sampling failure during resume could trigger cleanup of retained resources. [The driver](../../adapters/virtax/src/bin/live/platform.rs) now checks the retained inspector before admitting the lab to cleanup. Failed admission can leave resources running. Preserve the job and reconcile ownership before manual intervention.
+- [The operator](../../infra/branch_capture.py) checks the open lock and report descriptors. It refuses to recreate a deleted report or append to a changed report after inventory checks.
+- [Python replay](../../infra/test_branch_grade.py) previously ignored artifact pins if challenges were omitted. Supplying either now requires both. The CLI limits replay input to 2 MiB.
+
+These changes have regression coverage using recorded and simulated inputs. A new live guest failure drill remains outstanding.
+
 ## Engineering evidence by revision
 
 **Independent inspections at `6e25b80`.** Both forks [resumed after event 69](../runs/branch-grade/inspection.md). Each second writer imported only the second inspector. Both pairs of scans agreed, and the test edit was rejected before trial. A crash during a scan remains open.

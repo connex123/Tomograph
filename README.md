@@ -1,10 +1,25 @@
 # Tomograph
 
+Tomograph records what changes when you fork a running Virtax machine. Follow a retry bug from memory through two independent disk inspections to a clean grading VM.
+
+## Verify five recorded recovery drills
+
+On Linux with Rust and Python 3.10+, run these commands from the repository root. Replay uses the public test challenges and needs no cloud credentials.
+
+```sh
+cargo build --locked -p tomo
+python3 scripts/audit_recordings.py
+```
+
+Expect 1,530 events and 80 verified replies. Each drill uses the same nine cases. The original passes one and the repair passes all nine. A protected test edit is rejected before execution. Add `--json` for scores, recording hashes and restart events. [What this verifies](docs/implementation/audit.md#recording-audit)
+
+## Explore the evidence
+
 **[Download the offline inspection replay](https://github.com/connex123/Tomograph/raw/refs/heads/main/docs/demo/inspection.html)** · [Verify the 306 events](docs/runs/branch-grade/inspection.md)
 
 **[Replay the live fork-to-grade experiment](docs/runs/branch-grade/)** · [Verify reviewer challenges](docs/runs/branch-grade/review.md) · [Recover two live graders after SIGKILL](docs/runs/branch-grade/active.md)
 
-Original 1/9, repair 9/9, test edit rejected before execution. [Resume inspection from captured siblings](docs/runs/branch-grade/capture.md). [Replay two crashes and a lost removal reply](docs/runs/branch-grade/removal.md).
+[Resume inspection from captured siblings](docs/runs/branch-grade/capture.md). [Replay two crashes and a lost removal reply](docs/runs/branch-grade/removal.md).
 
 **[Open the offline judge walkthrough](docs/demo/index.html)** · [Demo guide](docs/demo/) · [Resource admission trials](docs/runs/admission/)
 
