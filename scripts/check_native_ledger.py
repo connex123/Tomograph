@@ -724,8 +724,14 @@ def _verify(path, *, branch_prefix=False):
 
 def verify_branch_prefix(path: Path) -> list:
     """Check the settled 56- or 69-event prefix under the caller's exclusive lab lock."""
+    return branch_snapshot(path)[0]
+
+
+def branch_snapshot(path: Path) -> tuple[list, int]:
+    """Return committed events and the current writer fence from one SQLite snapshot."""
     try:
-        return _verify(Path(path), branch_prefix=True)[1]
+        counts, rows, _ = _verify(Path(path), branch_prefix=True)
+        return rows, counts["generations"]
     except (OSError, sqlite3.Error, LookupError, ValueError, TypeError, RecursionError, OverflowError):
         raise ValueError("branch prefix verification failed") from None
 

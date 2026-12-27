@@ -58,6 +58,20 @@ capture_job --resume-capture "$JOB" --interrupt-inspection
 capture_job --resume-capture "$JOB" > recovered.json
 ```
 
+## Check before retrying
+
+After either deliberate interruption or a refused admission, use the same shell function and private inputs.
+
+```sh
+capture_job --resume-capture "$JOB" --check-only
+```
+
+This command holds the lab lock, checks the job identity, verifies the private journal and eight challenge replies on the pending fork, checks the empty report and compares two CLI inventory reads. It reads the committed journal and writer generation again after inventory. It never launches the driver, acquires a writer generation or requests a grade.
+
+The result identifies the pending arm and the count of committed events. Expect 56 before inspection or 69 after the first completed scan. If the first restart acquired generation 2 and failed before writing, the next successful writer must use generation 3. The operator checks that exact transition before handing the result to grading.
+
+A successful check is a snapshot. Only the live driver checks the full provider graph and retained guest devices. Keep the lock discipline and resolve any guest failure before retrying. The check leaves retained resources running and billable.
+
 A job with a grade request is no longer eligible for capture recovery. For completed journals use [offline reconstruction](review.md#recover-an-interrupted-publication). Preserve the evidence if verification fails. Do not force an earlier restart or remove resources based on names alone.
 
 The resume command detects the boundary automatically. Recovery here covers one interruption per fork between completed scans. A crash partway through a scan, a lost capture receipt, repeated interruptions of the same fork and untrusted workloads remain outside this drill.

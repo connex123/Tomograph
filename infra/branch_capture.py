@@ -62,20 +62,28 @@ def retained(rows, env):
             and live.inventory(env) == observed, "retained capture inventory mismatch")
 
 
+def check_retained(work, prefix, env):
+    """Check the interrupted operator files and two provider inventory reads."""
+    report = work/"report.json"
+    live.private(report)
+    prior_report = report.stat()
+    require(prior_report.st_size == 0, "unexpected prior report")
+    retained(prefix, env)
+    log = work/"resume.log"
+    if os.path.lexists(log):
+        live.private(log)
+    return prior_report
+
+
 def drive(work, lock, env, command, secret, prefix=None):
     resuming = prefix is not None
     report = work/"report.json"
     prior_report = None
     if resuming:
-        live.private(report)
-        prior_report = report.stat()
-        require(prior_report.st_size == 0, "unexpected prior report")
-        retained(prefix, env)
+        prior_report = check_retained(work, prefix, env)
     else:
         require(not any(live.inventory(env).values()), "lab is not empty")
     log = work/("resume.log" if resuming else "driver.log")
-    if resuming and os.path.lexists(log):
-        live.private(log)
     mode = "ab" if resuming else "xb"
     with private_open(report, mode, prior_report=prior_report) as out, private_open(log, mode) as err:
         done = subprocess.run(command, cwd=work, input=secret, stdout=out, stderr=err,

@@ -572,6 +572,40 @@ mod tests {
         json!({"stage":stage,"action":action,"details":{"role":role}})
     }
     #[test]
+    fn refused_branch_admission_advances_only_the_fence() {
+        let bundle: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/branch-grade/inspection.json"
+        ))
+        .unwrap();
+        for arm in ["positive", "negative"] {
+            let rows = bundle[arm].as_array().unwrap();
+            for cut in [56, 69] {
+                with_ledger(|mut n, f, db, log, id| {
+                    for row in &rows[1..cut] {
+                        n.record(f, row.clone()).unwrap();
+                    }
+                    drop(n);
+                    let raw = fs::read_to_string(log).unwrap();
+                    let refused = Native::at(db, id, "endpoint", Some(&raw)).unwrap();
+                    assert!(refused.settled());
+                    assert_eq!(refused.run.generation(), 2);
+                    drop(refused);
+                    let mut retry = Native::at(db, id, "endpoint", Some(&raw)).unwrap();
+                    assert_eq!(retry.run.generation(), 3);
+                    assert_eq!(retry.restore_dispatches().unwrap(), 3);
+                    assert_eq!(fs::read_to_string(log).unwrap(), raw);
+                    let mut next = rows[cut].clone();
+                    next.as_object_mut().unwrap().remove("writer_generation");
+                    retry.record(f, next).unwrap();
+                    let events = retry.db.events_after(&retry.run, 0).unwrap();
+                    assert_eq!(events.last().unwrap().generation, 3);
+                    assert!(events.iter().all(|e| e.generation != 2));
+                });
+            }
+        }
+    }
+
+    #[test]
     fn reverse_receipts_and_divergent_projections() {
         with_ledger(|mut n, f, db, log, id| {
             for role in ["a", "b"] {

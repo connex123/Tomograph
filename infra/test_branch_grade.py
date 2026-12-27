@@ -138,12 +138,13 @@ def collect_grade(work):
     return checked_report(work, counts, rows, None), None
 
 
-def collect_arm(work, secret, expected, prefix=None):
+def collect_arm(work, secret, expected, snapshot=None):
     counts, rows, writers = ledger.verify_writers(work)
-    if prefix is not None:
+    if snapshot is not None:
+        prefix, fence = snapshot
         require(bench.compact(rows[:len(prefix)]) == bench.compact(prefix)
-                and len(writers) == 2 and writers[1][0] == len(prefix) + 1,
-                "capture evidence changed or no new writer")
+                and writers == [(1, 1), (len(prefix) + 1, fence + 1)],
+                "capture evidence changed or unexpected writer generation")
     require([i for i, _ in writers] in ([1], [1, 57], [1, 70]) and writers[-1][1] == counts["generations"],
             "invalid inspection restart")
     public = checked_report(work, counts, rows, secret)
@@ -336,15 +337,20 @@ def recover(args, challenges, driver=None, *, disconnect=False):
 
 
 def verified_prefix(path, secret, expected, name):
-    prefix = ledger.verify_branch_prefix(path)
+    prefix, fence = ledger.branch_snapshot(path)
+    require(fence < 2**63 - 1, "writer generation exhausted")
     check_answers(prefix, secret)
     check_pins(prefix, expected)
     require(details(prefix, "branch_plan")[0]["tamper"] is (name == "negative"),
             "wrong interrupted control")
-    return prefix
+    return prefix, fence
 
 
 def run(args, challenges):
+    check_only = getattr(args, "check_only", False)
+    if check_only:
+        require(args.resume_capture and not (args.interrupt_inspection or args.interrupt_capture
+                                             or args.interrupt_grade), "check requires a pending capture")
     root = args.root.resolve(strict=True)
     live.private(root, directory=True)
     env = live.cli_env()
@@ -372,9 +378,18 @@ def run(args, challenges):
         for (name, side), secret in zip((("positive", "grade"), ("negative", "tamper")),
                                         challenges, strict=True):
             path = job/name
-            prefix = None
+            snapshot = None
             if pending == name:
-                prefix = verified_prefix(path, secret, expected, name)
+                snapshot = verified_prefix(path, secret, expected, name)
+                prefix, fence = snapshot
+                if check_only:
+                    prior = branch_capture.check_retained(path, prefix, env)
+                    with branch_capture.private_open(path/"report.json", "rb", prior_report=prior):
+                        require(bench.compact(verified_prefix(path, secret, expected, name))
+                                == bench.compact(snapshot), "capture changed during inventory")
+                    return dict(schema="tomo.capture-check.v1", arm=name, events=len(prefix),
+                                generation=fence, next_generation=fence+1, inventory_reads=2,
+                                challenge_replies_verified=8, published=False)
                 flag = "--resume-inspection-" if len(prefix) == 69 else "--resume-branch-"
                 branch_capture.drive(path, lock, env, [binary, flag+side, *artifacts],
                                      secret, prefix)
@@ -384,13 +399,13 @@ def run(args, challenges):
                 if args.interrupt_capture or args.interrupt_inspection:
                     flag = "--interrupt-inspection-" if args.interrupt_inspection else "--interrupt-branch-"
                     branch_capture.drive(path, lock, env, [binary, flag+side, *artifacts], secret)
-                    prefix = verified_prefix(path, secret, expected, name)
+                    prefix, _ = verified_prefix(path, secret, expected, name)
                     require(len(prefix) == (69 if args.interrupt_inspection else 56), "wrong interruption")
                     schema = "tomo.inspection-interrupted.v1" if args.interrupt_inspection else "tomo.capture-interrupted.v1"
                     return dict(schema=schema, arm=name, published=False)
                 live.execute(root, lock, env, [binary, "--live-branch-"+side, *artifacts],
                              secret, work=path)
-            rows = collect_arm(path, secret, expected, prefix)
+            rows = collect_arm(path, secret, expected, snapshot)
             require(details(rows, "branch_plan")[0]["tamper"] is (name == "negative"),
                     "wrong capture control")
             arms.append(rows)
@@ -417,6 +432,8 @@ def main():
     mode.add_argument("--recover", metavar="JOB", help="offline publication from closed journals")
     mode.add_argument("--resume-grade", metavar="JOB", help="clean up two retained seeded graders")
     parser.add_argument("--resume-capture", metavar="JOB", help="continue a captured fork into inspection")
+    parser.add_argument("--check-only", action="store_true",
+                        help="verify pending capture evidence and CLI inventory without starting a driver")
     cut = parser.add_mutually_exclusive_group()
     cut.add_argument("--interrupt-inspection", action="store_true", help="kill after the next first scan")
     cut.add_argument("--interrupt-capture", action="store_true", help="kill after the next sibling pair")
@@ -433,6 +450,8 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     args.grader = args.grader.resolve(strict=True)
+    if args.check_only and (not args.resume_capture or args.interrupt_capture or args.interrupt_inspection):
+        parser.error("--check-only requires --resume-capture without interruption flags")
     if args.resume_capture is not None or args.interrupt_capture or args.interrupt_inspection:
         if not args.live_disposable or not args.review_stdin or args.interrupt_grade:
             parser.error("capture recovery requires --live-disposable and --review-stdin without --interrupt-grade")

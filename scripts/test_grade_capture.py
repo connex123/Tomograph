@@ -1,10 +1,12 @@
 """Resume both sibling pairs with real private journals and a simulated provider."""
 from argparse import Namespace
+from contextlib import closing
 from copy import deepcopy
 import json
 import os
 from pathlib import Path
 import signal
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -63,9 +65,14 @@ class CaptureRecovery(unittest.TestCase):
                                       disk=sorted(r["disk"] for r in branch.details(prefix, "disk_ready")),
                                       point=sorted(r["point"] for r in points), network=[])
                 return Namespace(returncode=-signal.SIGKILL)
+            if getattr(self, "refuse", False):
+                # Native::open took the fence but guest admission wrote no events.
+                self.advance_fence(cwd)
+                return Namespace(returncode=1)
             if getattr(self, "mismatch", False):
                 branch.details(rows, "file_check")[1]["files"]["right"]["bytes_read"] += 1
-            fixtures.write_fixture(cwd, rows, restart=70 if self.inspected else 57)
+            start = 70 if self.inspected else 57
+            fixtures.write_fixture(cwd, rows, restart=start, again=start if getattr(self, "retry", False) else None)
         self.inventory = self.empty
         stdout.write(branch.live._encode(dict(schema="tomo.files.v2", inventory_empty=True,
                                               rounds=branch.details(rows, "file_check"))))
@@ -79,6 +86,68 @@ class CaptureRecovery(unittest.TestCase):
         report.touch(mode=0o600)
         report.write_bytes(branch.live._encode(dict(schema="tomo.grade.v2", inventory_empty=True,
                                                    trials=branch.details(rows, "grade_trial"))))
+
+    def advance_fence(self, path):
+        with closing(sqlite3.connect(path/"native.sqlite")) as db:
+            db.execute("UPDATE runs SET generation=generation+1")
+            db.commit()
+
+    def check(self):
+        args = deepcopy(self.args)
+        args.check_only = True
+        args.interrupt_inspection = args.interrupt_capture = False
+        return branch.run(args, self.secrets)
+
+    def test_refused_admission_then_retry_on_each_fork(self):
+        count = 69 if self.inspected else 56
+        for name in ("positive", "negative"):
+            path = self.job/name
+            prefix = (path/"lab.jsonl").read_bytes()
+            inventory = deepcopy(self.inventory)
+            self.refuse = True
+            with self.assertRaisesRegex(RuntimeError, "inspection resume failed"):
+                branch.run(self.args, self.secrets)
+            self.refuse = False
+            before = list(self.commands)
+            for _ in range(2):
+                self.assertEqual(self.check(), dict(schema="tomo.capture-check.v1", arm=name,
+                                 events=count, generation=2, next_generation=3, inventory_reads=2,
+                                 challenge_replies_verified=8, published=False))
+            self.assertEqual(self.commands, before)
+            self.assertEqual(self.inventory, inventory)
+            self.assertEqual((path/"lab.jsonl").read_bytes(), prefix)
+            self.assertEqual((path/"report.json").read_bytes(), b"")
+            self.assertFalse((self.job/"request.json").exists())
+            self.assertFalse((self.job/"bundle.json").exists())
+            self.retry = True
+            if name == "negative":
+                self.args.interrupt_inspection = self.args.interrupt_capture = False
+            bundle = branch.run(self.args, self.secrets)
+        for name in ("positive", "negative"):
+            self.assertEqual(bundle[name][count]["writer_generation"], 3)
+        self.assertEqual(branch.replay(bundle, CLI), bundle["summary"])
+        self.args.recover = self.job.name
+        self.assertEqual(branch.recover(self.args, self.secrets), bundle)
+
+    def test_stale_completed_writer_cannot_grade(self):
+        self.advance_fence(self.job/"positive")
+        self.assertEqual(self.check()["next_generation"], 3)
+        # Simulate a driver returning internally consistent generation-2 evidence.
+        with self.assertRaisesRegex(RuntimeError, "unexpected writer generation"):
+            branch.run(self.args, self.secrets)
+        self.assertFalse((self.job/"request.json").exists())
+        self.assertFalse((self.job/"negative").exists())
+
+    def test_preflight_refuses_fence_drift(self):
+        def changed(env):
+            self.advance_fence(self.job/"positive")
+            return self.inventory
+
+        with patch.object(branch.live, "inventory", side_effect=changed):
+            with self.assertRaisesRegex(RuntimeError, "capture changed"):
+                self.check()
+        self.assertEqual(len(self.commands), 1)
+        self.assertFalse((self.job/"positive"/"resume.log").exists())
 
     def test_double_resume_and_replay(self):
         result = branch.run(self.args, self.secrets)

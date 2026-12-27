@@ -20,6 +20,10 @@ Restart numbers identify the first event in each new writer generation. The publ
 
 These changes have regression coverage using recorded and simulated inputs. A new live guest failure drill remains outstanding.
 
+## Retrying refused inspection admission
+
+The [operator check](../runs/branch-grade/inspection.md#check-before-retrying) reads the pending writer generation from the same SQLite snapshot as the events. The completed journal must advance exactly one generation from that observation. This catches a stale but internally consistent journal before grading. Tests cover the 56- and 69-event boundaries on both forks, including a refused writer that emits no events. They use the native SQLite journal and a simulated provider. Live failure injection and recovery during an unfinished scan remain open.
+
 ## Engineering evidence by revision
 
 **Independent inspections at `6e25b80`.** Both forks [resumed after event 69](../runs/branch-grade/inspection.md). Each second writer imported only the second inspector. Both pairs of scans agreed, and the test edit was rejected before trial. A crash during a scan remains open.
