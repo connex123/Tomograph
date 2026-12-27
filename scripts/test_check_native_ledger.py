@@ -246,6 +246,45 @@ def proof(reset, *, probe=False, cold_final=False):
     return rows + base[34:]
 
 
+def branch_inspection(tamper=False):
+    """Continuity fixture for the private challenge bytes(range(32))."""
+    base = proof(False, cold_final=True)
+    rows = base[:47]  # through cold_final
+    rows[7]["details"]["n"] = 317
+    if tamper:
+        rows[7]["details"]["marker"] = "d"*32
+    for row in rows:
+        if row["action"] in ("query", "cold_final"):
+            details = row["details"]
+            response = details["response"]
+            if tamper:
+                response["marker"] = "d"*32 + response["marker"][32:]
+                details["nonce"] = ("6" if details["nonce"] == "1"*64 else "7")*64
+            response["n"] = 317
+            if response["status"] == "ready":
+                total = 50403 + response["marker"].endswith("-A")
+                challenge = bytes(range(32)) + bytes.fromhex(details["nonce"])
+                response["sum"] = total
+                response["digest"] = hashlib.sha256(
+                    b"tomograph/worker/v1"+challenge+total.to_bytes(8, "big")).hexdigest()
+    scans = file_inspection(scoped=True, tamper=tamper)
+    rows.append(dict(stage="observed", action="branch_plan",
+                     details=dict(worker_sha256="cd"*32, scanner_sha256="ab"*32, tamper=tamper)))
+    for role, side, start in (("a", "left", 7), ("b", "right", 10)):
+        machine = "private-m-"+role
+        file = scans[25]["details"]["files"][side]
+        ready = dict(role=role, machine=machine, side=side, source_sha256=file["source_sha256"],
+                     test_sha256=hashlib.sha256(file["test"].encode()).hexdigest())
+        rows.append(dict(stage="observed", action="branch_ready", details=ready))
+        for row in scans[start:start+3]:
+            if row["action"] == "capture":
+                row["details"]["parent"] = machine
+            rows.append(row)
+    # Both Inspectors precede reverse teardown by resource kind.
+    return (rows + scans[13:47] + base[47:67] + scans[51:63] + base[67:77]
+            + scans[65:69] + base[77:])
+
+
 def protected_pair(reverse=False):
     rows = trace("parallel", reverse)
     rows[19]["details"]["recovered"] = True

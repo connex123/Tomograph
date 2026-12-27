@@ -1,6 +1,7 @@
 //! Operator-only smoke experiment on a disposable, exclusive Virtax lab.
 mod admission;
 mod attachment;
+mod branch;
 mod candidates;
 mod file_probe;
 mod fork;
@@ -202,6 +203,20 @@ async fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let result = if let Some(n) = batch(&args) {
         run(n).await
+    } else if let [flag, worker, pin, scanner, scan_pin] = args.as_slice()
+        && matches!(
+            flag.as_str(),
+            "--live-branch-grade" | "--live-branch-tamper"
+        )
+    {
+        branch::run(
+            worker,
+            pin,
+            scanner,
+            scan_pin,
+            flag == "--live-branch-tamper",
+        )
+        .await
     } else if args == ["--live-grade"] {
         grade::run(grade::Profile::Fixed, None).await
     } else if args == ["--live-seeded-grade"] {

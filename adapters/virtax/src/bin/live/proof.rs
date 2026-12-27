@@ -40,15 +40,25 @@ async fn query(lab: &mut Lab, id: &str, nonce: &str) -> Result<()> {
     )
 }
 
-async fn exercise(
+#[derive(PartialEq)]
+pub(super) enum Mode {
+    Control,
+    Reset,
+    Branch,
+}
+
+pub(super) async fn exercise(
     lab: &mut Lab,
     n: u32,
     bytes: Vec<u8>,
-    reset: bool,
+    mode: Mode,
     secret: [u8; 32],
-) -> Result<Value> {
+) -> Result<(Value, [String; 2])> {
     let parent = lab.parent(worker::START).await?;
     worker::install(lab, &parent, bytes).await?;
+    if mode == Mode::Branch {
+        super::file_probe::write(lab, &parent, "left", false).await?;
+    }
     let marker = hex(&random()?[..16]);
     worker::call(
         lab,
@@ -78,7 +88,7 @@ async fn exercise(
     lab.record("observed", "write_b", json!({"machine":b}))?;
     let d = lab.child("D", true, "").await?;
     let sum = u64::from(n) * (u64::from(n) + 1) / 2;
-    if reset {
+    if mode == Mode::Reset {
         let probe = random()?;
         let before = worker::call(lab, &a, &["query", &hex(&probe)], vec![]).await?;
         if before
@@ -109,11 +119,28 @@ async fn exercise(
     if cold != json!({"n":n,"status":"empty","marker":marker,"sum":null,"digest":null}) {
         return Err("cold control changed after writes".into());
     }
-    Ok(
+    Ok((
         json!({"schema":"tomograph/continuity/v1","source":"recorded","n":n,
         "marker":marker,"nonces":[hex(&first),hex(&second)],"expired_waits":0,
         "expected":[answer(&secret,&first,sum),answer(&secret,&second,sum),answer(&secret,&second,sum+1)]}),
-    )
+        [a, b],
+    ))
+}
+
+// The live continuity transcript ends at cold_final. Subsequent Point
+// captures belong to the file inspection. Only use the actual closing
+// inventory from the shared run, and preserve every observation index.
+pub(super) fn verify_branch(out: Value, trace: &[Value]) -> Result<()> {
+    let end = trace
+        .iter()
+        .position(|e| e["action"] == "branch_plan")
+        .ok_or("missing branch plan")?;
+    if end == 0 || trace[end - 1]["action"] != "cold_final" {
+        return Err("missing cold control".into());
+    }
+    let mut prefix = trace[..end].to_vec();
+    prefix.push(trace.last().ok_or("missing final inventory")?.clone());
+    export(out, &prefix, false).map(|_| ())
 }
 
 // Use one-based positions in the synced journal. An ID reused across
@@ -213,7 +240,7 @@ fn export(mut out: Value, trace: &[Value], reset: bool) -> Result<Value> {
 
 // Reviewers can independently compute all three answers. Require one exact
 // binary frame and EOF before any provider access. Never log the payload.
-fn challenge(mut input: impl Read) -> Result<[u8; 32]> {
+pub(super) fn challenge(mut input: impl Read) -> Result<[u8; 32]> {
     let mut value = [0; 32];
     let invalid = "expected a 32-byte review challenge";
     input.read_exact(&mut value).map_err(|_| invalid)?;
@@ -235,13 +262,20 @@ pub async fn run(n: u32, path: &str, digest: &str, reset: bool, review: bool) ->
         .map_err(|_| "connection deadline")??;
     let result = timeout(
         Duration::from_secs(420),
-        exercise(&mut lab, n, bytes, reset, secret),
+        exercise(
+            &mut lab,
+            n,
+            bytes,
+            if reset { Mode::Reset } else { Mode::Control },
+            secret,
+        ),
     )
     .await;
     timeout(Duration::from_secs(240), lab.cleanup())
         .await
         .map_err(|_| "cleanup deadline, reconcile private journal")??;
-    export(result.map_err(|_| "proof deadline")??, &lab.trace, reset)
+    let (out, _) = result.map_err(|_| "proof deadline")??;
+    export(out, &lab.trace, reset)
 }
 
 #[test]

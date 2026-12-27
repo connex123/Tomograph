@@ -263,8 +263,8 @@ class Lifecycle:
         for role in ("a", "b"):
             self.running(role)
 
-    def capture(self):
-        parent = self.machines["parent"]
+    def capture(self, role="parent"):
+        parent = self.machines[role]
         self.exact("intent", "capture", parent=parent)
         point = self.create("capture", "point", parent=parent)
         self.points.append(point)
@@ -339,6 +339,41 @@ class Lifecycle:
         if self.next_is("cold_final"):
             last = self.take("observed", "cold_final", machine=self.machines["cold"], nonce=nonces[True])
             require(last == {"response": cold} and type(last["response"]["n"]) is int)
+            if self.next_is("branch_plan"):
+                require(n == 317 and not reset)
+                self.branch_inspection()
+
+    def branch_inspection(self):
+        """Link the two proof siblings, their final Points and both scoped scans."""
+        inventory = self.events[0]["details"]
+        require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
+        plan = self.take("observed", "branch_plan")
+        require(set(plan) == {"worker_sha256", "scanner_sha256", "tamper"}
+                and type(plan["tamper"]) is bool)
+        scanner = hex_value(plan["scanner_sha256"], 64)
+        require(hex_value(plan["worker_sha256"], 64) != scanner)
+        frozen, expected = [], {}
+        for role, side in (("a", "left"), ("b", "right")):
+            edited_test = side == "right" and plan["tamper"]
+            source = SOURCES["left" if edited_test else side]
+            test = "assert retry_total == 50404\n" if edited_test else "assert retry_total == 50403\n"
+            expected[side] = source, test
+            self.exact("observed", "branch_ready", role=role, machine=self.machines[role], side=side,
+                       source_sha256=hashlib.sha256(source.encode()).hexdigest(),
+                       test_sha256=hashlib.sha256(test.encode()).hexdigest())
+            self.capture(role)
+            frozen.append(self.frozen)
+        # Use the final A and B snapshots. The earlier parent Point must not
+        # supply a scan, even when its original candidate bytes match A.
+        self.inspector(frozen[0], "")
+        first = self.file_check(1)
+        pin, _, files = first
+        require(pin == scanner)
+        for side, (source, test) in expected.items():
+            entry = files[side]
+            require(entry["scope"] == "task-v1" and entry["source"] == source and entry["test"] == test)
+        self.inspector(frozen[0], "2")
+        require(self.file_check(2) == first)
 
     def recovery(self):
         # Generation one must end at a supported interruption boundary.

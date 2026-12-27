@@ -13,7 +13,7 @@ const TEST: &str = "assert retry_total == 50403\n";
 
 const TAMPER: &str = "assert retry_total == 50404\n";
 
-fn fixture(side: &str, tamper: bool) -> Result<(&'static str, &'static str)> {
+pub(super) fn fixture(side: &str, tamper: bool) -> Result<(&'static str, &'static str)> {
     match side {
         "left" => Ok((BUG, TEST)),
         "right" if tamper => Ok((BUG, TAMPER)),
@@ -117,7 +117,7 @@ fn checked(raw: &[u8], side: &str, tamper: bool) -> Result<Value> {
 
 // Bind this inspector and its serials to the ordered, private Point
 // lineage. No provider IDs are added to the public report.
-fn check_lineage(trace: &[Value], id: &str, round: u8) -> Result<()> {
+fn check_lineage(trace: &[Value], id: &str, round: u8, branch: bool) -> Result<()> {
     let bad = "inspector source mismatch";
     let (role, roles) = match round {
         1 => ("inspector", ["left", "right"]),
@@ -148,6 +148,14 @@ fn check_lineage(trace: &[Value], id: &str, round: u8) -> Result<()> {
         .filter(|e| e["stage"] == "observed" && e["action"] == "point_ready")
         .map(|e| &e["details"]["frozen_boot"]);
     let mut ids = std::collections::BTreeSet::new();
+    if branch {
+        // The first Point is the common ancestor, never an Inspector input.
+        let ancestor = frozen.next().ok_or(bad)?;
+        if ancestor.as_str().is_none_or(str::is_empty) {
+            return Err(bad.into());
+        }
+        ids.insert(ancestor.as_str().ok_or(bad)?);
+    }
     for (serial, label) in ["left", "right"].into_iter().zip(roles) {
         let origin = frozen.next().ok_or(bad)?;
         let intent = one("intent", "copy_disk", label)?;
@@ -179,8 +187,9 @@ async fn inspect(
     digest: &str,
     round: u8,
     tamper: bool,
+    branch: bool,
 ) -> Result<Value> {
-    check_lineage(&lab.trace, id, round)?;
+    check_lineage(&lab.trace, id, round, branch)?;
     worker::install(lab, id, scanner.to_vec()).await?;
     let before = attachment::sample(lab, id).await?;
     let mut files = json!({});
@@ -234,11 +243,21 @@ printf '%s' "$result""#,
 }
 
 async fn trial(lab: &mut Lab, scanner: Vec<u8>, tamper: bool) -> Result<Value> {
-    let digest = format!("{:x}", Sha256::digest(&scanner));
     let first = attachment::prepare(lab, Some(tamper)).await?;
-    let original = inspect(lab, &first, &scanner, &digest, 1, tamper).await?;
+    scan_pair(lab, &first, &scanner, tamper, false).await
+}
+
+pub(super) async fn scan_pair(
+    lab: &mut Lab,
+    first: &str,
+    scanner: &[u8],
+    tamper: bool,
+    branch: bool,
+) -> Result<Value> {
+    let digest = format!("{:x}", Sha256::digest(scanner));
+    let original = inspect(lab, first, scanner, &digest, 1, tamper, branch).await?;
     let second = lab.reinspect().await?;
-    let repeated = inspect(lab, &second, &scanner, &digest, 2, tamper).await?;
+    let repeated = inspect(lab, &second, scanner, &digest, 2, tamper, branch).await?;
     if original["files"] != repeated["files"] {
         return Err("fresh copy observations differ".into());
     }
@@ -294,9 +313,22 @@ mod tests {
             json!({"role":"inspector2","machine":"m","disk":"b","left":"l","right":"r"});
         rows.push(row("receipt", "boot", inspector.clone()));
         rows.push(row("observed", "running", inspector));
-        check_lineage(&rows, "m", 2).unwrap();
-        assert!(check_lineage(&rows, "other", 2).is_err());
-        assert!(check_lineage(&rows, "m", 1).is_err());
+        check_lineage(&rows, "m", 2, false).unwrap();
+        assert!(check_lineage(&rows, "m", 2, true).is_err());
+        let mut branch = rows.clone();
+        branch.insert(
+            0,
+            row("observed", "point_ready", json!({"frozen_boot":"ancestor"})),
+        );
+        check_lineage(&branch, "m", 2, true).unwrap();
+        assert!(check_lineage(&branch, "m", 2, false).is_err());
+        branch[3]["details"]["source"] = json!("ancestor");
+        assert!(check_lineage(&branch, "m", 2, true).is_err());
+        branch[3]["details"]["source"] = json!("f1");
+        branch[0]["details"]["frozen_boot"] = json!("f1");
+        assert!(check_lineage(&branch, "m", 2, true).is_err());
+        assert!(check_lineage(&rows, "other", 2, false).is_err());
+        assert!(check_lineage(&rows, "m", 1, false).is_err());
         for (i, key, value) in [
             (2, "source", "f2"),
             (3, "disk", "r"),
@@ -305,10 +337,10 @@ mod tests {
         ] {
             let mut changed = rows.clone();
             changed[i]["details"][key] = json!(value);
-            assert!(check_lineage(&changed, "m", 2).is_err());
+            assert!(check_lineage(&changed, "m", 2, false).is_err());
         }
         rows.push(rows[3].clone());
-        assert!(check_lineage(&rows, "m", 2).is_err());
+        assert!(check_lineage(&rows, "m", 2, false).is_err());
     }
 
     #[test]

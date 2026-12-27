@@ -168,6 +168,86 @@ fn checked_size(size: Bytes) -> R<u64> {
         .ok_or_else(|| "invalid inspector disk size".into())
 }
 
+const PROOF_ROLES: [&str; 5] = ["parent", "a", "b", "cold", "d"];
+
+fn ready_branch(row: &Value, role: &str, id: &str) -> bool {
+    row["stage"] == "observed"
+        && row["action"] == "branch_ready"
+        && row["details"]["role"] == role
+        && row["details"]["machine"] == id
+}
+
+// Require the serial proof schedule. The first Point is the restore source,
+// never an Inspector input. Additional Points must belong to A and B in order.
+fn proof_lineage(
+    machines: &[OwnedMachine],
+    disks: &[String],
+    trace: &[Value],
+    points: &[(&str, &str)],
+) -> bool {
+    if machines.len() < 5 || disks.len() < 5 || !(1..=3).contains(&points.len()) {
+        return false;
+    }
+    let mut running = trace.iter().filter(|e| e["action"] == "running");
+    for (i, role) in PROOF_ROLES.iter().enumerate() {
+        let m = &machines[i];
+        if m.attachments.is_some()
+            || m.boot != disks[i]
+            || disks[..i].contains(&m.boot)
+            || machines[..i].iter().any(|prior| prior.id == m.id)
+            || !running.next().is_some_and(|e| {
+                e["stage"] == "observed"
+                    && e["details"]["role"] == *role
+                    && e["details"]["disk"] == m.boot
+                    && e["details"]["machine"] == m.id
+                    && e["details"]["nics"] == 0
+            })
+        {
+            return false;
+        }
+    }
+    if trace.iter().any(|e| e["action"] == "reset_a")
+        || !trace.iter().any(|e| {
+            e["action"] == "cold_final"
+                && e["stage"] == "observed"
+                && e["details"]["machine"] == machines[3].id
+        })
+    {
+        return false;
+    }
+    let mut captures = trace
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e["action"] == "point_ready");
+    for (i, &(point, frozen)) in points.iter().enumerate() {
+        let Some((n, ready)) = captures.next() else {
+            return false;
+        };
+        if n < 2
+            || ready["stage"] != "observed"
+            || ready["details"]["point"] != point
+            || ready["details"]["frozen_boot"] != frozen
+        {
+            return false;
+        }
+        let parent = &machines[i].id;
+        let intent = &trace[n - 2];
+        let receipt = &trace[n - 1];
+        if intent["stage"] != "intent"
+            || receipt["stage"] != "receipt"
+            || intent["action"] != "capture"
+            || receipt["action"] != "capture"
+            || intent["details"]["parent"] != *parent
+            || receipt["details"]["parent"] != *parent
+            || receipt["details"]["point"] != point
+            || i > 0 && (n < 3 || !ready_branch(&trace[n - 3], PROOF_ROLES[i], parent))
+        {
+            return false;
+        }
+    }
+    captures.next().is_none()
+}
+
 fn inspector_ready(
     round: Inspector,
     machines: &[OwnedMachine],
@@ -939,6 +1019,73 @@ impl Lab {
         {
             return Err("capture requires the original parent exactly once".into());
         }
+        self.capture_owned(parent_id).await
+    }
+
+    fn has_proof_lineage(&self) -> bool {
+        let Some(current) = self.point.as_deref().zip(self.frozen.as_deref()) else {
+            return false;
+        };
+        let points: Vec<_> = self
+            .earlier_points
+            .iter()
+            .map(|(point, disk)| (point.as_str(), disk.as_str()))
+            .chain([current])
+            .collect();
+        proof_lineage(&self.machines, &self.disks, &self.trace, &points)
+    }
+
+    pub(super) async fn capture_branch(&mut self, id: &str, role: &str) -> R<()> {
+        let index = match (self.earlier_points.len(), role) {
+            (0, "a") => 1,
+            (1, "b") => 2,
+            _ => return Err("unexpected branch capture order".into()),
+        };
+        if self.closed
+            || !self.native.settled()
+            || self.machines.len() != 5
+            || self.disks.len() != 5
+            || self.machines[index].id != id
+            || !self
+                .trace
+                .last()
+                .is_some_and(|row| ready_branch(row, role, id))
+            || !self.has_proof_lineage()
+        {
+            return Err("branch capture requires the completed five-machine proof".into());
+        }
+        let origin = self
+            .earlier_points
+            .first()
+            .map(|(p, _)| p)
+            .or(self.point.as_ref());
+        let live = sdk("verify branch", self.client.machine(id).get()).await?;
+        if !self.machines[index].confirms(&live, &self.token)
+            || live.name != format!("tomo-{role}")
+            || live.labels.len() != 2
+            || live.labels.get("tomo-run") != Some(&self.token)
+            || live.labels.get("tomo").map(String::as_str) != Some(role)
+            || live
+                .from
+                .as_ref()
+                .is_some_and(|p| Some(p.as_str()) != origin.map(String::as_str))
+            || live.phase != Phase::Running
+            || live.wanted != Phase::Running
+            || live.on.is_none()
+            || live.moving.is_some()
+            || live.arriving.is_some()
+            || live.called_off.is_some()
+        {
+            return Err("branch ownership, boot or phase changed".into());
+        }
+        self.earlier_points.push((
+            self.point.take().ok_or("missing previous Point")?,
+            self.frozen.take().ok_or("missing previous boot")?,
+        ));
+        self.capture_owned(id).await
+    }
+
+    async fn capture_owned(&mut self, parent_id: &str) -> R<()> {
         self.record("intent", "capture", json!({"parent":parent_id}))?;
         let point = sdk(
             "capture",
@@ -1462,7 +1609,11 @@ impl Lab {
     }
 
     async fn confirm_first_inspector(&self) -> R<()> {
-        let prior = self.machines.get(1).ok_or("missing first inspector")?;
+        let prior = self
+            .machines
+            .iter()
+            .find(|m| matches!(m.attachments, Some((Inspector::First, _))))
+            .ok_or("missing first inspector")?;
         let live = sdk(
             "verify first inspector",
             self.client.machine(prior.id.as_str()).get(),
@@ -1479,15 +1630,22 @@ impl Lab {
     }
 
     async fn launch_inspector(&mut self, round: Inspector) -> R<String> {
-        let [(_, first)] = self.earlier_points.as_slice() else {
-            return Err("inspector requires two captured Points".into());
+        let (first, offset) = match self.earlier_points.as_slice() {
+            [(_, first)] => (first, 0),
+            [_, (_, first)] if self.has_proof_lineage() => (first, 4),
+            _ => return Err("inspector requires two source Points".into()),
         };
         let second = self.frozen.clone().ok_or("missing second frozen disk")?;
         if self.closed
             || !self.native.settled()
             || self.point.is_none()
             || first == &second
-            || !inspector_ready(round, &self.machines, &self.disks, self.trace.last())
+            || !inspector_ready(
+                round,
+                &self.machines[offset..],
+                &self.disks[offset..],
+                self.trace.last(),
+            )
             || self.inspector_sizes.is_some() != (round == Inspector::Second)
         {
             return Err("unexpected inspector lifecycle".into());
