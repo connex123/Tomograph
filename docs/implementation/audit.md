@@ -1,12 +1,14 @@
 # Engineering audit · release blocked
 
-**Current decision.** Keep the live lab limited to trusted fixtures. The proof and grading experiments do not share a branch identity. A reviewer cannot yet trace one fork through the candidate bytes to the final score. The next integration should reject mixed-run evidence before presenting a combined demonstration.
+**Current decision.** Keep the live lab limited to trusted fixtures. The [integrated recording](../runs/branch-grade/) now connects the restored siblings to the inspected bytes and grades. The collector supplies the private challenges. Reviewer-controlled verification and recovery across interrupted stages remain open.
 
 [Original and revised plan review](plan-review.md) · [Ticket-by-ticket findings](ticket-review.md) · [Release gates](roadmap.md)
 
 The review at `379beae` found 6 local deliverables, 3 scoped live demonstrations, 21 partial implementations and 5 open tickets. These labels describe component evidence. Each release gate retains its dependencies.
 
 ## Engineering evidence by revision
+
+**Integrated fixture at `35e9737`.** Two independent live forks and an isolated grading job produced 306 events. Offline replay validates both histories against the handoff and checks 18 answers. The original passed one case, the repair passed nine and the test edit was denied a trial. The experiment uses one fixed task and seed. Earlier findings below describe their named revisions.
 
 **G5 removal transport loss at 2be71a6.** [Two dropped replies](../runs/grading/#lost-vm-removal-replies-and-torn-journals) left outstanding VM removals. Recovery used observed absence to complete each original dispatch. All eight damaged journal copies were rejected. Neither job produced a verdict. This narrows the recovery gap for one operation on the exclusive lab. Other ambiguous outcomes and damaged original journals still require separate reconciliation.
 

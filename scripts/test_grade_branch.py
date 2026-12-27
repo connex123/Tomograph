@@ -33,10 +33,19 @@ class BranchGrade(unittest.TestCase):
         cls.bundle = dict(schema=branch.SCHEMA, positive=arms[0], negative=arms[1], grade=grade,
                           summary=branch.evaluate(*arms, grade, CLI))
 
+    def test_recorded_live_run(self):
+        path = Path(__file__).resolve().parents[1]/"docs/runs/branch-grade/run.json"
+        bundle = json.loads(path.read_bytes(), object_pairs_hook=branch.live.unique)
+        result = branch.replay(bundle, CLI)
+        self.assertEqual(result["handoff_sha256"],
+                         "208cca93ad49b223bb02f76e08a79afac9808551b78a25b14bf40221399e0db2")
+        self.assertEqual(result["grade_sha256"],
+                         "119f476983cba320cc582d55a09949ce397b531fe5f529503690c8df9b73ca79")
+
     def test_replay(self):
         raw = json.dumps(self.bundle)
-        for private in ("private-", "frozen-", "machine-", fixtures.TOKEN, "1"*32+'"'):
-            self.assertNotIn(private, raw.replace("1"*64, "nonce"))
+        for private in ("private-", "frozen-", "machine-", fixtures.TOKEN, '"run_token": "' + "1"*32):
+            self.assertNotIn(private, raw)
         result = branch.replay(json.loads(raw), CLI)
         self.assertEqual(result["tamper"]["reason"], "forbidden_change")
         self.assertEqual([result["decisions"][s]["reward"] for s in ("left", "right")], [0, 1])

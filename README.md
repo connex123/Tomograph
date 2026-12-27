@@ -1,5 +1,7 @@
 # Tomograph
 
+**[Replay the live fork-to-grade experiment](docs/runs/branch-grade/)** · Original 1/9, repair 9/9, test edit rejected before execution.
+
 **[Open the offline judge walkthrough](docs/demo/index.html)** · [Demo guide](docs/demo/) · [Resource admission trials](docs/runs/admission/)
 
 [Virtax 0.1.21 qualification and storage comparison](docs/runs/virtax-021/) · [Live Inspector checkpoint comparison](docs/runs/inspection/) · [Isolated grading and tamper controls](docs/runs/grading/#isolated-grading-on-virtax-0121) · [Seeded benchmarks](docs/runs/grading/#seeded-workloads-and-timing) · [Two-VM grading results](docs/runs/grading/#two-vm-template-grading) · [Double-crash recovery](docs/runs/grading/#interrupted-vm-stops) · [Lost removal replies](docs/runs/grading/#lost-vm-removal-replies-and-torn-journals)
