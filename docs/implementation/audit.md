@@ -8,9 +8,9 @@ The review at `379beae` found 6 local deliverables, 3 scoped live demonstrations
 
 ## Recording audit
 
-[The offline audit](../../scripts/audit_recordings.py) checks the six challenge-backed recordings from publication recovery through refused admission. The earlier `run.json` lacks public challenges and stays outside this count. Each replay checks the pinned recording, worker and scanner hashes, the challenge responses, the journal order and the Rust grading decisions. The audit rejects repeated run tokens, markers, reviewer inputs and cross-fork nonce reuse. The protocol deliberately repeats a question across machines within a fork.
+[The offline audit](../../scripts/audit_recordings.py) checks the seven challenge-backed recordings from publication recovery through unfinished inspection. The earlier `run.json` lacks public challenges and stays outside this count. Each replay checks the pinned recording, worker and scanner hashes, the challenge responses, the journal order and the Rust grading decisions. The audit rejects repeated run tokens, markers, reviewer inputs and cross-fork nonce reuse. The protocol deliberately repeats a question across machines within a fork.
 
-Restart numbers identify the first event in each new writer generation. The publication drill has no writer transition in its journals. The other five recordings cover grade event 16, grade events 16 and 19, both forks at event 57 and two runs at event 70 with different writer generations. These are repeated trials of one trusted fixture. The recordings cannot establish independent host identity, real-time inventory or behavior on new workloads.
+Restart numbers identify the first event in each new writer generation. The publication drill has no writer transition in its journals. The other six recordings cover grade event 16, grade events 16 and 19, both forks at event 57, two runs at event 70 with different writer generations and retirement at event 69. These are repeated trials of one trusted fixture. The recordings cannot establish independent host identity, real-time inventory or behavior on new workloads.
 
 ### Recovery review after `c047345`
 
@@ -22,7 +22,7 @@ These changes have regression coverage using recorded and simulated inputs. A ne
 
 ## Retrying refused inspection admission
 
-The [operator check](../runs/branch-grade/inspection.md#check-before-retrying) reads the pending writer generation from the same SQLite snapshot as the events. The completed journal must advance exactly one generation from that observation. This catches a stale but internally consistent journal before grading. Tests cover the 56- and 69-event boundaries on both forks, including a refused writer that emits no events. They use the native SQLite journal and a simulated provider. The live run at `6f661d7` injected a refusal after a successful guest check on each fork. Both resumed at event 70 under generation 3. Recovery during an unfinished scan remains open.
+The [operator check](../runs/branch-grade/inspection.md#check-before-retrying) reads the pending writer generation from the same SQLite snapshot as the events. The completed journal must advance exactly one generation from that observation. This catches a stale but internally consistent journal before grading. Tests cover the 56- and 69-event boundaries on both forks, including a refused writer that emits no events. They use the native SQLite journal and a simulated provider. The live run at `6f661d7` injected a refusal after a successful guest check on each fork. Both resumed at event 70 under generation 3. See the separate unfinished-scan result below.
 
 ### Recovery boundaries after the handoff
 
@@ -38,11 +38,11 @@ The [refusal drill](../runs/branch-grade/inspection.md#refuse-admission-once-per
 | SQLite file check at 69, missing or torn JSONL projection | Quarantine the mismatch. Any future repair must verify the exact prefix under lock, validate the committed row, sync and revalidate both histories. |
 | Matching event 69 and retained state | Recheck identity, device geometry and source lineage. Resume only the second scan. Require independent agreement before grading. |
 
-For future recovery during a scan, journal abandonment under a new fence. Confirm the exact old inspector has stopped and its private copies have been retired before starting replacement work. Revalidate unchanged source Points and require two fresh independent scans. Preserve the abandoned attempt and every generation transition. A second interruption after new events needs its own validated sequence of dispatches and receipts. The no-event refusal path cannot authorize it.
+At `36aff9a`, [explicit retirement](../runs/branch-grade/unfinished.md) succeeded on both forks. The operator required a new writer, confirmed removal of the old inspector and its disks, rechecked the original graph and required two fresh inspections. The 352-event history includes the abandoned attempts. A second interruption after new events needs its own validated sequence of dispatches and receipts. The no-event refusal path cannot authorize it.
 
 ## Engineering evidence by revision
 
-**Independent inspections at `6e25b80`.** Both forks [resumed after event 69](../runs/branch-grade/inspection.md). Each second writer imported only the second inspector. Both pairs of scans agreed, and the test edit was rejected before trial. A crash during a scan remains open.
+**Independent inspections at `6e25b80`.** Both forks [resumed after event 69](../runs/branch-grade/inspection.md). Each second writer imported only the second inspector. Both pairs of scans agreed, and the test edit was rejected before trial. That revision covered only a completed first scan.
 
 **Captured siblings at `9f0ee2a`.** In the [dual interruption run](../runs/branch-grade/capture.md), each fork stopped after the third Point became ready. The next process verified the five retained machines, their disks and the three Points before continuing at the first inspector import. Both original histories remained intact. Interruptions during checkpoint creation and partial inspection remain open.
 

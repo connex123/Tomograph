@@ -10,19 +10,19 @@ from audit_recordings import ROOT, audit, check_freshness, verify
 
 
 class RecordingAudit(unittest.TestCase):
-    def test_cli_replays_all_six_drills(self):
+    def test_cli_replays_all_seven_drills(self):
         output = subprocess.check_output([sys.executable, ROOT/"scripts/audit_recordings.py", "--json"])
         report = json.loads(output)
-        self.assertEqual((report["events"], report["replies"]), (1836, 96))
+        self.assertEqual((report["events"], report["replies"]), (2188, 112))
         rows = {row["name"]: row for row in report["recordings"]}
-        self.assertEqual(set(rows), {"review", "active", "removal", "capture", "inspection", "refusal"})
+        self.assertEqual(set(rows), {"review", "active", "removal", "capture", "inspection", "refusal", "unfinished"})
         self.assertEqual(rows["review"]["restarts"], {})
         self.assertEqual(rows["active"]["restarts"], {"grade": [16]})
         self.assertEqual(rows["removal"]["restarts"], {"grade": [16, 19]})
-        for name, n in (("capture", 57), ("inspection", 70), ("refusal", 70)):
+        for name, n in (("capture", 57), ("inspection", 70), ("refusal", 70), ("unfinished", 69)):
             self.assertEqual(rows[name]["restarts"], {"positive": [n], "negative": [n]})
         self.assertEqual(rows["removal"]["writer_generations"], {"grade": [2, 3]})
-        for name, gen in (("inspection", 2), ("refusal", 3)):
+        for name, gen in (("inspection", 2), ("refusal", 3), ("unfinished", 2)):
             self.assertEqual(rows[name]["writer_generations"], {"positive": [gen], "negative": [gen]})
         for row in rows.values():
             self.assertEqual(row["scores"], {"left": 1, "right": 9})
@@ -38,6 +38,26 @@ class RecordingAudit(unittest.TestCase):
                 self.assertEqual(rows[69]["details"]["role"], "inspector2")
                 self.assertEqual(rows[69]["writer_generation"], 3)
                 self.assertFalse(any(r["action"] in ("capture", "restore") for r in rows[69:]))
+
+    def test_unfinished_scan_retired_before_replacement(self):
+        bundle, _, _ = verify("unfinished")
+        for key in ("positive", "negative"):
+            with self.subTest(arm=key):
+                rows = bundle[key]
+                old = rows[67]["details"]
+                self.assertEqual(len(rows), 162)
+                self.assertEqual(rows[68]["action"], "scan_abandoned")
+                self.assertEqual(rows[68]["details"]["machine"], old["machine"])
+                receipts = [r for r in rows[69:79] if r["stage"] == "receipt"]
+                self.assertEqual([r["action"] for r in receipts],
+                                 ["stop", "remove_machine"] + ["remove_disk"] * 3)
+                self.assertEqual([r["details"]["machine"] for r in receipts[:2]], [old["machine"]] * 2)
+                self.assertEqual([r["details"]["id"] for r in receipts[2:]],
+                                 [old[k] for k in ("right", "left", "disk")])
+                self.assertEqual(rows[79]["action"], "import_image")
+                self.assertEqual([n for n, r in enumerate(rows, 1) if r["action"] == "file_check"], [92, 105])
+                self.assertEqual(rows[91]["details"]["files"], rows[104]["details"]["files"])
+                self.assertFalse(any(r["action"] in ("restore", "capture") for r in rows[68:]))
 
     def test_reuse_across_individually_valid_recordings(self):
         first, pair, _ = verify("capture")

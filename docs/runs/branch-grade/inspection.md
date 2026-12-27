@@ -74,7 +74,7 @@ A successful check is a snapshot. Only the live driver checks the full provider 
 
 A job with a grade request is no longer eligible for capture recovery. For completed journals use [offline reconstruction](review.md#recover-an-interrupted-publication). Preserve the evidence if verification fails. Do not force an earlier restart or remove resources based on names alone.
 
-The resume command detects the boundary automatically. Recovery here covers one interruption per fork between completed scans. A crash partway through a scan, a lost capture receipt, repeated interruptions of the same fork and untrusted workloads remain outside this drill.
+The resume command detects the boundary automatically. Recovery here covers one interruption per fork between completed scans. For event 68 use the separate [unfinished scan procedure](unfinished.md). Lost capture receipts, repeated interruptions of the same fork and untrusted workloads remain outside this drill.
 
 ## Refuse admission once per fork
 
