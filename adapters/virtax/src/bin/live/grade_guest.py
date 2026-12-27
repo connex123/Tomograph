@@ -5,10 +5,12 @@ import json
 import os
 import re
 import resource
+import stat
 import subprocess
 import sys
 
 UID = 65534
+SENTINEL = "/tomo-grade-sentinel"
 CANDIDATES = {
     "bb8be60913a7775de75450d93e8790421559885aefaae0f602a56315ef50f39b",
     "3f3a3ebb11f0e4aedffc18e811e52d59ea852195035eb40cf9a18172050f7170",
@@ -63,7 +65,10 @@ def decode(raw):
     require(0 < len(raw) <= MAX_INPUT)
     doc = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
     fixed = {"source", "source_sha256", "cases"}
-    require(type(doc) is dict and set(doc) in (fixed, fixed | {"seed", "cases_sha256"}))
+    seeded = fixed | {"seed", "cases_sha256"}
+    require(type(doc) is dict and set(doc) in (fixed, seeded, seeded | {"isolation"}))
+    isolation = "isolation" in doc
+    require(not isolation or doc["isolation"] is True)
     source = doc["source"]
     require(type(source) is str)
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
@@ -76,7 +81,23 @@ def decode(raw):
         require(compact(cases[3:]) == compact(seeded_tail(doc["seed"])))
     else:
         require(len(cases) == 3)
-    return source, digest, cases
+    return source, digest, cases, isolation
+
+
+def mark_boot():
+    # Leave the marker in place. The next fresh copy must not inherit it.
+    require(os.geteuid() == 0)
+    marker = os.urandom(32)
+    fd = os.open(SENTINEL, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        meta = os.fstat(fd)
+        require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1)
+        require(os.write(fd, marker) == len(marker))
+        os.fsync(fd)
+        require(os.pread(fd, len(marker) + 1, 0) == marker)
+        require(os.path.samestat(meta, os.lstat(SENTINEL)))
+    finally:
+        os.close(fd)
 
 
 def drop_privileges():
@@ -117,13 +138,17 @@ def main():
     os.environ.clear()
     os.chdir("/")
     os.umask(0o077)
+    source, digest, cases, isolation = decode(sys.stdin.buffer.read(MAX_INPUT + 1))
+    if isolation:
+        mark_boot()
     drop_privileges()
     restrict()
-    source, digest, cases = decode(sys.stdin.buffer.read(MAX_INPUT + 1))
     answers = [run_case(source, case) for case in cases]
     cases_digest = hashlib.sha256(compact(cases)).hexdigest()
-    sys.stdout.buffer.write(compact(dict(candidate_sha256=digest, cases_sha256=cases_digest,
-                                         answers=answers, uid=os.getuid())))
+    result = dict(candidate_sha256=digest, cases_sha256=cases_digest, answers=answers, uid=os.getuid())
+    if isolation:
+        result["isolation"] = True
+    sys.stdout.buffer.write(compact(result))
 
 
 if __name__ == "__main__":

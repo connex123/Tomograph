@@ -22,6 +22,8 @@ SOURCES = {
     "right": "def total(entries):\n    return sum(dict(entries).values())\n",
 }
 GRADE_ROLES = ("gradeleft", "graderight")
+TEMPLATE_ORDER = (("left", 1), ("right", 1), ("right", 2), ("left", 2))
+BOOT_ROLES = ("parent", "cold", *GRADE_ROLES, *(f"grade{s}{n}" for s, n in TEMPLATE_ORDER))
 RULES = {"d9ad17fef3331ffd": 9, "8c7846ee18fee6db": 10}
 
 
@@ -205,7 +207,7 @@ class Lifecycle:
         return self.fresh(result[field])
 
     def disk(self, role, source=None):
-        action = "import_image" if role in ("parent", "inspector", "inspector2", *GRADE_ROLES) else "copy_disk"
+        action = "import_image" if role in ("parent", "inspector", "inspector2", "gradetemplate", *GRADE_ROLES) else "copy_disk"
         if source is None:
             source = IMAGE if action == "import_image" else self.frozen
         self.exact("intent", action, role=role, source=source)
@@ -218,7 +220,7 @@ class Lifecycle:
         self.start_machine(role)
 
     def start_machine(self, role):
-        restore = role not in ("parent", "cold", *GRADE_ROLES)
+        restore = role not in BOOT_ROLES
         self.exact("intent", "restore" if restore else "boot", role=role,
                    disk=self.disks[role], restore=restore, point=self.points[-1] if self.points else None)
         self.receive(role)
@@ -226,7 +228,7 @@ class Lifecycle:
 
     def receive(self, role):
         extra = {"recovered": True} if self.restart == self.index + 1 else {}
-        action = "boot" if role in ("parent", "cold", *GRADE_ROLES) else "restore"
+        action = "boot" if role in BOOT_ROLES else "restore"
         self.machines[role] = self.create(action, "machine", role=role, disk=self.disks[role], **extra)
 
     def running(self, role):
@@ -373,7 +375,7 @@ class Lifecycle:
             self.retired_disk = True
         require(self.index == cut + int(cut in (19, 21)))
 
-    def grade(self, inventory):
+    def grade(self, inventory, *, template):
         require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
         # The first event of generation two must begin a settled teardown.
         # Cuts leave the right VM running without a trial (14), both trials
@@ -382,17 +384,25 @@ class Lifecycle:
         handoff = None
         seed = None
         cases_digest, answer_count = GRADE_CASES, 3
-        for side, source in SOURCES.items():
-            role = "grade" + side
-            self.disk(role, GRADE_IMAGE)
+        # A template is imported exactly once, never booted. Each trial
+        # must boot its own direct copy, including the reversed second pair.
+        if template:
+            require(self.restart is None)
+            self.disk("gradetemplate", GRADE_IMAGE)
+        sequence = TEMPLATE_ORDER if template else (("left", 0), ("right", 0))
+        prior = {}
+        for side, number in sequence:
+            role = f"grade{side}{number}" if template else "grade" + side
+            self.disk(role, self.disks["gradetemplate"] if template else GRADE_IMAGE)
             self.start_machine(role)
             if side == "right" and self.restart == 15:
                 # The common reverse cleanup must follow immediately. An
                 # answer arriving after this restart can never be graded.
                 return
-            result = self.take("observed", "grade_trial", side=side, uid=65534,
-                               candidate_sha256=hashlib.sha256(source.encode()).hexdigest())
-            if side == "left" and "seed" in result:
+            extra = dict(round=number, isolation=True) if template else {}
+            result = self.take("observed", "grade_trial", side=side, uid=65534, **extra,
+                               candidate_sha256=hashlib.sha256(SOURCES[side].encode()).hexdigest())
+            if not prior and (template or "seed" in result):
                 require(self.restart is None)
                 seed = result["seed"]
                 cases = seeded_cases(seed)
@@ -407,6 +417,9 @@ class Lifecycle:
             handoff = digest
             answers = result["answers"]
             require(type(answers) is list and len(answers) == answer_count)
+            if side in prior:
+                require(prior[side] == answers)
+            prior[side] = answers
             # Check the wire format independently of the grader's verdict.
             for answer in answers:
                 require(type(answer) is str and re.fullmatch(r"0|[1-9][0-9]{0,19}", answer)
@@ -414,8 +427,9 @@ class Lifecycle:
 
     def check(self, inventory):
         self.exact("observed", "inventory", **inventory)
-        if self.events[self.index]["details"].get("role") == "gradeleft":
-            self.grade(inventory)
+        role = self.events[self.index]["details"].get("role")
+        if role in ("gradeleft", "gradetemplate"):
+            self.grade(inventory, template=role == "gradetemplate")
         elif self.restart:
             self.recovery()
         else:
@@ -423,7 +437,7 @@ class Lifecycle:
             self.exercise()
         for role, machine in reversed(self.machines.items()):
             if not (role == "a" and self.retired_machine):
-                if "inspector" in self.machines or "gradeleft" in self.machines:
+                if "inspector" in self.machines or "gradeleft" in self.machines or "gradetemplate" in self.disks:
                     require(self.next_is("stop"))
                 self.retire(machine)
         for role, disk in reversed(self.disks.items()):

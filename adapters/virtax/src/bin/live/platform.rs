@@ -18,9 +18,17 @@ pub const IMAGE: &str = "docker.io/library/busybox@sha256:aa0fa572d0630601cc88d8
 pub const GRADE_IMAGE: &str = "docker.io/library/python@sha256:139b4d7d7a59d354cc889099e972f4b3e1652b71ee03209024e74c76660d8ac7";
 type R<T> = Result<T, String>;
 
+const TEMPLATE: &str = "gradetemplate";
+const COPY_ORDER: [(&str, &str, u8); 4] = [
+    ("gradeleft1", "left", 1),
+    ("graderight1", "right", 1),
+    ("graderight2", "right", 2),
+    ("gradeleft2", "left", 2),
+];
+
 fn image(role: &str) -> &'static str {
     match role {
-        "gradeleft" | "graderight" => GRADE_IMAGE,
+        "gradeleft" | "graderight" | TEMPLATE => GRADE_IMAGE,
         _ => IMAGE,
     }
 }
@@ -176,6 +184,59 @@ fn inspector_ready(
         }
         _ => false,
     }
+}
+
+// The template is always disk zero. Each subsequent disk is reserved
+// for exactly one trial and can never become the next copy source.
+fn grade_copy_ready(
+    role: &str,
+    machines: &[OwnedMachine],
+    disks: &[String],
+    trace: &[Value],
+) -> bool {
+    let n = machines.len();
+    if COPY_ORDER.get(n).map(|r| r.0) != Some(role)
+        || disks.len() != n + 1
+        || trace.len() != 4 + n * 7
+        || trace[1]["action"] != "import_image"
+        || trace[1]["details"]["source"] != GRADE_IMAGE
+        || trace[3]["action"] != "disk_ready"
+        || trace[3]["details"]["role"] != TEMPLATE
+        || trace[3]["details"]["disk"] != disks[0]
+    {
+        return false;
+    }
+    machines.iter().enumerate().all(|(i, m)| {
+        let (prior, side, round) = COPY_ORDER[i];
+        let copy = &trace[4 + 7 * i];
+        let trial = &trace[10 + 7 * i];
+        m.attachments.is_none()
+            && m.boot == disks[i + 1]
+            && !disks[..=i].contains(&m.boot)
+            && copy["action"] == "copy_disk"
+            && copy["details"]["role"] == prior
+            && copy["details"]["source"] == disks[0]
+            && trial["stage"] == "observed"
+            && trial["action"] == "grade_trial"
+            && trial["details"]["side"] == side
+            && trial["details"]["round"] == round
+            && trial["details"]["isolation"] == true
+    })
+}
+
+fn check_grade_disk(disk: &virtax::Disk, role: &str, token: &str) -> R<()> {
+    if disk.name != format!("tomo-{role}")
+        || disk.labels.len() != 2
+        || disk.labels.get("tomo-run").map(String::as_str) != Some(token)
+        || disk.labels.get("tomo").map(String::as_str) != Some(role)
+        || !matches!(disk.state, DiskState::Ready)
+        || disk.frozen
+        || disk.doubtful.is_some()
+        || disk.size.whole() == 0
+    {
+        return Err("grading disk identity or state mismatch".into());
+    }
+    Ok(())
 }
 
 enum Resume {
@@ -447,6 +508,58 @@ impl Lab {
         self.launch(role, false, "exec sleep 1200").await
     }
 
+    /// Keep the pinned image unattached throughout this exclusive lab.
+    pub(super) async fn grade_template(&mut self) -> R<()> {
+        if self.closed
+            || !self.native.settled()
+            || self.point.is_some()
+            || !self.earlier_points.is_empty()
+            || self.frozen.is_some()
+            || !self.machines.is_empty()
+            || !self.disks.is_empty()
+            || self.trace.len() != 1
+            || self.trace[0]["action"] != "inventory"
+        {
+            return Err("template requires fresh grading lab".into());
+        }
+        let template = self.prepare_disk_from(TEMPLATE, None).await?;
+        check_grade_disk(&template, TEMPLATE, &self.token)
+    }
+
+    pub(super) async fn grade_copy(&mut self, role: &str) -> R<String> {
+        if self.closed
+            || !self.native.settled()
+            || self.point.is_some()
+            || !self.earlier_points.is_empty()
+            || self.frozen.is_some()
+            || !grade_copy_ready(role, &self.machines, &self.disks, &self.trace)
+        {
+            return Err("unexpected template grading order".into());
+        }
+        let id = self.disks[0].clone();
+        let template = sdk("verify template", self.client.disk(id.as_str()).get()).await?;
+        check_grade_disk(&template, TEMPLATE, &self.token)?;
+        // Check the live attachment graph as well as the recorded boot disks.
+        let live = sdk("verify prior grading VMs", self.client.machines().list()).await?;
+        if template.id.as_str() != id
+            || live.len() != self.machines.len()
+            || self.machines.iter().any(|m| {
+                !live.iter().any(|vm| {
+                    m.confirms(vm, &self.token) && vm.phase == Phase::Running && vm.from.is_none()
+                })
+            })
+        {
+            return Err("template attachment or prior VM changed".into());
+        }
+        let disk = self.prepare_disk_from(role, Some(id)).await?;
+        check_grade_disk(&disk, role, &self.token)?;
+        if disk.size != template.size || disk.architecture != template.architecture {
+            return Err("grading copy size or architecture changed".into());
+        }
+        self.launch_prepared(role, false, "exec sleep 1200", None, disk)
+            .await
+    }
+
     /// Resume only the cleanup suffix. Neither a missing grade nor a
     /// machine whose removal was acknowledged is started a second time.
     pub(super) async fn resume_grade(
@@ -653,6 +766,18 @@ impl Lab {
         running_sink: Option<File>,
     ) -> R<String> {
         let disk = self.prepare_disk(role).await?;
+        self.launch_prepared(role, restore, worker_shell, running_sink, disk)
+            .await
+    }
+
+    async fn launch_prepared(
+        &mut self,
+        role: &str,
+        restore: bool,
+        worker_shell: &str,
+        running_sink: Option<File>,
+        disk: virtax::Disk,
+    ) -> R<String> {
         let boot = disk.id.to_string();
         let action = if restore { "restore" } else { "boot" };
         let machine = self
@@ -684,8 +809,13 @@ impl Lab {
             self.client.machine(&machine.id).until(Phase::Running),
         )
         .await?;
-        if matches!(role, "gradeleft" | "graderight")
+        if (matches!(role, "gradeleft" | "graderight") || COPY_ORDER.iter().any(|r| r.0 == role))
             && (live.from.is_some()
+                || live.name != format!("tomo-{role}")
+                || live.labels.len() != 2
+                || live.phase != Phase::Running
+                || live.shape.cpus != 1
+                || live.shape.memory != Bytes::mib(512)
                 || live.shape.kind != virtax::Kind::Oci
                 || live.shape.devices.len() != 1
                 || live.wanted != Phase::Running
@@ -1570,8 +1700,60 @@ mod tests {
     }
 
     #[test]
-    fn grading_image_is_limited_to_the_two_fresh_roles() {
-        for role in ["gradeleft", "graderight"] {
+    fn grading_copies_require_clean_template_and_completed_prior_trials() {
+        use super::{COPY_ORDER, grade_copy_ready};
+        use serde_json::json;
+        let mut disks = vec![String::from("template")];
+        let mut machines = Vec::new();
+        let mut trace = vec![
+            json!({"action":"inventory"}),
+            json!({"action":"import_image","details":{"role":"gradetemplate","source":super::GRADE_IMAGE}}),
+            json!({"action":"import_image","details":{"disk":"template"}}),
+            json!({"action":"disk_ready","details":{"role":"gradetemplate","disk":"template"}}),
+        ];
+        for (role, side, round) in COPY_ORDER {
+            for (candidate, _, _) in COPY_ORDER {
+                assert_eq!(
+                    grade_copy_ready(candidate, &machines, &disks, &trace),
+                    candidate == role
+                );
+            }
+            let mut bad = trace.clone();
+            bad[1]["details"]["source"] = json!(super::IMAGE);
+            assert!(!grade_copy_ready(role, &machines, &disks, &bad));
+            if !machines.is_empty() {
+                for (key, value) in [
+                    ("side", json!("other")),
+                    ("round", json!(0)),
+                    ("isolation", json!(false)),
+                ] {
+                    let mut bad = trace.clone();
+                    bad.last_mut().unwrap()["details"][key] = value;
+                    assert!(!grade_copy_ready(role, &machines, &disks, &bad));
+                }
+                let mut bad = trace.clone();
+                bad[4]["details"]["source"] = json!(disks[1]);
+                assert!(!grade_copy_ready(role, &machines, &disks, &bad));
+                let mut reused = machines.clone();
+                reused[0].boot.clone_from(&disks[0]);
+                assert!(!grade_copy_ready(role, &reused, &disks, &trace));
+            }
+            let disk = format!("copy-{role}");
+            machines.push(OwnedMachine::new(role, &disk));
+            disks.push(disk);
+            trace.push(json!({"action":"copy_disk","details":{"role":role,"source":"template"}}));
+            trace.extend(vec![serde_json::Value::Null; 5]);
+            if let Some(next) = COPY_ORDER.get(machines.len()) {
+                assert!(!grade_copy_ready(next.0, &machines, &disks, &trace));
+            }
+            trace.push(json!({"stage":"observed","action":"grade_trial","details":{"side":side,"round":round,"isolation":true}}));
+        }
+        assert!(!grade_copy_ready("gradeleft1", &machines, &disks, &trace));
+    }
+
+    #[test]
+    fn grading_image_is_limited_to_the_fresh_import_roles() {
+        for role in ["gradeleft", "graderight", "gradetemplate"] {
             assert_eq!(super::image(role), super::GRADE_IMAGE);
         }
         for role in [

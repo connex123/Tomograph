@@ -118,6 +118,42 @@ def grade_inspection(handoff_sha256="cd"*32, seed=None):
     return rows + base[-1:]
 
 
+def template_inspection(handoff_sha256="cd"*32, seed=42):
+    base = grade_inspection(handoff_sha256, seed)
+    rows = base[:1]
+
+    def log(stage, action, **details):
+        rows.append(dict(stage=stage, action=action, details=details))
+
+    template = dict(role="gradetemplate", disk="disk-template")
+    log("intent", "import_image", role="gradetemplate", source=GRADE_IMAGE)
+    log("receipt", "import_image", **template)
+    log("observed", "disk_ready", **template)
+    machines, disks = [], [template["disk"]]
+    for name in ("left1", "right1", "right2", "left2"):
+        role = "grade" + name
+        disk = dict(role=role, disk="disk-"+name)
+        machine = dict(disk, machine="machine-"+name)
+        disks.append(disk["disk"])
+        machines.append(machine["machine"])
+        log("intent", "copy_disk", role=role, source=template["disk"])
+        log("receipt", "copy_disk", **disk)
+        log("observed", "disk_ready", **disk)
+        log("intent", "boot", point=None, restore=False, **disk)
+        log("receipt", "boot", **machine)
+        log("observed", "running", nics=0, **machine)
+        trial = deepcopy(base[7 if name[:-1] == "left" else 14]["details"])
+        log("observed", "grade_trial", **trial, round=int(name[-1]), isolation=True)
+    for machine in reversed(machines):
+        for action in ("stop", "remove_machine"):
+            for stage in ("intent", "receipt"):
+                log(stage, action, machine=machine)
+    for disk in reversed(disks):
+        for stage in ("intent", "receipt"):
+            log(stage, "remove_disk", id=disk)
+    return rows + base[-1:]
+
+
 def file_inspection(*, scoped=False, tamper=False):
     base = attachment()
     reports = base[25]["details"]["report"]
@@ -575,6 +611,55 @@ class Ledger(unittest.TestCase):
                         rows[:15]+rows[19:23]+rows[15:19]+rows[23:],
                         rows[:23]+rows[25:27]+rows[23:25]+rows[27:]):
             self.write(altered)
+            self.reject()
+
+    def test_template_copies_grade_both_orders(self):
+        rows = template_inspection()
+        self.write(rows)
+        counts, records = verify_records(self.path)
+        self.assertEqual(counts, dict(events=59, operations=22, generations=1,
+                                      machines=4, disks=5, points=0))
+        self.assertEqual([records[i]["details"]["side"] for i in (10, 17, 24, 31)],
+                         ["left", "right", "right", "left"])
+        for cut in (4, 11, 18, 25, 32, 48):
+            self.write(deepcopy(rows), restart=cut+1)
+            self.reject()
+
+    def test_template_requires_isolated_seeded_repeats(self):
+        for index, key, value in (
+                (10, "round", True), (17, "isolation", 1), (24, "isolation", False),
+                (31, "round", 1), (24, "side", "left"), (31, "handoff_sha256", "fe"*32),
+                (10, "candidate_sha256", "00"*32), (17, "uid", 0), (24, "answers", ["1"]*9),
+                (31, "answers", ["2"]*9), (10, "unknown", True)):
+            with self.subTest(index=index, key=key):
+                rows = template_inspection()
+                rows[index]["details"][key] = value
+                self.write(rows)
+                self.reject()
+        for seed in (None, 77):
+            rows = template_inspection()
+            other = template_inspection(seed=seed)
+            rows[24:32] = other[24:32]
+            self.write(rows)
+            self.reject()
+        self.write(template_inspection(seed=None))
+        self.reject()
+
+    def test_template_exact_lineage_and_cleanup(self):
+        rows = template_inspection()
+        for index, key, value in (
+                (1, "source", IMAGE), (4, "source", GRADE_IMAGE), (11, "source", "disk-left1"),
+                (12, "disk", "disk-left1"), (7, "disk", "disk-template"), (9, "nics", 1),
+                (26, "disk", "disk-template"), (22, "machine", "machine-left1")):
+            altered = deepcopy(rows)
+            altered[index]["details"][key] = value
+            self.write(altered)
+            self.reject()
+        for altered in (rows[:18]+rows[25:32]+rows[18:25]+rows[32:],
+                        rows[:32]+rows[34:], rows[:32]+rows[36:40]+rows[32:36]+rows[40:],
+                        rows[:48]+rows[56:58]+rows[48:56]+rows[58:],
+                        rows[:56]+rows[58:]):
+            self.write(deepcopy(altered))
             self.reject()
 
     def test_seeded_grade_vectors(self):

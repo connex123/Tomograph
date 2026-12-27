@@ -20,6 +20,7 @@ const INVALID: &str = "invalid grading handoff";
 pub(super) enum Profile {
     Fixed,
     Seeded,
+    Template,
 }
 
 type Cases = Vec<Vec<(u32, u32)>>;
@@ -73,7 +74,8 @@ fn load(reader: impl Read, profile: Profile) -> Result<Input> {
     }
     match (profile, data.seed) {
         (Profile::Fixed, None) if cases_digest(&data)? == CASES => {}
-        (Profile::Seeded, Some(seed)) if data.cases == tomo_grader::seeded_cases(seed.get())? => {}
+        (Profile::Seeded | Profile::Template, Some(seed))
+            if data.cases == tomo_grader::seeded_cases(seed.get())? => {}
         _ => return Err(INVALID.into()),
     }
     for (candidate, source) in [(&data.left, ORIGINAL), (&data.right, REPAIR)] {
@@ -84,11 +86,14 @@ fn load(reader: impl Read, profile: Profile) -> Result<Input> {
     Ok(data)
 }
 
-fn payload(candidate: &Candidate, input: &Input) -> Result<Vec<u8>> {
+fn payload(candidate: &Candidate, input: &Input, isolation: bool) -> Result<Vec<u8>> {
     let mut request = json!({"source":candidate.source,"source_sha256":candidate.source_sha256,"cases":input.cases});
     if let Some(seed) = input.seed {
         request["seed"] = json!(seed);
         request["cases_sha256"] = json!(cases_digest(input)?);
+    }
+    if isolation {
+        request["isolation"] = json!(true);
     }
     serde_json::to_vec(&request).map_err(|_| INVALID.into())
 }
@@ -100,9 +105,11 @@ struct Trial {
     cases_sha256: String,
     answers: Vec<String>,
     uid: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    isolation: Option<bool>,
 }
 
-fn checked(raw: &[u8], input: &Input, side: &str) -> Result<Value> {
+fn checked(raw: &[u8], input: &Input, side: &str, isolation: bool) -> Result<Value> {
     let bad = "invalid grading response";
     let trial: Trial = serde_json::from_slice(raw).map_err(|_| bad)?;
     let candidate = match side {
@@ -113,6 +120,8 @@ fn checked(raw: &[u8], input: &Input, side: &str) -> Result<Value> {
     // Preserve the measurements even when they disagree with the oracle.
     // Only the external grader decides whether these answers are correct.
     if raw.first() != Some(&b'{')
+        || trial.isolation != isolation.then_some(true)
+        || serde_json::from_slice::<Value>(raw).map_err(|_| bad)? != json!(trial)
         || trial.uid != 65534
         || trial
             .answers
@@ -133,13 +142,40 @@ fn checked(raw: &[u8], input: &Input, side: &str) -> Result<Value> {
     Ok(details)
 }
 
-async fn exercise(lab: &mut Lab, input: &Input, cut: Option<&str>) -> Result<Vec<Value>> {
+async fn exercise(
+    lab: &mut Lab,
+    input: &Input,
+    cut: Option<&str>,
+    template: bool,
+) -> Result<Vec<Value>> {
     let mut trials = Vec::new();
-    for (side, candidate) in [("left", &input.left), ("right", &input.right)] {
-        let id = lab.grade_machine(side).await?;
+    if template {
+        lab.grade_template().await?;
+    }
+    // Reverse the second pair to separate candidate identity from position.
+    let order = [
+        ("left", &input.left),
+        ("right", &input.right),
+        ("right", &input.right),
+        ("left", &input.left),
+    ];
+    for (index, (side, candidate)) in order
+        .into_iter()
+        .take(if template { 4 } else { 2 })
+        .enumerate()
+    {
+        let round = 1 + index / 2;
+        let id = if template {
+            lab.grade_copy(&format!("grade{side}{round}")).await?
+        } else {
+            lab.grade_machine(side).await?
+        };
         let cmd = Exec::new(["/usr/local/bin/python3", "-I", "-S", "-B", "-c", GUEST]);
-        let raw = exec(&lab.client, &id, cmd, payload(candidate, input)?).await?;
-        let details = checked(&raw, input, side)?;
+        let raw = exec(&lab.client, &id, cmd, payload(candidate, input, template)?).await?;
+        let mut details = checked(&raw, input, side, template)?;
+        if template {
+            details["round"] = json!(round);
+        }
         // Model loss of a validated guest response before it reaches SQLite.
         if side == "right" && cut == Some("before-record") {
             return super::unsealed::kill();
@@ -168,11 +204,16 @@ pub async fn run(profile: Profile, cut: Option<&str>) -> Result<Value> {
     let schema = match profile {
         Profile::Fixed => "tomo.grade.v1",
         Profile::Seeded => "tomo.grade.v2",
+        Profile::Template => "tomo.grade-template.v1",
     };
     let mut lab = timeout(Duration::from_secs(30), Lab::connect())
         .await
         .map_err(|_| "grading connection deadline")??;
-    let result = timeout(Duration::from_secs(420), exercise(&mut lab, &input, cut)).await;
+    let result = timeout(
+        Duration::from_secs(420),
+        exercise(&mut lab, &input, cut, profile == Profile::Template),
+    )
+    .await;
     if cut == Some("cleanup") && matches!(result, Ok(Ok(_))) {
         timeout(Duration::from_secs(240), lab.interrupt_grade_cleanup())
             .await
@@ -237,7 +278,7 @@ mod tests {
         let parse = |v: &Value| load(v.to_string().as_bytes(), Profile::Fixed);
         let data = parse(&original).unwrap();
         for c in [&data.left, &data.right] {
-            let guest: Value = serde_json::from_slice(&payload(c, &data).unwrap()).unwrap();
+            let guest: Value = serde_json::from_slice(&payload(c, &data, false).unwrap()).unwrap();
             assert_eq!(
                 guest,
                 json!({"source":c.source,"source_sha256":c.source_sha256,"cases":data.cases})
@@ -299,7 +340,7 @@ mod tests {
             *bad.pointer_mut(path).unwrap() = json!(0);
             assert!(parse(&bad).is_err());
         }
-        let request = payload(&input.right, &input).unwrap();
+        let request = payload(&input.right, &input, false).unwrap();
         assert!(request.len() <= 16384);
         let guest: Value = serde_json::from_slice(&request).unwrap();
         let digest = cases_digest(&input).unwrap();
@@ -314,8 +355,19 @@ mod tests {
         );
         let mut row = json!({"candidate_sha256":input.right.source_sha256,"uid":65534,
                              "cases_sha256":digest,"answers":vec!["123";9]});
-        let check = |row: &Value| checked(row.to_string().as_bytes(), &input, "right");
+        let check = |row: &Value| checked(row.to_string().as_bytes(), &input, "right", false);
         assert_eq!(check(&row).unwrap()["seed"], 42);
+        let template = |v: &Value| checked(v.to_string().as_bytes(), &input, "right", true);
+        assert!(template(&row).is_err());
+        let mut isolated = row.clone();
+        isolated["isolation"] = json!(true);
+        assert!(template(&isolated).is_ok());
+        assert!(check(&isolated).is_err());
+        for invalid in [json!(false), json!(null), json!(1)] {
+            isolated["isolation"] = invalid;
+            assert!(template(&isolated).is_err());
+            assert!(check(&isolated).is_err());
+        }
         row["cases_sha256"] = json!(CASES);
         assert!(check(&row).is_err());
         row["cases_sha256"] = guest["cases_sha256"].clone();
@@ -331,7 +383,7 @@ mod tests {
             ("right", &data.right, ["50403", "50403", "14"]),
         ] {
             let row = json!({"answers":answers,"uid":65534,"cases_sha256":CASES,"candidate_sha256":c.source_sha256});
-            let check = |v: &Value| checked(v.to_string().as_bytes(), &data, side);
+            let check = |v: &Value| checked(v.to_string().as_bytes(), &data, side, false);
             let mut wrong = row.clone();
             wrong["answers"][0] = json!("0");
             assert_eq!(check(&wrong).unwrap()["answers"][0], "0");

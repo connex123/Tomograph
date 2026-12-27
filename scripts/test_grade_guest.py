@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -33,7 +34,8 @@ class GradeGuest(unittest.TestCase):
     def test_pinned_cases_fresh_processes(self):
         for name, expected in EXPECTED.items():
             doc = request(name)
-            source, digest, cases = guest.decode(guest.compact(doc))
+            source, digest, cases, isolated = guest.decode(guest.compact(doc))
+            self.assertIs(isolated, False)
             self.assertEqual(digest, doc["source_sha256"])
             with patch.object(guest.subprocess, "run", wraps=subprocess.run) as spawn:
                 self.assertEqual([guest.run_case(source, case) for case in cases], expected)
@@ -67,7 +69,8 @@ class GradeGuest(unittest.TestCase):
             fingerprint = "6caaac9293c1b421b8203579d343b8906f3a5c2e62c9b2a69c72963db0ec3639"
             doc.update(seed=42, cases_sha256=fingerprint)
             raw = guest.compact(doc)
-            source, digest, cases = guest.decode(raw)
+            source, digest, cases, isolated = guest.decode(raw)
+            self.assertIs(isolated, False)
             self.assertEqual([len(case) for case in cases], [317, 318, 5, 2, 6, 14, 26, 46, 82])
             answers = EXPECTED[name] + extra
             self.assertEqual([guest.run_case(source, case) for case in cases], answers)
@@ -95,6 +98,78 @@ class GradeGuest(unittest.TestCase):
                         *(dict(payload, seed=s) for s in (None, 0, -1, True, 1.0, 2, 2**32))):
             with self.assertRaises(ValueError):
                 guest.decode(guest.compact(invalid))
+
+    def test_isolation_only_for_valid_seeded_requests(self):
+        doc = request()
+        cases = doc["cases"] + guest.seeded_tail(42)
+        payload = dict(doc, seed=42, cases=cases, cases_sha256=hashlib.sha256(guest.compact(cases)).hexdigest())
+        self.assertIs(guest.decode(guest.compact(dict(payload, isolation=True)))[3], True)
+        for invalid in (dict(doc, isolation=True), dict(payload, isolation=True, path="bad"),
+                        *(dict(payload, isolation=v) for v in (False, None, 0, 1, "true"))):
+            with self.assertRaises(ValueError):
+                guest.decode(guest.compact(invalid))
+
+    def test_boot_marker_requires_private_fresh_file(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(guest.os, "geteuid", return_value=0):
+            path = Path(root) / "marker"
+            with patch.object(guest, "SENTINEL", str(path)):
+                guest.mark_boot()
+                first = path.read_bytes()
+                self.assertEqual(len(first), 32)
+                with self.assertRaises(FileExistsError):
+                    guest.mark_boot()
+                self.assertEqual(path.read_bytes(), first)
+                path.unlink()
+                target = Path(root) / "foreign"
+                path.symlink_to(target)
+                with self.assertRaises(FileExistsError):
+                    guest.mark_boot()
+                self.assertFalse(target.exists())
+                path.unlink()
+                with patch.object(guest.os, "pread", return_value=b"wrong"), self.assertRaises(ValueError):
+                    guest.mark_boot()
+
+    def test_isolation_entrypoint_order(self):
+        # Execute in a subprocess, always replacing the marker path before main.
+        # Model the privilege transition for non-root CI. Exercise real limits.
+        with tempfile.TemporaryDirectory() as root:
+            marker = Path(root) / "marker"
+            code = SCRIPT.read_text() + """
+SENTINEL = sys.argv[1]
+root = os.geteuid() == 0
+if not root:
+    os.geteuid = lambda: 0
+real_drop = drop_privileges
+def drop_privileges():
+    assert os.path.exists(SENTINEL)
+    if root:
+        real_drop()
+    else:
+        os.geteuid = os.getuid = lambda: UID
+real_case = run_case
+def run_case(source, case):
+    assert os.geteuid() == UID
+    return real_case(source, case)
+main()
+"""
+            def invoke(payload):
+                return subprocess.run([sys.executable, "-I", "-S", "-B", "-c",
+                                       "__name__='probe'\n" + code, str(marker)],
+                                      input=guest.compact(payload), capture_output=True, timeout=15)
+
+            doc = request("repair")
+            doc["cases"].extend(guest.seeded_tail(42))
+            doc.update(seed=42, cases_sha256=hashlib.sha256(guest.compact(doc["cases"])).hexdigest(),
+                       isolation=True)
+            for invalid in (dict(doc, seed=41), dict(doc, source_sha256="0"*64)):
+                self.assertNotEqual(invoke(invalid).returncode, 0)
+                self.assertFalse(marker.exists())
+            result = invoke(doc)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIs(json.loads(result.stdout)["isolation"], True)
+            repeated = invoke(doc)
+            self.assertNotEqual(repeated.returncode, 0)
+            self.assertEqual(repeated.stdout, b"")
 
     def test_strict_answer(self):
         for output, err, code in ((b"1\n", b"", 1), (b"2\n", b"unexpected", 0),
@@ -127,7 +202,7 @@ class GradeGuest(unittest.TestCase):
 restrict()
 assert resource.getrlimit(resource.RLIMIT_FSIZE) == (0,0)
 assert resource.getrlimit(resource.RLIMIT_NOFILE)[1] <= 32
-source, _, cases = decode(sys.stdin.buffer.read())
+source, _, cases, _ = decode(sys.stdin.buffer.read())
 assert run_case(source, cases[0]) == '50403'
 """
         subprocess.run([sys.executable, "-I", "-S", "-B", "-c", "__name__='probe'\n" + code],
