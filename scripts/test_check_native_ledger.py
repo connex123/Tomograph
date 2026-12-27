@@ -166,6 +166,15 @@ def cancelled_inspection(handoff_sha256="cd"*32, seed=42):
     return rows[:30] + [cancellation] + rows[-3:]
 
 
+def aborted_inspection(cut, handoff_sha256="cd"*32, seed=42):
+    if cut not in (17, 18, 43, 44):
+        raise ValueError("unsupported template cut")
+    rows = bounded_inspection(handoff_sha256, seed)
+    abort = dict(stage="observed", action="grade_aborted", details=dict(cut=cut))
+    cleanup = rows[18:30] + rows[-3:] if cut <= 18 else rows[44:]
+    return rows[:cut] + [abort] + cleanup
+
+
 def file_inspection(*, scoped=False, tamper=False):
     base = attachment()
     reports = base[25]["details"]["report"]
@@ -699,6 +708,68 @@ class Ledger(unittest.TestCase):
                         rows[:31]+bounded_inspection()[30:],
                         rows[:31]+rows[28:30]+rows[33:]):
             self.write(deepcopy(altered))
+            self.reject()
+
+    def test_template_abort_only_at_first_restarted_event(self):
+        for cut in (17, 18, 43, 44):
+            rows = aborted_inspection(cut)
+            self.write(rows, restart=cut+1)
+            counts, events = verify_records(self.path)
+            self.assertEqual(counts, dict(events=cut+16, operations=12 if cut <= 18 else 22,
+                                          generations=2, machines=2 if cut <= 18 else 4,
+                                          disks=3 if cut <= 18 else 5, points=0))
+            self.assertEqual(events[cut]["action"], "grade_aborted")
+            self.assertEqual(events[cut+1]["details"]["machine"],
+                             "machine-right1" if cut <= 18 else "machine-left2")
+            for restart in (None, cut, cut+2, cut+3, cut+14):
+                with self.subTest(cut=cut, restart=restart):
+                    self.write(deepcopy(rows), restart=restart)
+                    self.reject()
+            for details in ({}, dict(cut=cut+1), dict(cut=float(cut)), dict(cut=cut, reward=1)):
+                altered = deepcopy(rows)
+                altered[cut]["details"] = details
+                self.write(altered, restart=cut+1)
+                self.reject()
+            self.write(bounded_inspection(), restart=cut+1)
+            self.reject()
+            self.write(template_inspection(), restart=cut+1)
+            self.reject()
+
+    def test_template_abort_cannot_resume_or_skip_cleanup(self):
+        for cut in (17, 18, 43, 44):
+            rows = aborted_inspection(cut)
+            i = cut+1
+            if cut != 44:  # At cut 44 the normal suffix is already cleanup.
+                self.write(deepcopy(rows[:i]) + bounded_inspection()[cut:], restart=i)
+                self.reject()
+            for altered in (
+                    rows[:i] + rows[10:11] + rows[i:],  # late answer
+                    rows[:i] + rows[i+2:],  # missing stop
+                    rows[:i] + rows[i+4:i+8] + rows[i:i+4] + rows[i+8:],
+                    rows[:i+8] + rows[i+10:i+12] + rows[i+8:i+10] + rows[i+12:],
+                    rows[:-3]+rows[-1:], rows[:-1]):
+                self.write(deepcopy(altered), restart=i)
+                self.reject()
+            for index, key, value in ((10, "answers", ["1"]*9), (10, "isolation", False),
+                                      (i+8, "id", "disk-template"), (i+12, "id", "disk-right1")):
+                altered = deepcopy(rows)
+                altered[index]["details"][key] = value
+                self.write(altered, restart=i)
+                self.reject()
+
+    def test_template_abort_requires_a_bounded_prefix(self):
+        rows = aborted_inspection(44)
+        for index, key, value in ((26, "id", "disk-template"), (30, "source", "disk-left1"),
+                                  (36, "seed", 31), (43, "handoff_sha256", "00"*32),
+                                  (45, "machine", "machine-right1")):
+            altered = deepcopy(rows)
+            altered[index]["details"][key] = value
+            self.write(altered, restart=45)
+            self.reject()
+        # A cancellation has no new writer, even if the restart occurs
+        # after the entire first pair has finished.
+        for cut in (17, 18):
+            self.write(cancelled_inspection(), restart=cut+1)
             self.reject()
 
     def test_template_requires_isolated_seeded_repeats(self):

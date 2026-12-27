@@ -9,8 +9,8 @@ use std::{io::Read, time::Duration};
 use tokio::time::timeout;
 use virtax::Exec;
 
-const ORIGINAL: &str = include_str!("../../../../../crates/grader/fixtures/original.py");
-const REPAIR: &str = include_str!("../../../../../crates/grader/fixtures/repair.py");
+pub(super) const ORIGINAL: &str = include_str!("../../../../../crates/grader/fixtures/original.py");
+pub(super) const REPAIR: &str = include_str!("../../../../../crates/grader/fixtures/repair.py");
 const GUEST: &str = include_str!("grade_guest.py");
 pub(super) const CASES: &str = "9856a6497286713313c534a18928f1c97dfbb19ef899900c6f105ad5c9df1ae8";
 const LIMIT: usize = 32768;
@@ -184,10 +184,21 @@ async fn exercise(
             details["round"] = json!(round);
         }
         // Model loss of a validated guest response before it reaches SQLite.
-        if side == "right" && cut == Some("before-record") {
+        if (side == "right" && cut == Some("before-record"))
+            || matches!(
+                (index, cut),
+                (1, Some("first-before")) | (3, Some("second-before"))
+            )
+        {
             return super::unsealed::kill();
         }
         lab.record("observed", "grade_trial", details.clone())?;
+        if matches!(
+            (index, cut),
+            (1, Some("first-after")) | (3, Some("second-after"))
+        ) {
+            return super::unsealed::kill();
+        }
         trials.push(details);
     }
     if cut == Some("after-record") {
@@ -198,12 +209,17 @@ async fn exercise(
 
 pub async fn run(profile: Profile, cut: Option<&str>) -> Result<Value> {
     let cancelling = profile == Profile::Template && cut == Some("between-pairs");
-    if cut.is_some()
-        && !cancelling
-        && !(profile == Profile::Fixed
-            && cfg!(feature = "fault-drills")
-            && matches!(cut, Some("before-record" | "after-record" | "cleanup")))
-    {
+    let drill = matches!(
+        (profile, cut),
+        (
+            Profile::Fixed,
+            Some("before-record" | "after-record" | "cleanup")
+        ) | (
+            Profile::Template,
+            Some("first-before" | "first-after" | "second-before" | "second-after")
+        )
+    );
+    if cut.is_some() && !cancelling && !(cfg!(feature = "fault-drills") && drill) {
         return Err("unsupported grading interruption or missing fault-drills feature".into());
     }
     if !cfg!(feature = "virtax-021") {
@@ -251,7 +267,41 @@ struct Recovery {
     handoff_sha256: String,
 }
 
-pub async fn recover() -> Result<Value> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TemplateRecovery {
+    token: String,
+    handoff_sha256: String,
+    seed: std::num::NonZeroU32,
+    cut: usize,
+}
+
+pub async fn recover_template() -> Result<Value> {
+    let expected: TemplateRecovery = recovery_request()?;
+    let receipts = super::receipts::Receipts::open(32768)?;
+    let state = super::template_recovery::parse(
+        &receipts.text,
+        &expected.token,
+        &expected.handoff_sha256,
+        expected.seed.get(),
+    )?;
+    if state.cut != expected.cut {
+        return Err(INVALID.into());
+    }
+    let mut lab = timeout(
+        Duration::from_secs(90),
+        Lab::resume_template(&state, receipts),
+    )
+    .await
+    .map_err(|_| "template inspection deadline")??;
+    lab.record("observed", "grade_aborted", json!({"cut":state.cut}))?;
+    timeout(Duration::from_secs(240), lab.cleanup())
+        .await
+        .map_err(|_| "template disposal deadline")??;
+    Ok(json!({"schema":"tomo.template-cleanup.v1","cut":state.cut,"inventory_empty":true}))
+}
+
+fn recovery_request<T: serde::de::DeserializeOwned>() -> Result<T> {
     if !cfg!(feature = "virtax-021") {
         return Err("grading requires Virtax 0.1.21".into());
     }
@@ -264,7 +314,11 @@ pub async fn recover() -> Result<Value> {
     if raw.len() > 512 || raw.first() != Some(&b'{') {
         return Err(INVALID.into());
     }
-    let expected: Recovery = serde_json::from_slice(&raw).map_err(|_| INVALID)?;
+    serde_json::from_slice(&raw).map_err(|_| INVALID.into())
+}
+
+pub async fn recover() -> Result<Value> {
+    let expected: Recovery = recovery_request()?;
     let receipts = super::receipts::Receipts::open(32768)?;
     let state =
         super::grade_recovery::parse(&receipts.text, &expected.token, &expected.handoff_sha256)?;

@@ -21,6 +21,7 @@ mod recovery;
 mod reject_inspect;
 mod storage_probe;
 mod submission;
+mod template_recovery;
 #[cfg(feature = "fault-drills")]
 mod transport_fault;
 mod unsealed;
@@ -209,6 +210,12 @@ async fn main() -> ExitCode {
         grade::run(grade::Profile::Template, None).await
     } else if args == ["--cancel-template-grade"] {
         grade::run(grade::Profile::Template, Some("between-pairs")).await
+    } else if args == ["--recover-template-grade"] {
+        grade::recover_template().await
+    } else if let [flag, cut] = args.as_slice()
+        && flag == "--interrupt-template-grade"
+    {
+        grade::run(grade::Profile::Template, Some(cut)).await
     } else if args == ["--recover-active-grade"] {
         grade::recover().await
     } else if let [flag, cut] = args.as_slice()

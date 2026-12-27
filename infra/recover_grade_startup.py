@@ -12,8 +12,7 @@ else:
     from test_grade_startup import ORDERS, SEEDS, bench, checked, live
 
 
-def recover(job, env, pin, grader):
-    """Reconstruct a missing comparison only after all three journals closed."""
+def read_plan(job, env, pin, grader):
     raw = live._read_job(job/"startup.json")
     plan = json.loads(raw, object_pairs_hook=live.unique)
     seed, order, names = plan["seed"], tuple(plan["order"]), plan["jobs"]
@@ -22,10 +21,17 @@ def recover(job, env, pin, grader):
                  and all(isinstance(n, str) and re.fullmatch(r"startup-[a-z0-9_]{8}", n)
                          for n in names.values()), "invalid comparison plan")
     admission = bench.admitted(job, pin, grader, env, seed)
-    _, handoff, rejected = admission
-    request = bench.request(handoff, seed)
+    request = bench.request(admission[1], seed)
     expected = dict(seed=seed, order=order, jobs=names, request_sha256=live._digest(bench.compact(request)))
     live.require(raw == bench.compact(expected), "request changed")
+    return raw, plan, admission, request
+
+
+def recover(job, env, pin, grader):
+    """Reconstruct a missing comparison only after all three journals closed."""
+    raw, plan, admission, request = read_plan(job, env, pin, grader)
+    seed, order, names = plan["seed"], tuple(plan["order"]), plan["jobs"]
+    _, handoff, rejected = admission
     stamps, evidence = {}, None
     for key in order:
         template = key == "template"

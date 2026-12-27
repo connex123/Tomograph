@@ -1,0 +1,80 @@
+"""Exercise the real job bindings and both SQLite generations with a fixture driver."""
+from copy import deepcopy
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from infra import test_active_template as active
+from infra.recover_grade_startup import recover
+from test_check_native_ledger import aborted_inspection, write_fixture
+from test_grade_flow import CLI, prepare
+
+live, startup = active.live, active.startup
+PIN = "ab"*32
+ENV = {"VIRTAX_API": "127.0.0.1"}
+
+
+class TemplateCrash(unittest.TestCase):
+    def job(self, root, cut):
+        source, negative, job = [root/("attachment-"+name) for name in ("original", "negative", "gradejob")]
+        handoff, _ = prepare(source)
+        prepare(negative, True)
+        job.mkdir(mode=0o700)
+        live.reserve(job, source, negative, PIN, CLI, ENV)
+        seed = startup.SEEDS[0]
+        request = active.bench.request(handoff, seed)
+        paths, _ = startup.reserve_plan(job, seed, startup.ORDERS[0], active.bench.compact(request))
+        self.work = paths["template"]
+        (self.work/"report.json").touch(mode=0o600)
+        self.rows = aborted_inspection(cut, request["handoff_sha256"], seed)
+        write_fixture(self.work, deepcopy(self.rows[:cut]))
+        self.wanted = active.retained(active.verify_native(self.work))
+        return job
+
+    def test_all_boundaries_cleanup_only(self):
+        for n, cut in enumerate(active.CUTS.values(), 1):
+            with self.subTest(cut=cut), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                job = self.job(root, cut)
+                first = 4 if cut <= 18 else 30
+                self.assertEqual(self.wanted["machine"], sorted(
+                    self.rows[i]["details"]["machine"] for i in (first+4, first+11)))
+                actual = subprocess.run
+
+                def driver(cmd, **kw):
+                    if cmd[0] != "driver":
+                        return actual(cmd, **kw)
+                    self.assertEqual(cmd, ["driver", "--recover-template-grade"])
+                    self.assertEqual(kw["cwd"], self.work)
+                    self.assertEqual(json.loads(kw["input"])["cut"], cut)
+                    write_fixture(self.work, self.rows, restart=cut+1)
+                    reply = dict(schema="tomo.template-cleanup.v1", cut=cut, inventory_empty=True)
+                    return subprocess.CompletedProcess(cmd, 0, stdout=live._encode(reply))
+
+                with (patch.object(live, "inventory", side_effect=[self.wanted]*2+[{}, {}]),
+                      patch.object(subprocess, "run", driver), (root/"native.lock").open("a") as lock):
+                    result = active.reconcile(job, lock, ENV, "driver", PIN, CLI, cut)
+                    self.assertEqual(result["recorded_trials"], n)
+                    self.assertIsNone(result["verdict"])
+                    with self.assertRaises(RuntimeError):
+                        recover(job, ENV, PIN, CLI)
+                    with self.assertRaisesRegex(RuntimeError, "generation"):
+                        active.reconcile(job, lock, ENV, "driver", PIN, CLI)
+                self.assertFalse((job/"comparison.json").exists())
+
+    def test_inventory_drift_or_completed_report_blocks_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job = self.job(Path(tmp), 44)
+            stale = dict(self.wanted, disk=self.wanted["disk"]+["retired"])
+            with (patch.object(live, "inventory", side_effect=[self.wanted, stale]),
+                  patch.object(active, "read_plan", return_value=active.read_plan(job, ENV, PIN, CLI)),
+                  patch.object(subprocess, "run") as driver):
+                with self.assertRaisesRegex(RuntimeError, "inventory mismatch"):
+                    active.reconcile(job, None, ENV, "driver", PIN, CLI)
+                (self.work/"report.json").write_bytes(b"{}")
+                with self.assertRaisesRegex(RuntimeError, "completed report"):
+                    active.reconcile(job, None, ENV, "driver", PIN, CLI)
+                driver.assert_not_called()

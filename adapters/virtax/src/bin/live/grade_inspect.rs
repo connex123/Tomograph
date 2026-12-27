@@ -1,6 +1,11 @@
-//! Read-only ownership check for the two fresh grading boots. The caller
+//! Read-only ownership check for fixed and template grading boots. The caller
 //! holds the exclusive lab lock and has verified the interrupted journal.
-use super::{Result, grade_recovery::State};
+use super::{
+    Result,
+    grade_recovery::State,
+    platform::{COPY_ORDER, TEMPLATE},
+    template_recovery,
+};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::time::{sleep, timeout};
 use virtax::{Bytes, Client, Disk, DiskState, Kind, Machine, Phase};
@@ -8,7 +13,50 @@ use virtax::{Bytes, Client, Disk, DiskState, Kind, Machine, Phase};
 const CONFLICT: &str = "grading inventory conflict";
 const ROLES: [&str; 2] = ["gradeleft", "graderight"];
 
-pub(super) fn retained(cut: usize) -> Result<usize> {
+// Disk and role slots are aligned. A template, when present, is always
+// disk zero and must never be used as a guest's boot disk.
+pub(super) struct Expected<'a> {
+    pub token: &'a str,
+    pub machines: &'a [String],
+    pub disks: &'a [String],
+    roles: &'static [&'static str],
+    boot_offset: usize,
+}
+
+impl<'a> Expected<'a> {
+    pub fn fixed(state: &'a State) -> Result<Self> {
+        Ok(Self {
+            token: &state.token,
+            machines: &state.machines[..retained(state.cut)?],
+            disks: &state.disks,
+            roles: &ROLES,
+            boot_offset: 0,
+        })
+    }
+
+    pub fn template(state: &'a template_recovery::State) -> Result<Self> {
+        const FIRST: [&str; 3] = [TEMPLATE, COPY_ORDER[0].0, COPY_ORDER[1].0];
+        const SECOND: [&str; 3] = [TEMPLATE, COPY_ORDER[2].0, COPY_ORDER[3].0];
+        let roles = match state.cut {
+            17 | 18 => &FIRST,
+            43 | 44 => &SECOND,
+            _ => return Err("unsupported template interruption".into()),
+        };
+        Ok(Self {
+            token: &state.token,
+            machines: &state.machines,
+            disks: &state.disks,
+            roles,
+            boot_offset: 1,
+        })
+    }
+
+    pub fn boots(&self) -> &[String] {
+        &self.disks[self.boot_offset..][..self.machines.len()]
+    }
+}
+
+fn retained(cut: usize) -> Result<usize> {
     match cut {
         14 | 15 => Ok(2),
         // The right machine's removal receipt is durable. Both imported
@@ -42,7 +90,7 @@ fn slots<'a>(expected: &[String], seen: impl Iterator<Item = &'a str>) -> Result
     Ok(slots)
 }
 
-async fn read(client: &Client, state: &State) -> Result<(Vec<Machine>, Vec<Disk>)> {
+async fn read(client: &Client, state: &Expected<'_>) -> Result<(Vec<Machine>, Vec<Disk>)> {
     tomo_inventory::require_runtime(
         &client
             .version()
@@ -74,18 +122,21 @@ async fn read(client: &Client, state: &State) -> Result<(Vec<Machine>, Vec<Disk>
     {
         return Err(CONFLICT.into());
     }
-    let remaining = &state.machines[..retained(state.cut)?];
-    let indices = slots(remaining, machines.iter().map(|m| m.id.as_str()))?;
+    let indices = slots(state.machines, machines.iter().map(|m| m.id.as_str()))?;
     for (m, i) in machines.iter().zip(indices) {
-        if !owns(&state.token, ROLES[i], &m.name, &m.labels)
-            || m.shape.kind != Kind::Oci
+        if !owns(
+            state.token,
+            state.roles[state.boot_offset + i],
+            &m.name,
+            &m.labels,
+        ) || m.shape.kind != Kind::Oci
             || m.shape.cpus != 1
             || m.shape.memory != Bytes::mib(512)
             || m.shape.devices.len() != 1
             || !m
                 .shape
                 .blocks()
-                .any(|b| b.is_boot() && b.disk.as_str() == state.disks[i])
+                .any(|b| b.is_boot() && b.disk.as_str() == state.boots()[i])
             || m.phase != Phase::Running
             || m.wanted != Phase::Running
             || m.on.is_none()
@@ -97,12 +148,15 @@ async fn read(client: &Client, state: &State) -> Result<(Vec<Machine>, Vec<Disk>
             return Err(CONFLICT.into());
         }
     }
-    let indices = slots(&state.disks, disks.iter().map(|d| d.id.as_str()))?;
+    let indices = slots(state.disks, disks.iter().map(|d| d.id.as_str()))?;
     for (d, i) in disks.iter().zip(indices) {
-        if !owns(&state.token, ROLES[i], &d.name, &d.labels)
+        if !owns(state.token, state.roles[i], &d.name, &d.labels)
             || !matches!(d.state, DiskState::Ready)
             || d.frozen
             || d.doubtful.is_some()
+            || d.size.whole() == 0
+            || (state.boot_offset == 1
+                && (d.architecture != disks[0].architecture || d.size != disks[0].size))
         {
             return Err(CONFLICT.into());
         }
@@ -112,7 +166,7 @@ async fn read(client: &Client, state: &State) -> Result<(Vec<Machine>, Vec<Disk>
     Ok((machines, disks))
 }
 
-pub(super) async fn inspect(client: &Client, state: &State) -> Result<()> {
+pub(super) async fn inspect(client: &Client, state: &Expected<'_>) -> Result<()> {
     timeout(Duration::from_secs(45), async {
         let first = read(client, state).await?;
         sleep(Duration::from_millis(250)).await;
@@ -151,6 +205,56 @@ mod tests {
         for cut in [0, 13, 16, 17, 18, 20] {
             assert!(retained(cut).is_err());
         }
+    }
+
+    #[test]
+    fn template_is_never_the_boot_and_only_active_roles_are_admitted() {
+        let mut state = template_recovery::State {
+            token: "test".to_owned(),
+            machines: ["first".to_owned(), "second".to_owned()],
+            disks: ["base".to_owned(), "boot1".to_owned(), "boot2".to_owned()],
+            cut: 0,
+        };
+        for cut in 0..=59 {
+            state.cut = cut;
+            let roles = match cut {
+                17 | 18 => ["gradetemplate", "gradeleft1", "graderight1"],
+                43 | 44 => ["gradetemplate", "graderight2", "gradeleft2"],
+                _ => {
+                    assert!(Expected::template(&state).is_err());
+                    continue;
+                }
+            };
+            let live = Expected::template(&state).unwrap();
+            assert_eq!(live.roles, roles);
+            assert_eq!(live.boots(), ["boot1", "boot2"]);
+            assert_eq!(
+                slots(live.disks, ["boot2", "base", "boot1"].into_iter()).unwrap(),
+                [2, 0, 1]
+            );
+            for seen in [
+                &["boot1", "boot2"][..],
+                &["base", "boot1", "boot1"],
+                &["base", "boot1", "retired"],
+                &["base", "boot1", "boot2", "retired"],
+            ] {
+                assert!(slots(live.disks, seen.iter().copied()).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_cleanup_keeps_both_disks_after_one_machine_is_gone() {
+        let state = State {
+            token: "test".to_owned(),
+            machines: ["first".to_owned(), "second".to_owned()],
+            disks: ["boot1".to_owned(), "boot2".to_owned()],
+            cut: 19,
+        };
+        let live = Expected::fixed(&state).unwrap();
+        assert_eq!(live.machines, ["first"]);
+        assert_eq!(live.boots(), ["boot1"]);
+        assert_eq!(live.disks, ["boot1", "boot2"]);
     }
 
     #[test]

@@ -18,8 +18,8 @@ pub const IMAGE: &str = "docker.io/library/busybox@sha256:aa0fa572d0630601cc88d8
 pub const GRADE_IMAGE: &str = "docker.io/library/python@sha256:139b4d7d7a59d354cc889099e972f4b3e1652b71ee03209024e74c76660d8ac7";
 type R<T> = Result<T, String>;
 
-const TEMPLATE: &str = "gradetemplate";
-const COPY_ORDER: [(&str, &str, u8); 4] = [
+pub(super) const TEMPLATE: &str = "gradetemplate";
+pub(super) const COPY_ORDER: [(&str, &str, u8); 4] = [
     ("gradeleft1", "left", 1),
     ("graderight1", "right", 1),
     ("graderight2", "right", 2),
@@ -716,22 +716,37 @@ impl Lab {
         state: &super::grade_recovery::State,
         receipts: super::receipts::Receipts,
     ) -> R<Self> {
-        let count = super::grade_inspect::retained(state.cut)?;
-        let native = super::native::Native::open(&state.token, Some(&receipts.text))?;
+        Self::resume_grading_cleanup(super::grade_inspect::Expected::fixed(state)?, receipts).await
+    }
+
+    pub(super) async fn resume_template(
+        state: &super::template_recovery::State,
+        receipts: super::receipts::Receipts,
+    ) -> R<Self> {
+        Self::resume_grading_cleanup(super::grade_inspect::Expected::template(state)?, receipts)
+            .await
+    }
+
+    async fn resume_grading_cleanup(
+        state: super::grade_inspect::Expected<'_>,
+        receipts: super::receipts::Receipts,
+    ) -> R<Self> {
+        let native = super::native::Native::open(state.token, Some(&receipts.text))?;
         if !native.settled() || native.restore_dispatches()? != 0 {
             return Err("unresolved grading lifecycle".into());
         }
         let (client, _) = Self::session().await?;
-        super::grade_inspect::inspect(&client, state).await?;
+        super::grade_inspect::inspect(&client, &state).await?;
         Ok(Self {
             client,
             journal: receipts.into_journal()?,
             native,
             trace: Vec::new(),
             started: Instant::now(),
-            machines: state.machines[..count]
+            machines: state
+                .machines
                 .iter()
-                .zip(&state.disks)
+                .zip(state.boots())
                 .map(|(id, disk)| OwnedMachine::new(id, disk))
                 .collect(),
             disks: state.disks.to_vec(),
@@ -741,7 +756,7 @@ impl Lab {
             frozen: None,
             closed: false,
             drop_boot_receipt: false,
-            token: state.token.clone(),
+            token: state.token.to_owned(),
         })
     }
 

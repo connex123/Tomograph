@@ -347,3 +347,23 @@ python3 infra/recover_grade_startup.py --root "$LAB_ROOT" --job "$JOB" \
 ```
 
 A missing comparison is published once with `recovered=true` and the two new inventory reads. An identical existing receipt is preserved. Conflicts, cancellations, partial journals and active resources block publication. This recovers one comparison only. It cannot resume an interrupted VM operation or supply missing benchmark samples.
+
+#### Clean up a template crash with both VMs active
+
+Use the original private comparison job, CLI, scanner digest and endpoint. The normal Virtax 0.1.21 driver supports cleanup. On the dedicated lab, pass the parent `attachment-…` job name printed by the controller. The immutable plan selects the template subdirectory.
+
+```sh
+python3 infra/test_active_template.py --root "$LAB_ROOT" --recover "$JOB" \
+  --live-disposable "$LIVE" --scanner-sha256 "$SCANNER_SHA256" --grader "$PWD/target/debug/tomo"
+```
+
+Only four settled prefixes are supported. The second guest in either pair must have a running observation and either zero or one committed answer record. The JSONL and SQLite records must match. Recovery checks the seed, inspected inputs, answers, earlier retirement receipts and both live boots. Two CLI reads must match the expected IDs, and two SDK reads must agree on identities, attachments, labels and state. Recovery records an abort, retires both VMs, their copies and the template, then checks for an empty inventory. Keep the private journals. No interrupted job supplies a comparison, timing sample or verdict.
+
+For a destructive test on an empty exclusive lab, build the live driver with `--features virtax-021,fault-drills` and use the following command. Each drill sends SIGKILL only to its driver process. Four independent jobs run sequentially.
+
+```sh
+python3 infra/test_active_template.py --root "$LAB_ROOT" --drill "$SCANNER" \
+  --live-disposable "$LIVE" --scanner-sha256 "$SCANNER_SHA256" --grader "$PWD/target/debug/tomo"
+```
+
+Stop on any mismatch. An unconfirmed mutation, a second crash during cleanup or a different journal boundary requires separate reconciliation. Never repeat a mutation to discover whether it succeeded.

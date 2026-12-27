@@ -145,6 +145,14 @@ def checked(work, template, grader, handoff, seed):
     return stamps, normalized[0], peak
 
 
+def reserve_plan(job, seed, order, payload):
+    directories = {key: Path(tempfile.mkdtemp(prefix="startup-", dir=job)) for key in order}
+    plan = bench.compact(dict(seed=seed, order=order, request_sha256=live._digest(payload),
+                              jobs={key: path.name for key, path in directories.items()}))
+    live.require(live.publish(job, "startup.json", plan), "duplicate comparison")
+    return directories, plan
+
+
 def compare(root, lock, env, binary, scanner, pin, grader, seed, order):
     # Only one comparison receipt per handoff. Repetitions are measurements.
     job, _ = live.prepare_grade(root, lock, env, binary, scanner, pin, grader)
@@ -152,10 +160,7 @@ def compare(root, lock, env, binary, scanner, pin, grader, seed, order):
     _, handoff, rejected = admission
     request = bench.request(handoff, seed)
     payload = bench.compact(request)
-    directories = {key: Path(tempfile.mkdtemp(prefix="startup-", dir=job)) for key in order}
-    plan = bench.compact(dict(seed=seed, order=order, request_sha256=live._digest(payload),
-                              jobs={key: path.name for key, path in directories.items()}))
-    live.require(live.publish(job, "startup.json", plan), "duplicate comparison")
+    directories, plan = reserve_plan(job, seed, order, payload)
     evidence, stamps = None, {}
     for key, work in directories.items():
         live.require((job/"startup.json").read_bytes() == plan

@@ -378,17 +378,21 @@ class Lifecycle:
 
     def grade(self, inventory, *, template):
         require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
-        # The first event of generation two must begin a settled teardown.
-        # Cuts leave the right VM running without a trial (14), both trials
-        # committed (15), or the right VM's removal acknowledged (19).
-        require(self.restart in (None, 15, 16, 20))
+        # The first event of the new writer must begin a settled teardown.
+        # Template recovery is legal only immediately before or after
+        # recording the second trial of a pair. Never resume guest execution.
+        abort = self.restart - 1 if template and self.restart else None
+        if template:
+            require(abort in (None, 17, 18, 43, 44))
+        else:
+            # Fixed grading can also resume after a confirmed VM removal.
+            require(self.restart in (None, 15, 16, 20))
         handoff = None
         seed = None
         cases_digest, answer_count = GRADE_CASES, 3
         # A template is imported exactly once, never booted. Each trial
         # must boot its own direct copy, including the reversed second pair.
         if template:
-            require(self.restart is None)
             self.disk("gradetemplate", GRADE_IMAGE)
         sequence = TEMPLATE_ORDER if template else (("left", 0), ("right", 0))
         prior = {}
@@ -407,11 +411,14 @@ class Lifecycle:
                 if self.next_is("grade_cancelled"):
                     # Acknowledged interruption, never a successful grade.
                     # Only template removal and final inventory may follow.
+                    require(abort is None)
                     self.exact("observed", "grade_cancelled", completed_pairs=1)
                     return
             role = f"grade{side}{number}" if template else "grade" + side
             self.disk(role, self.disks["gradetemplate"] if template else GRADE_IMAGE)
             self.start_machine(role)
+            if self.index == abort:
+                break
             if side == "right" and self.restart == 15:
                 # The common reverse cleanup must follow immediately. An
                 # answer arriving after this restart can never be graded.
@@ -420,7 +427,7 @@ class Lifecycle:
             result = self.take("observed", "grade_trial", side=side, uid=65534, **extra,
                                candidate_sha256=hashlib.sha256(SOURCES[side].encode()).hexdigest())
             if not prior and (template or "seed" in result):
-                require(self.restart is None)
+                require(template or self.restart is None)
                 seed = result["seed"]
                 cases = seeded_cases(seed)
                 cases_digest = hashlib.sha256(json.dumps(cases, separators=(",", ":")).encode()).hexdigest()
@@ -441,6 +448,16 @@ class Lifecycle:
             for answer in answers:
                 require(type(answer) is str and re.fullmatch(r"0|[1-9][0-9]{0,19}", answer)
                         and int(answer) < 2**64)
+            if abort is not None:
+                # A crash can leave only one observation for a candidate.
+                # Recompute the pinned fixture's replies even without a repeat.
+                require(answers == [str(sum(v for _, v in case) if side == "left"
+                                        else sum(dict(case).values())) for case in cases])
+                if self.index == abort:
+                    break
+        if abort is not None:
+            require(self.index == abort)
+            self.exact("observed", "grade_aborted", cut=abort)
 
     def check(self, inventory):
         self.exact("observed", "inventory", **inventory)
