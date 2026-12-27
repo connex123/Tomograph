@@ -1,6 +1,9 @@
-//! Fence the completed three-Point proof before resuming with Inspector copies.
+//! Fence the three-Point proof and any retained first Inspector before resuming.
 //! The operator holds the exclusive lab lock across both reads and all effects.
-use super::{Result, platform::PROOF_ROLES};
+use super::{
+    Result,
+    platform::{OwnedMachine, PROOF_ROLES},
+};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -8,7 +11,7 @@ use std::{
 };
 use virtax::{Bytes, Client, Disk, DiskState, Kind, Machine, Phase, Point, PointState, Shape};
 
-const INVALID: &str = "unexpected pre-inspection branch evidence";
+const INVALID: &str = "unexpected retained branch evidence";
 const CONFLICT: &str = "retained branch graph changed";
 
 pub(super) struct Expected<'a> {
@@ -16,6 +19,22 @@ pub(super) struct Expected<'a> {
     // Parent, A, B, cold, late restore. The first three own the Points in order.
     pub machines: [(&'a str, &'a str); 5],
     pub points: [(&'a str, &'a str); 3],
+    pub inspector: Option<FirstInspector<'a>>,
+}
+
+pub(super) struct FirstInspector<'a> {
+    pub id: &'a str,
+    // Provider disk order for cleanup must be boot, left, right, irrespective
+    // of the device names assigned inside the guest or the API list order.
+    pub disks: [&'a str; 3],
+    pub copy_sizes: [u64; 2],
+    boot_size: u64,
+}
+
+impl FirstInspector<'_> {
+    fn sizes(&self) -> [u64; 3] {
+        [self.boot_size, self.copy_sizes[0], self.copy_sizes[1]]
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -58,7 +77,7 @@ fn slots<'a>(expected: &[&str], actual: impl Iterator<Item = &'a str>) -> Result
 
 impl<'a> Expected<'a> {
     pub fn from_trace(trace: &'a [Value]) -> Result<Self> {
-        if trace.len() != 56 {
+        if !matches!(trace.len(), 56 | 69) {
             return Err(INVALID.into());
         }
         let token = trace[0]["details"]["run_token"].as_str().ok_or(INVALID)?;
@@ -101,26 +120,81 @@ impl<'a> Expected<'a> {
             }
             points[slot] = (id(index, "point")?, id(index, "frozen_boot")?);
         }
+        let inspector = if trace.len() == 69 {
+            let running = &trace[67];
+            let check = &trace[68];
+            if running["stage"] != "observed"
+                || running["action"] != "running"
+                || running["details"]["role"] != "inspector"
+                || running["details"]["nics"] != 0
+                || check["stage"] != "observed"
+                || check["action"] != "file_check"
+                || check["details"]["round"] != 1
+            {
+                return Err(INVALID.into());
+            }
+            let attachment = &check["details"]["attachment"];
+            let [before, after] = attachment["readings"]
+                .as_array()
+                .map(Vec::as_slice)
+                .ok_or(INVALID)?
+            else {
+                return Err(INVALID.into());
+            };
+            let first = FirstInspector {
+                id: id(67, "machine")?,
+                disks: [id(67, "disk")?, id(67, "left")?, id(67, "right")?],
+                copy_sizes: serde_json::from_value(attachment["expected_copy_bytes"].clone())
+                    .map_err(|_| INVALID)?,
+                boot_size: before["boot"]["bytes"].as_u64().ok_or(INVALID)?,
+            };
+            if before != after
+                || first.sizes().contains(&0)
+                || before["left"]["bytes"] != first.copy_sizes[0]
+                || before["right"]["bytes"] != first.copy_sizes[1]
+                || trace[59]["details"]["source"] != points[1].1
+                || trace[62]["details"]["source"] != points[2].1
+                || [58, 61, 64]
+                    .into_iter()
+                    .zip(first.disks)
+                    .any(|(i, disk)| trace[i]["details"]["disk"] != disk)
+            {
+                return Err(INVALID.into());
+            }
+            Some(first)
+        } else {
+            None
+        };
         Ok(Self {
             token,
             machines,
             points,
+            inspector,
         })
     }
 
     fn machine(&self, m: &Machine, slot: usize) -> bool {
+        if m.phase != Phase::Running
+            || m.wanted != Phase::Running
+            || m.on.is_none()
+            || m.moving.is_some()
+            || m.arriving.is_some()
+            || m.called_off.is_some()
+        {
+            return false;
+        }
+        if slot == PROOF_ROLES.len() {
+            return self.inspector.as_ref().is_some_and(|first| {
+                m.labels.len() == 2
+                    && OwnedMachine::first_inspector(first.id, first.disks).confirms(m, self.token)
+            });
+        }
         let role = PROOF_ROLES[slot];
         // 'from' describes the next start. A running restore may have cleared it.
         let source = matches!(role, "a" | "b" | "d").then_some(self.points[0].0);
         owns(&m.labels, self.token, role)
             && m.name == format!("tomo-{role}")
             && m.from.as_ref().is_none_or(|id| Some(id.as_str()) == source)
-            && m.phase == Phase::Running
-            && m.wanted == Phase::Running
-            && m.on.is_some()
-            && m.moving.is_none()
-            && m.arriving.is_none()
-            && m.called_off.is_none()
             && single_boot(&m.shape)
             && m.shape
                 .blocks()
@@ -138,18 +212,52 @@ impl<'a> Expected<'a> {
             && p.doubtful.is_none()
     }
 
-    fn disk(&self, d: &Disk, slot: usize) -> bool {
-        if d.doubtful.is_some() || !matches!(d.state, DiskState::Ready) || d.size.whole() == 0 {
-            return false;
+    fn disks_match(&self, disks: &[Disk]) -> bool {
+        let mut expected = BTreeMap::new();
+        for ((_, boot), role) in self.machines.into_iter().zip(PROOF_ROLES) {
+            expected.insert(boot, (Some(role), None));
         }
-        // The provider creates frozen disks. Their authority is the unique
-        // boot entry in the corresponding owned Point, not a writable label.
-        match PROOF_ROLES.get(slot) {
-            Some(role) => {
-                !d.frozen && d.name == format!("tomo-{role}") && owns(&d.labels, self.token, role)
+        // Frozen disks are identified by the boot entry of an owned Point.
+        // The left and right frozen boots and their respective copies must
+        // still have the exact sizes measured by the first Inspector.
+        let [origin, left, right] = self.points;
+        expected.insert(origin.1, (None, None));
+        expected.insert(
+            left.1,
+            (None, self.inspector.as_ref().map(|i| i.copy_sizes[0])),
+        );
+        expected.insert(
+            right.1,
+            (None, self.inspector.as_ref().map(|i| i.copy_sizes[1])),
+        );
+        if let Some(first) = &self.inspector {
+            for ((id, size), role) in
+                first
+                    .disks
+                    .into_iter()
+                    .zip(first.sizes())
+                    .zip(["inspector", "left", "right"])
+            {
+                expected.insert(id, (Some(role), Some(size)));
             }
-            None => d.frozen,
         }
+        for disk in disks {
+            let Some((role, size)) = expected.remove(disk.id.as_str()) else {
+                return false;
+            };
+            if disk.doubtful.is_some()
+                || !matches!(disk.state, DiskState::Ready)
+                || disk.size.whole() == 0
+                || size.is_some_and(|n| disk.size.whole() != u128::from(n))
+                || disk.frozen != role.is_none()
+                || role.is_some_and(|r| {
+                    disk.name != format!("tomo-{r}") || !owns(&disk.labels, self.token, r)
+                })
+            {
+                return false;
+            }
+        }
+        expected.is_empty()
     }
 
     async fn read(&self, client: &Client) -> Result<Snapshot> {
@@ -166,20 +274,18 @@ impl<'a> Expected<'a> {
         {
             return Err(CONFLICT.into());
         }
-        let mut boots = self.machines.map(|(_, boot)| boot).to_vec();
-        boots.extend(self.points.map(|(_, frozen)| frozen));
-        let m = slots(
-            &self.machines.map(|x| x.0),
-            machines.iter().map(|x| x.id.as_str()),
-        )?;
+        let mut ids = self.machines.map(|x| x.0).to_vec();
+        if let Some(first) = &self.inspector {
+            ids.push(first.id);
+        }
+        let m = slots(&ids, machines.iter().map(|x| x.id.as_str()))?;
         let p = slots(
             &self.points.map(|x| x.0),
             points.iter().map(|x| x.id.as_str()),
         )?;
-        let d = slots(&boots, disks.iter().map(|x| x.id.as_str()))?;
         if !machines.iter().zip(m).all(|(vm, i)| self.machine(vm, i))
             || !points.iter().zip(p).all(|(point, i)| self.point(point, i))
-            || !disks.iter().zip(d).all(|(disk, i)| self.disk(disk, i))
+            || !self.disks_match(&disks)
         {
             return Err(CONFLICT.into());
         }
@@ -251,6 +357,43 @@ mod tests {
                 changed[n]["details"][key] = wrong;
                 assert!(Expected::from_trace(&changed).is_err());
             }
+        }
+    }
+
+    #[test]
+    fn first_scan_retains_three_distinct_disks_in_serial_order() {
+        let bundle: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/branch-grade/removal.json"
+        ))
+        .unwrap();
+        for arm in ["positive", "negative"] {
+            let rows = bundle[arm].as_array().unwrap();
+            let prefix = &rows[..69];
+            let graph = Expected::from_trace(prefix).unwrap();
+            let first = graph.inspector.unwrap();
+            assert_eq!(first.id, "r20");
+            assert_eq!(first.disks, ["r17", "r18", "r19"]);
+            assert_eq!(first.sizes(), [10 * 1024 * 1024 * 1024; 3]);
+            assert!(Expected::from_trace(&rows[..68]).is_err());
+            assert!(Expected::from_trace(&rows[..70]).is_err());
+            for (index, key, value) in [
+                (59, "source", json!("r04")),
+                (62, "source", json!("r14")),
+                (61, "disk", json!("r19")),
+                (67, "disk", json!("r01")),
+                (67, "left", json!("r18-fake")),
+                (67, "right", json!("r18")),
+                (67, "machine", json!("r12")),
+                (67, "nics", json!(1)),
+                (68, "round", json!(2)),
+            ] {
+                let mut bad = prefix.to_vec();
+                bad[index]["details"][key] = value;
+                assert!(Expected::from_trace(&bad).is_err());
+            }
+            let mut bad = prefix.to_vec();
+            bad[68]["details"]["attachment"]["expected_copy_bytes"][1] = json!(4096);
+            assert!(Expected::from_trace(&bad).is_err());
         }
     }
 

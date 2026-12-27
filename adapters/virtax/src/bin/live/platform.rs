@@ -58,7 +58,7 @@ impl Inspector {
 // Paired restores complete in either order. Record the boot disk with the
 // provider's machine receipt, never infer it from parallel vector positions.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct OwnedMachine {
+pub(super) struct OwnedMachine {
     id: String,
     boot: String,
     attachments: Option<(Inspector, [String; 2])>,
@@ -85,7 +85,15 @@ impl OwnedMachine {
         self.id == id && boot == Some(self.boot.as_str())
     }
 
-    fn confirms(&self, m: &virtax::Machine, token: &str) -> bool {
+    pub(super) fn first_inspector(id: &str, [boot, left, right]: [&str; 3]) -> Self {
+        Self {
+            id: id.into(),
+            boot: boot.into(),
+            attachments: Some((Inspector::First, [left.into(), right.into()])),
+        }
+    }
+
+    pub(super) fn confirms(&self, m: &virtax::Machine, token: &str) -> bool {
         if let Some((round, _)) = &self.attachments {
             let role = round.roles()[0];
             if m.shape.kind != virtax::Kind::Oci
@@ -609,12 +617,17 @@ impl Lab {
         {
             return Err("branch prefix changed".into());
         }
-        let machines = expected
+        let mut machines = expected
             .machines
             .iter()
             .map(|(id, boot)| OwnedMachine::new(id, boot))
             .collect::<Vec<_>>();
-        let disks = expected.machines.map(|(_, boot)| boot.to_owned()).to_vec();
+        let mut disks = expected.machines.map(|(_, boot)| boot.to_owned()).to_vec();
+        let inspector_sizes = expected.inspector.as_ref().map(|prior| {
+            machines.push(OwnedMachine::first_inspector(prior.id, prior.disks));
+            disks.extend(prior.disks.map(str::to_owned));
+            prior.copy_sizes
+        });
         if !proof_lineage(&machines, &disks, &trace, &expected.points) {
             return Err("wrong branch capture lineage".into());
         }
@@ -637,7 +650,7 @@ impl Lab {
             disks,
             point: Some(point),
             earlier_points: vec![origin, left],
-            inspector_sizes: None,
+            inspector_sizes,
             frozen: Some(frozen),
             closed: false,
             drop_boot_receipt: false,

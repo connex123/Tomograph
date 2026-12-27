@@ -386,7 +386,7 @@ class Lifecycle:
         require(points is not None)
         return points
 
-    def branch_inspection(self, first_frozen, scanner, expected):
+    def first_branch_scan(self, first_frozen, scanner, expected):
         # Use the final A and B snapshots. The earlier parent Point must not
         # supply a scan, even when its original candidate bytes match A.
         self.inspector(first_frozen, "")
@@ -396,6 +396,11 @@ class Lifecycle:
         for side, (source, test) in expected.items():
             entry = files[side]
             require(entry["scope"] == "task-v1" and entry["source"] == source and entry["test"] == test)
+        require(self.index == 69)
+        return first
+
+    def branch_inspection(self, first_frozen, scanner, expected):
+        first = self.first_branch_scan(first_frozen, scanner, expected)
         self.inspector(first_frozen, "2")
         require(self.file_check(2) == first)
 
@@ -536,7 +541,9 @@ class Lifecycle:
         role = self.events[self.index]["details"].get("role")
         if role in ("gradeleft", "gradetemplate"):
             self.grade(inventory, template=role == "gradetemplate")
-        elif self.restart == 57:
+        elif self.restart in (57, 70):
+            # Restart only before importing the first or second Inspector.
+            # Validate both scans together even across the writer transition.
             require(self.again is None)
             self.branch_inspection(*self.branch_prefix())
         elif self.restart:
@@ -702,9 +709,12 @@ def _verify(path, *, branch_prefix=False):
                 db, lines, protocol, token, branch_prefix=branch_prefix)
         lifecycle = Lifecycle(protocol, restart, again)
         if branch_prefix:
-            require(len(protocol) == 56 and writers == [(1, 1)])
+            require(len(protocol) in (56, 69) and writers == [(1, 1)])
             lifecycle.exact("observed", "inventory", **inventory)
-            lifecycle.branch_prefix()
+            points = lifecycle.branch_prefix()
+            if len(protocol) == 69:
+                lifecycle.first_branch_scan(*points)
+            require(lifecycle.index == len(protocol))
         else:
             lifecycle.check(inventory)
         counts = dict(events=len(events), operations=operations, generations=generations,
@@ -713,7 +723,7 @@ def _verify(path, *, branch_prefix=False):
 
 
 def verify_branch_prefix(path: Path) -> list:
-    """Check the settled pre-inspection prefix under the caller's exclusive lab lock."""
+    """Check the settled 56- or 69-event prefix under the caller's exclusive lab lock."""
     try:
         return _verify(Path(path), branch_prefix=True)[1]
     except (OSError, sqlite3.Error, LookupError, ValueError, TypeError, RecursionError, OverflowError):

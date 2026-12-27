@@ -15,6 +15,7 @@ from test_grade_flow import CLI
 
 
 class CaptureRecovery(unittest.TestCase):
+    inspected = False
     secrets = (bytes(range(32)), bytes(range(32, 64)))
 
     def setUp(self):
@@ -23,7 +24,8 @@ class CaptureRecovery(unittest.TestCase):
         self.root = Path(root.name)
         self.args = Namespace(root=self.root, live_disposable=CLI, scanner=CLI, worker=CLI, grader=CLI,
                               worker_sha256="cd"*32, scanner_sha256="ab"*32,
-                              resume_capture=None, interrupt_capture=True, interrupt_grade=False)
+                              resume_capture=None, interrupt_capture=not self.inspected,
+                              interrupt_inspection=self.inspected, interrupt_grade=False)
         self.empty = dict(machine=[], disk=[], point=[], network=[])
         self.inventory = self.empty
         self.commands = []
@@ -52,15 +54,18 @@ class CaptureRecovery(unittest.TestCase):
         self.assertEqual(input, self.secrets[int(tamper)])
         with patch.object(fixtures, "TOKEN", ("2" if tamper else "1")*32):
             rows = fixtures.branch_inspection(tamper, input)
+            self.assertEqual("inspection" in flag, self.inspected)
             if flag.startswith("--interrupt-"):
-                prefix = rows[:56]
+                prefix = rows[:69 if self.inspected else 56]
                 fixtures.write_fixture(cwd, prefix)
                 points = branch.details(prefix, "point_ready")
                 self.inventory = dict(machine=sorted(r["machine"] for r in branch.details(prefix, "running")),
                                       disk=sorted(r["disk"] for r in branch.details(prefix, "disk_ready")),
                                       point=sorted(r["point"] for r in points), network=[])
                 return Namespace(returncode=-signal.SIGKILL)
-            fixtures.write_fixture(cwd, rows, restart=57)
+            if getattr(self, "mismatch", False):
+                branch.details(rows, "file_check")[1]["files"]["right"]["bytes_read"] += 1
+            fixtures.write_fixture(cwd, rows, restart=70 if self.inspected else 57)
         self.inventory = self.empty
         stdout.write(branch.live._encode(dict(schema="tomo.files.v2", inventory_empty=True,
                                               rounds=branch.details(rows, "file_check"))))
@@ -79,11 +84,12 @@ class CaptureRecovery(unittest.TestCase):
         result = branch.run(self.args, self.secrets)
         self.assertEqual(result["arm"], "negative")
         self.assertFalse((self.job/"request.json").exists())
-        self.args.interrupt_capture = False
+        self.args.interrupt_capture = self.args.interrupt_inspection = False
         bundle = branch.run(self.args, self.secrets)
-        self.assertEqual(bundle["schema"], branch.RESUMED)
-        self.assertEqual(self.commands, ["--interrupt-branch-grade", "--resume-branch-grade",
-                                         "--interrupt-branch-tamper", "--resume-branch-tamper",
+        self.assertEqual(bundle["schema"], branch.INSPECTED if self.inspected else branch.RESUMED)
+        stage = "inspection" if self.inspected else "branch"
+        self.assertEqual(self.commands, [f"--interrupt-{stage}-grade", f"--resume-{stage}-grade",
+                                         f"--interrupt-{stage}-tamper", f"--resume-{stage}-tamper",
                                          "--live-seeded-grade"])
         self.assertEqual(branch.replay(bundle, CLI), bundle["summary"])
         self.args.recover = self.job.name
@@ -91,9 +97,9 @@ class CaptureRecovery(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "already reserved"):
             branch.run(self.args, self.secrets)
         for name in ("positive", "negative"):
-            self.assertEqual(bundle[name][56]["writer_generation"], 2)
+            self.assertEqual(bundle[name][69 if self.inspected else 56]["writer_generation"], 2)
             changed = deepcopy(bundle)
-            changed[name][56]["writer_generation"] = 3
+            changed[name][69 if self.inspected else 56]["writer_generation"] = 3
             with self.assertRaisesRegex(RuntimeError, "identity mismatch"):
                 branch.replay(changed, CLI)
 
@@ -114,3 +120,21 @@ class CaptureRecovery(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "inventory mismatch"):
             branch.run(self.args, self.secrets)
         self.assertEqual(len(self.commands), 1)
+
+
+class InspectionRecovery(CaptureRecovery):
+    inspected = True
+
+    def test_missing_copy_blocks_reinspection(self):
+        self.inventory["disk"].pop()
+        with self.assertRaisesRegex(RuntimeError, "inventory mismatch"):
+            branch.run(self.args, self.secrets)
+        self.assertEqual(self.commands, ["--interrupt-inspection-grade"])
+
+    def test_disagreement_blocks_grade(self):
+        self.mismatch = True
+        with self.assertRaisesRegex(ValueError, "ledger verification failed"):
+            branch.run(self.args, self.secrets)
+        self.assertEqual(self.commands, ["--interrupt-inspection-grade", "--resume-inspection-grade"])
+        self.assertFalse((self.job/"request.json").exists())
+        self.assertFalse((self.job/"bundle.json").exists())

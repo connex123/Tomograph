@@ -80,14 +80,54 @@ pub(super) async fn sample(lab: &Lab, id: &str) -> Result<Value> {
 }
 
 pub(super) fn report(lab: &Lab, readings: [Value; 2]) -> Result<Value> {
-    let sizes = lab.inspector_sizes()?;
+    build_report(
+        lab.inspector_sizes()?,
+        readings,
+        tomo_inventory::BUILD,
+        tomo_inventory::RULES,
+    )
+}
+
+fn build_report(sizes: [u64; 2], readings: [Value; 2], build: &str, rules: u32) -> Result<Value> {
     if readings[0] != readings[1] {
         return Err("device mapping changed".into());
     }
     Ok(
-        json!({"schema":"tomo.attachment.v1","build":tomo_inventory::BUILD,"rules":tomo_inventory::RULES,
+        json!({"schema":"tomo.attachment.v1","build":build,"rules":rules,
         "sdk":tomo_inventory::SDK,"readings":readings,"expected_copy_bytes":sizes,"nics":0}),
     )
+}
+
+// Reconstruct the exact observation from the first reading. This also
+// checks the second reading, identities, clean copies and provider profile.
+pub(super) fn validate_recorded(report: &Value) -> Result<()> {
+    let reading = &report["readings"][0];
+    let mut devices = std::collections::BTreeSet::new();
+    let mut sizes = [0; 2];
+    let mut expected = json!({});
+    for (index, serial) in ["left", "right", "boot"].into_iter().enumerate() {
+        let disk = &reading[serial];
+        let device = disk["device"].as_str().ok_or(INVALID)?;
+        let bytes = disk["bytes"].as_u64().ok_or(INVALID)?;
+        if !matches!(device.as_bytes(), [b'v', b'd', b'a'..=b'z'])
+            || !devices.insert(device)
+            || bytes < 1536
+            || bytes % 512 != 0
+        {
+            return Err(INVALID.into());
+        }
+        expected[serial] = if serial == "boot" {
+            let mounts = disk["mounts"].as_u64().filter(|n| *n > 0).ok_or(INVALID)?;
+            json!({"device":device,"bytes":bytes,"mounts":mounts})
+        } else {
+            sizes[index] = bytes;
+            json!({"device":device,"bytes":bytes,"mounts":0,"writes":0,"sectors_written":0,"magic":"53ef"})
+        };
+    }
+    if *report != build_report(sizes, [expected.clone(), expected], "8c7846ee18fee6db", 10)? {
+        return Err(INVALID.into());
+    }
+    Ok(())
 }
 
 async fn observe(lab: &Lab, id: &str) -> Result<Value> {

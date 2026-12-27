@@ -1,4 +1,4 @@
-//! Validate a settled branch journal before allowing the first inspection.
+//! Validate a settled branch journal before starting the next inspector.
 //! No cleanup or provider access is authorized by these records alone.
 use super::{Result, file_probe, platform::IMAGE, proof::answer};
 use serde_json::{Value, json};
@@ -67,10 +67,10 @@ impl<'a> Prefix<'a> {
         self.take("receipt", action, receipt)
     }
 
-    fn launch(&mut self, role: &str, origin: Option<(&str, &str)>) -> Result<&'a str> {
-        let (action, source, point) = match origin {
-            None => ("import_image", IMAGE, None),
-            Some((point, frozen)) => ("copy_disk", frozen, Some(point)),
+    fn disk(&mut self, role: &str, frozen: Option<&str>) -> Result<&'a str> {
+        let (action, source) = match frozen {
+            None => ("import_image", IMAGE),
+            Some(source) => ("copy_disk", source),
         };
         let disk = self.fresh(1, "disk")?;
         self.operation(
@@ -79,6 +79,12 @@ impl<'a> Prefix<'a> {
             json!({"role":role,"disk":disk}),
         )?;
         self.take("observed", "disk_ready", json!({"role":role,"disk":disk}))?;
+        Ok(disk)
+    }
+
+    fn launch(&mut self, role: &str, origin: Option<(&str, &str)>) -> Result<&'a str> {
+        let disk = self.disk(role, origin.map(|(_, frozen)| frozen))?;
+        let point = origin.map(|(point, _)| point);
         let machine = self.fresh(1, "machine")?;
         let restore = matches!(role, "a" | "b" | "d");
         self.operation(
@@ -92,6 +98,33 @@ impl<'a> Prefix<'a> {
             json!({"role":role,"disk":disk,"machine":machine,"nics":0}),
         )?;
         Ok(machine)
+    }
+
+    fn first_inspection(&mut self, sources: [&str; 2], scan_pin: &str, tamper: bool) -> Result<()> {
+        // One identity set covers both the proof and the inspector. The
+        // attachment names must refer to copies of A and B in that order.
+        let role = "inspector";
+        let boot = self.disk(role, None)?;
+        let left = self.disk("left", Some(sources[0]))?;
+        let right = self.disk("right", Some(sources[1]))?;
+        let machine = self.fresh(1, "machine")?;
+        self.operation(
+            "boot",
+            json!({"role":role, "disk":boot,"left":left,"right":right,"point":null,"restore":false}),
+            json!({"role":role,"disk":boot,"left":left,"right":right,"machine":machine}),
+        )?;
+        self.take(
+            "observed",
+            "running",
+            json!({"role":role,"disk":boot,"left":left,"right":right,"machine":machine,"nics":0}),
+        )?;
+        let row = self.rows.get(self.next).ok_or(INVALID)?;
+        if row["stage"] != "observed" || row["action"] != "file_check" {
+            return Err(INVALID.into());
+        }
+        file_probe::validate_recorded(&row["details"], scan_pin, tamper)?;
+        self.next += 1;
+        Ok(())
     }
 
     fn capture(&mut self, parent: &str) -> Result<(&'a str, &'a str)> {
@@ -186,16 +219,38 @@ pub(super) fn parse(
     tamper: bool,
     secret: &[u8; 32],
 ) -> Result<(Vec<Value>, Value)> {
+    parse_prefix(raw, worker_pin, scan_pin, tamper, secret, false)
+}
+
+pub(super) fn parse_inspected(
+    raw: &str,
+    worker_pin: &str,
+    scan_pin: &str,
+    tamper: bool,
+    secret: &[u8; 32],
+) -> Result<(Vec<Value>, Value)> {
+    parse_prefix(raw, worker_pin, scan_pin, tamper, secret, true)
+}
+
+fn parse_prefix(
+    raw: &str,
+    worker_pin: &str,
+    scan_pin: &str,
+    tamper: bool,
+    secret: &[u8; 32],
+    inspected: bool,
+) -> Result<(Vec<Value>, Value)> {
+    let count = if inspected { 69 } else { 56 };
     if raw.len() > 32768
         || !raw.ends_with('\n')
-        || raw.lines().count() != 56
+        || raw.lines().count() != count
         || worker_pin == scan_pin
     {
         return Err(INVALID.into());
     }
     decode::<32>(worker_pin)?;
     decode::<32>(scan_pin)?;
-    let mut rows = Vec::with_capacity(56);
+    let mut rows = Vec::with_capacity(count);
     let mut elapsed = 0;
     for line in raw.split_terminator('\n') {
         let row: Value = serde_json::from_str(line).map_err(|_| INVALID)?;
@@ -229,7 +284,11 @@ pub(super) fn parse(
         "branch_plan",
         json!({"worker_sha256":worker_pin,"scanner_sha256":scan_pin,"tamper":tamper}),
     )?;
-    for (role, machine, side) in [("a", a, "left"), ("b", b, "right")] {
+    let mut sources = ["", ""];
+    for (source_disk, (role, machine, side)) in sources
+        .iter_mut()
+        .zip([("a", a, "left"), ("b", b, "right")])
+    {
         let (source, test) = file_probe::fixture(side, tamper)?;
         let hash = |data: &str| format!("{:x}", Sha256::digest(data.as_bytes()));
         prefix.take(
@@ -238,7 +297,10 @@ pub(super) fn parse(
             json!({"role":role,"machine":machine,"side":side,
             "source_sha256":hash(source),"test_sha256":hash(test)}),
         )?;
-        prefix.capture(machine)?;
+        *source_disk = prefix.capture(machine)?.1;
+    }
+    if inspected {
+        prefix.first_inspection(sources, scan_pin, tamper)?;
     }
     if prefix.next != rows.len() {
         return Err(INVALID.into());
@@ -286,6 +348,66 @@ mod tests {
             assert!(parse(&raw, SCANNER, WORKER, tamper, &secret).is_err());
             assert!(parse(&raw, WORKER, SCANNER, tamper, &[0; 32]).is_err());
         }
+    }
+
+    #[test]
+    fn first_inspection_reuses_the_original_proof_and_both_captures() {
+        for tamper in [false, true] {
+            let (trace, secret) = recording(tamper);
+            let raw = log(&trace[..69]);
+            let (rows, header) = parse_inspected(&raw, WORKER, SCANNER, tamper, &secret).unwrap();
+            assert_eq!(rows, trace[..69]);
+            let (_, original) =
+                parse(&log(&trace[..56]), WORKER, SCANNER, tamper, &secret).unwrap();
+            assert_eq!(original, header);
+            assert!(parse(&raw, WORKER, SCANNER, tamper, &secret).is_err());
+            assert!(parse_inspected(&raw, WORKER, SCANNER, tamper, &[0; 32]).is_err());
+            assert!(parse_inspected(&raw, WORKER, SCANNER, !tamper, &secret).is_err());
+        }
+    }
+
+    #[test]
+    fn require_exact_inspector_identity_and_ordered_scan() {
+        let (rows, secret) = recording(false);
+        let refused =
+            |raw: &str| assert!(parse_inspected(raw, WORKER, SCANNER, false, &secret).is_err());
+        for count in [56, 68, 70, 82] {
+            refused(&log(&rows[..count]));
+        }
+        let raw = log(&rows[..69]);
+        refused(raw.trim_end());
+        refused(&raw.replace("\"round\":1", "\"round\":1,\"round\":1"));
+        for (seq, key, bad) in [
+            (57, "source", json!("other")),
+            (58, "disk", json!("r14")),
+            (59, "role", json!("inspector2")),
+            (60, "source", json!("r04")),
+            (61, "operation", json!(57)),
+            (62, "disk", json!("r19")),
+            (63, "source", json!("r14")),
+            (64, "disk", json!("r18")),
+            (65, "role", json!("left")),
+            (66, "left", json!("r19")),
+            (67, "right", json!("r18")),
+            (68, "nics", json!(1)),
+            (69, "scanner_sha256", json!(WORKER)),
+            (69, "round", json!(2)),
+        ] {
+            let mut changed = rows[..69].to_vec();
+            changed[seq - 1]["details"][key] = bad;
+            refused(&log(&changed));
+        }
+        let mut changed = rows[..69].to_vec();
+        changed[56]["elapsed_us"] = json!(0);
+        refused(&log(&changed));
+        let mut changed = rows[..69].to_vec();
+        for row in &mut changed[66..68] {
+            row["details"]["machine"] = rows[16]["details"]["machine"].clone();
+        }
+        refused(&log(&changed));
+        let mut changed = rows[..69].to_vec();
+        changed[68]["details"]["files"]["right"]["test"] = json!("tampered");
+        refused(&log(&changed));
     }
 
     #[test]

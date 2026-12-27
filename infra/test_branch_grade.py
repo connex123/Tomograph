@@ -25,6 +25,7 @@ SCHEMA = "tomo.branch-grade.v1"
 RECOVERED = "tomo.branch-grade.v2"
 RECONCILED = "tomo.branch-grade.v3"
 RESUMED = "tomo.branch-grade.v4"
+INSPECTED = "tomo.branch-grade.v5"
 BRANCH = dict(events=139, operations=49, generations=1, machines=7, disks=11, points=3)
 GRADE = dict(events=28, operations=10, generations=1, machines=2, disks=2, points=0)
 
@@ -133,15 +134,17 @@ def collect_grade(work):
 def collect_arm(work, secret, expected, prefix=None):
     counts, rows, writers = ledger.verify_writers(work)
     if prefix is not None:
-        require(bench.compact(rows[:56]) == bench.compact(prefix) and len(writers) == 2,
+        require(bench.compact(rows[:len(prefix)]) == bench.compact(prefix)
+                and len(writers) == 2 and writers[1][0] == len(prefix) + 1,
                 "capture evidence changed or no new writer")
-    require([i for i, _ in writers] in ([1], [1, 57]) and writers[-1][1] == counts["generations"],
+    require([i for i, _ in writers] in ([1], [1, 57], [1, 70]) and writers[-1][1] == counts["generations"],
             "invalid inspection restart")
     public = checked_report(work, counts, rows, secret)
     check_pins(public, expected)
     if len(writers) == 2:
         # Include the actual writer fence in the history bound to the grade.
-        public[56]["writer_generation"] = writers[1][1]
+        first, generation = writers[1]
+        public[first-1]["writer_generation"] = generation
     return public
 
 
@@ -173,19 +176,29 @@ def public_rows(rows):
     return public
 
 
-def arm_protocol(rows):
+def restart_index(rows):
     require(len(rows) == BRANCH["events"], "invalid arm length")
-    if "writer_generation" not in rows[56]:
+    markers = [i for i, row in enumerate(rows) if "writer_generation" in row]
+    require(markers in ([], [56], [69]), "invalid branch restart")
+    return markers[0] if markers else None
+
+
+def arm_protocol(rows):
+    index = restart_index(rows)
+    if index is None:
         return protocol(rows, BRANCH)
     events = rows.copy()
-    events[56] = dict(rows[56])
-    generation = events[56].pop("writer_generation")
+    events[index] = dict(rows[index])
+    generation = events[index].pop("writer_generation")
     require(type(generation) is int and 2 <= generation < 2**63, "invalid inspection writer")
-    return protocol(events, BRANCH, restart=57)
+    return protocol(events, BRANCH, restart=index+1)
 
 
-def resumed(arms):
-    return any(len(rows) > 56 and "writer_generation" in rows[56] for rows in arms)
+def resumed_schema(arms):
+    starts = {restart_index(rows) for rows in arms}
+    if 69 in starts:
+        return INSPECTED
+    return RESUMED if 56 in starts else None
 
 
 def admit(positive, negative, grader):
@@ -249,8 +262,9 @@ def evaluate(positive, negative, grade, grader, recovery=None):
 
 def replay(bundle, grader, challenges=None, expected=None):
     fields = {"schema", "positive", "negative", "grade", "summary"}
-    if resumed([bundle["positive"], bundle["negative"]]):
-        require(bundle["schema"] == RESUMED and set(bundle) in (fields, fields | {"grade_restart"})
+    schema = resumed_schema([bundle["positive"], bundle["negative"]])
+    if schema:
+        require(bundle["schema"] == schema and set(bundle) in (fields, fields | {"grade_restart"})
                 and type(bundle.get("grade_restart", {})) is dict, "invalid resumed capture")
     elif bundle["schema"] in (RECOVERED, RECONCILED):
         require(set(bundle) == fields | {"grade_restart"} and type(bundle["grade_restart"]) is dict
@@ -275,8 +289,7 @@ def publish_bundle(job, arms, grader):
                   summary=evaluate(*arms, grade, grader, recovery))
     if recovery:
         bundle.update(schema=RECONCILED if "resume" in recovery else RECOVERED, grade_restart=recovery)
-    if resumed(arms):
-        bundle["schema"] = RESUMED
+    bundle["schema"] = resumed_schema(arms) or bundle["schema"]
     live.publish(job, "bundle.json", live._encode(bundle))
     return bundle
 
@@ -352,16 +365,19 @@ def run(args, challenges):
             prefix = None
             if pending == name:
                 prefix = verified_prefix(path, secret, expected, name)
-                branch_capture.drive(path, lock, env, [binary, "--resume-branch-"+side, *artifacts],
+                flag = "--resume-inspection-" if len(prefix) == 69 else "--resume-branch-"
+                branch_capture.drive(path, lock, env, [binary, flag+side, *artifacts],
                                      secret, prefix)
                 pending = None
             elif pending is None:
                 path.mkdir(mode=0o700)
-                if args.interrupt_capture:
-                    branch_capture.drive(path, lock, env, [binary, "--interrupt-branch-"+side, *artifacts],
-                                         secret)
-                    verified_prefix(path, secret, expected, name)
-                    return dict(schema="tomo.capture-interrupted.v1", arm=name, published=False)
+                if args.interrupt_capture or args.interrupt_inspection:
+                    flag = "--interrupt-inspection-" if args.interrupt_inspection else "--interrupt-branch-"
+                    branch_capture.drive(path, lock, env, [binary, flag+side, *artifacts], secret)
+                    prefix = verified_prefix(path, secret, expected, name)
+                    require(len(prefix) == (69 if args.interrupt_inspection else 56), "wrong interruption")
+                    schema = "tomo.inspection-interrupted.v1" if args.interrupt_inspection else "tomo.capture-interrupted.v1"
+                    return dict(schema=schema, arm=name, published=False)
                 live.execute(root, lock, env, [binary, "--live-branch-"+side, *artifacts],
                              secret, work=path)
             rows = collect_arm(path, secret, expected, prefix)
@@ -391,7 +407,9 @@ def main():
     mode.add_argument("--recover", metavar="JOB", help="offline publication from closed journals")
     mode.add_argument("--resume-grade", metavar="JOB", help="clean up two retained seeded graders")
     parser.add_argument("--resume-capture", metavar="JOB", help="continue a captured fork into inspection")
-    parser.add_argument("--interrupt-capture", action="store_true", help="kill after the next sibling pair")
+    cut = parser.add_mutually_exclusive_group()
+    cut.add_argument("--interrupt-inspection", action="store_true", help="kill after the next first scan")
+    cut.add_argument("--interrupt-capture", action="store_true", help="kill after the next sibling pair")
     parser.add_argument("--driver", type=Path, help="same live driver for --resume-grade")
     parser.add_argument("--disconnect-removal", action="store_true",
                         help="fault drill dropping the first grader removal reply and killing cleanup")
@@ -405,7 +423,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     args.grader = args.grader.resolve(strict=True)
-    if args.resume_capture is not None or args.interrupt_capture:
+    if args.resume_capture is not None or args.interrupt_capture or args.interrupt_inspection:
         if not args.live_disposable or not args.review_stdin or args.interrupt_grade:
             parser.error("capture recovery requires --live-disposable and --review-stdin without --interrupt-grade")
     if args.disconnect_removal and args.resume_grade is None:

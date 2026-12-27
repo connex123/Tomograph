@@ -501,18 +501,83 @@ class Ledger(unittest.TestCase):
                 self.write(rows, restart=57)
                 self.reject()
 
+    def test_first_inspector_prefix_and_resumed_inspection(self):
+        for tamper in (False, True):
+            rows = branch_inspection(tamper)
+            self.write(rows[:69])
+            prefix = verify_branch_prefix(self.path)
+            self.assertEqual(prefix, rows[:69])
+            self.assertEqual(prefix[-1]["action"], "file_check")
+            self.reject()
+            self.write(rows, restart=70)
+            counts, verified, writers = verify_writers(self.path)
+            self.assertEqual(verified[:69], prefix)
+            self.assertEqual(writers, [(1, 1), (70, 2)])
+            self.assertEqual(verified[69]["details"]["operation"], 70)
+            self.assertEqual(verified[69]["details"]["role"], "inspector2")
+            self.assertEqual(counts, dict(events=139, operations=49, generations=2,
+                                          machines=7, disks=11, points=3))
+            with self.assertRaises(ValueError):
+                verify_branch_prefix(self.path)
+
+    def test_first_inspector_prefix_requires_one_complete_original_scan(self):
+        for n in range(60, 83):
+            if n != 69:
+                with self.subTest(length=n):
+                    self.write(branch_inspection()[:n])
+                    with self.assertRaises(ValueError):
+                        verify_branch_prefix(self.path)
+        self.write(branch_inspection()[:69], restart=57)
+        with self.assertRaises(ValueError):
+            verify_branch_prefix(self.path)
+        for index, key, value in (
+            (59, "source", "private-f"), (62, "source", "frozen-0"),
+            (65, "left", "disk-right"), (67, "machine", "private-m-a"),
+            (68, "round", True), (68, "scanner_sha256", "fe"*32),
+            (68, "files", branch_inspection(tamper=True)[68]["details"]["files"]),
+        ):
+            with self.subTest(index=index, key=key):
+                rows = branch_inspection()
+                rows[index]["details"][key] = value
+                self.write(rows[:69])
+                with self.assertRaises(ValueError):
+                    verify_branch_prefix(self.path)
+                self.write(rows, restart=70)
+                self.reject()
+
+    def test_resumed_second_scan_must_agree_with_original(self):
+        # Each change leaves the second scan individually well formed.
+        # It must still match the first scan across the generation change.
+        for field in ("read_count", "scanner", "copy_size", "files"):
+            with self.subTest(field=field):
+                rows = branch_inspection()
+                second = rows[81]["details"]
+                if field == "read_count":
+                    second["files"]["left"]["bytes_read"] += 1
+                elif field == "scanner":
+                    second["scanner_sha256"] = "fe"*32
+                elif field == "copy_size":
+                    second["attachment"]["expected_copy_bytes"][0] = 8192
+                    for sample in second["attachment"]["readings"]:
+                        sample["left"]["bytes"] = 8192
+                else:
+                    second["files"] = branch_inspection(tamper=True)[81]["details"]["files"]
+                self.write(rows, restart=70)
+                self.reject()
+
     def test_branch_restart_requires_the_exact_snapshot_boundary(self):
         rows = branch_inspection()
         for restart in range(2, len(rows)+1):
-            if restart != 57:
+            if restart not in (57, 70):
                 with self.subTest(restart=restart):
                     self.write(deepcopy(rows), restart=restart)
                     self.reject()
         self.write(rows, restart=57, again=70)
         self.reject()
         for unrelated in (proof(False, cold_final=True), file_inspection(scoped=True)):
-            self.write(unrelated, restart=57)
-            self.reject()
+            for restart in (57, 70):
+                self.write(unrelated, restart=restart)
+                self.reject()
         rows[60]["details"]["disk"] = rows[51]["details"]["frozen_boot"]
         self.write(rows, restart=57)
         self.reject()

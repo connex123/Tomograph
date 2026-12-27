@@ -1,4 +1,4 @@
-"""Resume only the settled boundary between sibling capture and inspection."""
+"""Resume after sibling capture or the first verified inspection."""
 import os
 import signal
 import subprocess
@@ -36,7 +36,8 @@ def retained(rows, env):
     disks = sorted(r["details"]["disk"] for r in rows if r["action"] == "disk_ready")
     points = [r["details"] for r in rows if r["action"] == "point_ready"]
     frozen = [p["frozen_boot"] for p in points]
-    require((len(machines), len(disks), len(points)) == (5, 5, 3), "wrong capture inventory")
+    expected = {56: (5, 5, 3), 69: (6, 8, 3)}
+    require((len(machines), len(disks), len(points)) == expected.get(len(rows)), "wrong capture inventory")
     wanted = dict(machine=machines, point=sorted(p["point"] for p in points), disk=disks, network=[])
     # Some CLI versions hide Point-owned disks. The adapter checks each frozen boot.
     observed = live.inventory(env)

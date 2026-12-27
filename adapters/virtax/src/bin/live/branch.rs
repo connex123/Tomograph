@@ -54,6 +54,8 @@ pub(super) enum Mode {
     Run,
     Interrupt,
     Resume,
+    InterruptInspection,
+    ResumeInspection,
 }
 
 pub(super) fn mode(flag: &str) -> Option<(Mode, bool)> {
@@ -62,6 +64,8 @@ pub(super) fn mode(flag: &str) -> Option<(Mode, bool)> {
         "--live-branch" => Mode::Run,
         "--interrupt-branch" => Mode::Interrupt,
         "--resume-branch" => Mode::Resume,
+        "--interrupt-inspection" => Mode::InterruptInspection,
+        "--resume-inspection" => Mode::ResumeInspection,
         _ => return None,
     };
     match side {
@@ -82,16 +86,22 @@ pub(super) async fn run(
     if !cfg!(feature = "virtax-021") || pin == scan_pin {
         return Err("requires Virtax 0.1.21 and separate artifacts".into());
     }
-    if mode == Mode::Interrupt && !cfg!(feature = "fault-drills") {
+    if matches!(mode, Mode::Interrupt | Mode::InterruptInspection)
+        && !cfg!(feature = "fault-drills")
+    {
         return Err("branch interruption requires fault-drills".into());
     }
     let worker = worker::load(path, pin)?;
     let scanner = worker::load(scanner, scan_pin)?;
     let secret = proof::challenge(std::io::stdin().lock())?;
-    let (mut lab, prior) = if mode == Mode::Resume {
+    let (mut lab, prior) = if matches!(mode, Mode::Resume | Mode::ResumeInspection) {
         let receipts = super::receipts::Receipts::open(32768)?;
-        let (trace, proof) =
-            super::branch_recovery::parse(&receipts.text, pin, scan_pin, tamper, &secret)?;
+        let parse = if mode == Mode::ResumeInspection {
+            super::branch_recovery::parse_inspected
+        } else {
+            super::branch_recovery::parse
+        };
+        let (trace, proof) = parse(&receipts.text, pin, scan_pin, tamper, &secret)?;
         let lab = timeout(Duration::from_secs(90), Lab::resume_branch(trace, receipts))
             .await
             .map_err(|_| "branch reconciliation deadline")??;
@@ -110,8 +120,16 @@ pub(super) async fn run(
         if mode == Mode::Interrupt {
             return super::unsealed::kill();
         }
-        let inspector = lab.inspector().await?;
-        let data = file_probe::scan_pair(&mut lab, &inspector, &scanner, tamper, true).await?;
+        let data = if mode == Mode::ResumeInspection {
+            file_probe::resume_pair(&mut lab, &scanner, tamper).await?
+        } else {
+            let inspector = lab.inspector().await?;
+            if mode == Mode::InterruptInspection {
+                file_probe::first_scan(&mut lab, &inspector, &scanner, tamper, true).await?;
+                return super::unsealed::kill();
+            }
+            file_probe::scan_pair(&mut lab, &inspector, &scanner, tamper, true).await?
+        };
         Ok::<_, String>((proof, data))
     })
     .await;

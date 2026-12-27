@@ -115,6 +115,22 @@ fn checked(raw: &[u8], side: &str, tamper: bool) -> Result<Value> {
     Ok(json!(data))
 }
 
+pub(super) fn validate_recorded(details: &Value, scan_pin: &str, tamper: bool) -> Result<()> {
+    let attachment = &details["attachment"];
+    attachment::validate_recorded(attachment)?;
+    let mut files = json!({});
+    for side in ["left", "right"] {
+        let raw = details["files"][side].to_string();
+        files[side] = checked(raw.as_bytes(), side, tamper)?;
+    }
+    if *details
+        != json!({"round":1,"attachment":attachment,"files":files,"scanner_sha256":scan_pin})
+    {
+        return Err("invalid saved scan".into());
+    }
+    Ok(())
+}
+
 // Bind this inspector and its serials to the ordered, private Point
 // lineage. No provider IDs are added to the public report.
 fn check_lineage(trace: &[Value], id: &str, round: u8, branch: bool) -> Result<()> {
@@ -254,8 +270,44 @@ pub(super) async fn scan_pair(
     tamper: bool,
     branch: bool,
 ) -> Result<Value> {
+    let original = first_scan(lab, first, scanner, tamper, branch).await?;
+    finish_pair(lab, original, scanner, tamper, branch).await
+}
+
+pub(super) async fn first_scan(
+    lab: &mut Lab,
+    first: &str,
+    scanner: &[u8],
+    tamper: bool,
+    branch: bool,
+) -> Result<Value> {
     let digest = format!("{:x}", Sha256::digest(scanner));
-    let original = inspect(lab, first, scanner, &digest, 1, tamper, branch).await?;
+    inspect(lab, first, scanner, &digest, 1, tamper, branch).await
+}
+
+pub(super) async fn resume_pair(lab: &mut Lab, scanner: &[u8], tamper: bool) -> Result<Value> {
+    let original = lab.trace.last().ok_or("missing recorded scan")?["details"].clone();
+    let id = lab
+        .trace
+        .get(67)
+        .and_then(|row| row["details"]["machine"].as_str())
+        .ok_or("missing retained inspector")?;
+    check_lineage(&lab.trace, id, 1, true)?;
+    // Check the retained device map and write counters without scanning files again.
+    if attachment::sample(lab, id).await? != original["attachment"]["readings"][1] {
+        return Err("retained inspector devices changed".into());
+    }
+    finish_pair(lab, original, scanner, tamper, true).await
+}
+
+async fn finish_pair(
+    lab: &mut Lab,
+    original: Value,
+    scanner: &[u8],
+    tamper: bool,
+    branch: bool,
+) -> Result<Value> {
+    let digest = format!("{:x}", Sha256::digest(scanner));
     let second = lab.reinspect().await?;
     let repeated = inspect(lab, &second, scanner, &digest, 2, tamper, branch).await?;
     if original["files"] != repeated["files"] {
