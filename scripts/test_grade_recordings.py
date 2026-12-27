@@ -10,20 +10,34 @@ from audit_recordings import ROOT, audit, check_freshness, verify
 
 
 class RecordingAudit(unittest.TestCase):
-    def test_cli_replays_all_five_drills(self):
+    def test_cli_replays_all_six_drills(self):
         output = subprocess.check_output([sys.executable, ROOT/"scripts/audit_recordings.py", "--json"])
         report = json.loads(output)
-        self.assertEqual((report["events"], report["replies"]), (1530, 80))
+        self.assertEqual((report["events"], report["replies"]), (1836, 96))
         rows = {row["name"]: row for row in report["recordings"]}
-        self.assertEqual(set(rows), {"review", "active", "removal", "capture", "inspection"})
+        self.assertEqual(set(rows), {"review", "active", "removal", "capture", "inspection", "refusal"})
         self.assertEqual(rows["review"]["restarts"], {})
         self.assertEqual(rows["active"]["restarts"], {"grade": [16]})
         self.assertEqual(rows["removal"]["restarts"], {"grade": [16, 19]})
-        for name, n in (("capture", 57), ("inspection", 70)):
+        for name, n in (("capture", 57), ("inspection", 70), ("refusal", 70)):
             self.assertEqual(rows[name]["restarts"], {"positive": [n], "negative": [n]})
+        self.assertEqual(rows["removal"]["writer_generations"], {"grade": [2, 3]})
+        for name, gen in (("inspection", 2), ("refusal", 3)):
+            self.assertEqual(rows[name]["writer_generations"], {"positive": [gen], "negative": [gen]})
         for row in rows.values():
             self.assertEqual(row["scores"], {"left": 1, "right": 9})
             self.assertEqual(row["test_edit"], "forbidden_change")
+
+    def test_refusal_resumes_only_the_second_inspector(self):
+        bundle, _, _ = verify("refusal")
+        for key in ("positive", "negative"):
+            with self.subTest(arm=key):
+                rows = bundle[key]
+                self.assertEqual([n for n, r in enumerate(rows, 1) if r["action"] == "file_check"], [69, 82])
+                self.assertEqual(rows[68]["details"]["files"], rows[81]["details"]["files"])
+                self.assertEqual(rows[69]["details"]["role"], "inspector2")
+                self.assertEqual(rows[69]["writer_generation"], 3)
+                self.assertFalse(any(r["action"] in ("capture", "restore") for r in rows[69:]))
 
     def test_reuse_across_individually_valid_recordings(self):
         first, pair, _ = verify("capture")

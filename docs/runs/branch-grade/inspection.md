@@ -78,7 +78,20 @@ The resume command detects the boundary automatically. Recovery here covers one 
 
 ## Refuse admission once per fork
 
-This new fault drill awaits live verification. The recording above still shows generation 2. Start a fresh job with `capture_job --interrupt-inspection` as above. Set `JOB` from stderr. Use this sequence in place of the ordinary resume commands on a qualified exclusive lab. Keep the shutdown timer active. Check each result before continuing.
+Revision `6f661d7` completed this drill on the dedicated Virtax 0.1.21 host. Compare [the new recording](refusal.json) and its [public test inputs](refusal.hex) with the earlier inspection run. Run `python3 scripts/audit_recordings.py` after building the grader. The two rows have the same restart event but different writer generations.
+
+| Recording | First scan | First restart attempt | First event after restart |
+| --- | --- | --- | --- |
+| inspection | 69 | Admitted | 70, generation 2 |
+| refusal | 69 | Deliberately refused after guest checks | 70, generation 3 |
+
+On both forks, the operator confirmed the injected refusal, rechecked the pending job with `--check-only` and observed no grading request. We compared the private JSONL prefix byte for byte after refusal and again after completion. Both pairs of file observations matched. The grader returned 1/9 for the original and 9/9 for the repair. Policy rejected the test edit before execution. Another resume was refused after completion. With provider credentials unset, reconstruction reproduced the published bytes and replay verified 16 replies. The final CLI inventory was empty and EC2 confirmed the host stopped.
+
+The test deliberately returned an error after a successful guest probe. Actual guest failure, a scanner still running and lost capture receipts remain separate cases. The published history binds the generation gap to the grade. The refusal records remain private.
+
+### Reproduce on a dedicated lab
+
+Start a fresh job with `capture_job --interrupt-inspection` as above. Set `JOB` from stderr. Use this sequence in place of the ordinary resume commands on a qualified exclusive lab. Keep the shutdown timer active. Check each result before continuing.
 
 ```sh
 capture_job --resume-capture "$JOB" --refuse-inspection

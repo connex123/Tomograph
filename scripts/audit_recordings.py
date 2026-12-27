@@ -1,4 +1,4 @@
-"""Verify five recorded reviewer drills together without a live lab."""
+"""Verify six recorded reviewer drills together without a live lab."""
 import argparse
 import hashlib
 import json
@@ -16,6 +16,7 @@ RECORDINGS = {
     "removal": "1a4ac99419696bf48e511a4e2fd75709e512560e957807440c60f7460f7ee588",
     "capture": "035e42cf644dda7d185d83b8156fbc8fbd1c1764ad0272502ec3330f4d86a7ad",
     "inspection": "92b91e7dcb9c790515cf99a3fda57cd2a6f2db39647c3fae758a08bd46017cec",
+    "refusal": "3b4895154783c85653cc983a2d59f5c819f2fc4599f9fb43b81d3f5bd338e50a",
 }
 PINS = ("21607ea668593fed464d241f083b74b2d8289337707aadf30c9fdf839d7f9e38",
         "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744")
@@ -58,17 +59,21 @@ def audit(root=ROOT):
             expected = [str(sum(dict(case).values())) for case in branch.ledger.seeded_cases(summary["seed"])]
             scores = {trial["side"]: sum(a == b for a, b in zip(trial["answers"], expected, strict=True))
                       for trial in branch.details(bundle["grade"], "grade_trial")}
-            restarts = {}
+            restarts, generations = {}, {}
             for key in ("positive", "negative"):
                 index = branch.restart_index(bundle[key])
                 if index is not None:
                     restarts[key] = [index + 1]
+                    generations[key] = [bundle[key][index]["writer_generation"]]
             if "grade_restart" in bundle:
                 restart = bundle["grade_restart"]
                 restarts["grade"] = [restart["first_event"]]
+                generations["grade"] = [restart["generation"]]
                 if "resume" in restart:
                     restarts["grade"].append(restart["resume"]["first_event"])
+                    generations["grade"].append(restart["resume"]["generation"])
             results.append(dict(name=name, sha256=RECORDINGS[name], restarts=restarts,
+                                writer_generations=generations,
                                 events=sum(len(bundle[k]) for k in ("positive", "negative", "grade")),
                                 replies=summary["challenge_replies_verified"], cases=len(expected),
                                 scores=scores, test_edit=summary["tamper"]["reason"]))
@@ -91,9 +96,11 @@ def main():
     if args.json:
         print(json.dumps(report, sort_keys=True))
         return
-    print("Recording    Original  Repair  Test edit         Restart events")
+    print("Recording    Original  Repair  Test edit         Restart events (writer generation)")
     for row in report["recordings"]:
-        events = ", ".join(f"{k} {n}" for k, nums in row["restarts"].items() for n in nums)
+        events = ", ".join(f"{key} {n} (g{generation})"
+                           for key, nums in row["restarts"].items()
+                           for n, generation in zip(nums, row["writer_generations"][key], strict=True))
         print(f"{row['name']:12} {row['scores']['left']}/{row['cases']}       "
               f"{row['scores']['right']}/{row['cases']}     {row['test_edit']:17} {events or 'none in journals'}")
     print(f"Verified {report['events']} recorded events and {report['replies']} challenge replies.")

@@ -2,7 +2,7 @@
 
 Tomograph records what changes when you fork a running Virtax machine. Follow a retry bug from memory through two independent disk inspections to a clean grading VM.
 
-## Verify five recorded recovery drills
+## Verify six recorded recovery drills
 
 On Linux with Rust and Python 3.10+, run these commands from the repository root. Replay uses the public test challenges and needs no cloud credentials.
 
@@ -11,7 +11,7 @@ cargo build --locked -p tomo
 python3 scripts/audit_recordings.py
 ```
 
-Expect 1,530 events and 80 verified replies. Each drill uses the same nine cases. The original passes one and the repair passes all nine. A protected test edit is rejected before execution. Add `--json` for scores, recording hashes and restart events. [What this verifies](docs/implementation/audit.md#recording-audit)
+Expect 1,836 events and 96 verified replies. Each drill uses the same nine cases. The original passes one and the repair passes all nine. A protected test edit is rejected before execution. Add `--json` for scores, recording hashes, restart events and writer generations. [Compare both retries at event 70](docs/runs/branch-grade/inspection.md#refuse-admission-once-per-fork). [What this verifies](docs/implementation/audit.md#recording-audit)
 
 ## Explore the evidence
 

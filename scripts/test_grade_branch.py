@@ -37,12 +37,33 @@ class BranchGrade(unittest.TestCase):
         cls.bundle = dict(schema=branch.SCHEMA, positive=arms[0], negative=arms[1], grade=grade,
                           summary=branch.evaluate(*arms, grade, CLI))
 
-    def test_incomplete_review_is_refused_before_replay(self):
-        pins = ("ab"*32, "cd"*32)
-        for pair, artifacts in ((None, pins), (self.secrets, None),
-                                (self.secrets[:1], pins), (self.secrets[:1]*2, pins)):
-            with self.assertRaises(RuntimeError):
-                branch.replay({}, CLI, pair, artifacts)
+    def test_replay_requires_complete_review_inputs(self):
+        pins = ("cd"*32, "ab"*32)
+        with self.assertRaisesRegex(RuntimeError, "both challenges and artifact pins"):
+            branch.replay(self.bundle, CLI, expected=("12"*32, "ab"*32))
+        with self.assertRaisesRegex(RuntimeError, "both challenges and artifact pins"):
+            branch.replay(self.bundle, CLI, challenges=self.secrets)
+        for pair in ((self.secrets[0],)*2, self.secrets[:1], (*self.secrets, bytes(32)), (bytes(31), bytes(33))):
+            with self.assertRaisesRegex(RuntimeError, "distinct"):
+                branch.replay(self.bundle, CLI, pair, pins)
+
+    def test_refuse_malformed_recording_before_grading(self):
+        path = Path(self.work.name)/"malformed.json"
+        command = [sys.executable, branch.__file__, "--replay", path, "--grader", CLI,
+                   "--review-stdin", "--worker-sha256", "cd"*32, "--scanner-sha256", "ab"*32]
+        bundle = deepcopy(self.bundle)
+        response = branch.details(bundle["positive"], "query")[0]["response"]
+        for total in (-1, 2**64, "50403", None):
+            response["sum"] = total
+            path.write_text(json.dumps(bundle))
+            result = subprocess.run(command, input=b"".join(self.secrets), capture_output=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertFalse(result.stdout)
+            self.assertEqual(result.stderr, b"Branch verification failed (RuntimeError)\n")
+        path.write_text(json.dumps(self.bundle) + " " * (2 << 20))
+        result = subprocess.run(command, input=b"".join(self.secrets), capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(result.stdout)
 
     def test_bad_worker_sum(self):
         for value in (True, -1, 2**64):
