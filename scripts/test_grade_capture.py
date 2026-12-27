@@ -103,6 +103,37 @@ class CaptureRecovery(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "identity mismatch"):
                 branch.replay(changed, CLI)
 
+    def test_report_changed_during_inventory(self):
+        report = self.job/"positive/report.json"
+
+        def changed(env):
+            report.write_bytes(b"changed")
+            return self.inventory
+
+        with patch.object(branch.live, "inventory", side_effect=changed):
+            with self.assertRaisesRegex(RuntimeError, "report changed"):
+                branch.run(self.args, self.secrets)
+        self.assertEqual(len(self.commands), 1)
+        self.assertEqual(report.read_bytes(), b"changed")
+
+    def test_missing_report_cannot_be_recreated(self):
+        report = self.job/"positive/report.json"
+        prior = report.stat()
+        report.unlink()
+        with self.assertRaises(FileNotFoundError):
+            branch.branch_capture.private_open(report, "ab", prior_report=prior)
+        self.assertFalse(report.exists())
+
+    def test_lock_must_be_private_and_unlinked_elsewhere(self):
+        path = self.root/"native.lock"
+        path.chmod(0o644)
+        with self.assertRaisesRegex(RuntimeError, "invalid private file"):
+            branch.branch_capture.private_open(path, "a")
+        path.chmod(0o600)
+        os.link(path, self.root/"alias")
+        with self.assertRaisesRegex(RuntimeError, "invalid private file"):
+            branch.branch_capture.private_open(path, "a")
+
     def test_wrong_challenge_or_endpoint_never_continues(self):
         with self.assertRaisesRegex(RuntimeError, "wrong capture"):
             branch.run(self.args, self.secrets[::-1])

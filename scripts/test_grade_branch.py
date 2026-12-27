@@ -37,6 +37,20 @@ class BranchGrade(unittest.TestCase):
         cls.bundle = dict(schema=branch.SCHEMA, positive=arms[0], negative=arms[1], grade=grade,
                           summary=branch.evaluate(*arms, grade, CLI))
 
+    def test_incomplete_review_is_refused_before_replay(self):
+        pins = ("ab"*32, "cd"*32)
+        for pair, artifacts in ((None, pins), (self.secrets, None),
+                                (self.secrets[:1], pins), (self.secrets[:1]*2, pins)):
+            with self.assertRaises(RuntimeError):
+                branch.replay({}, CLI, pair, artifacts)
+
+    def test_bad_worker_sum(self):
+        for value in (True, -1, 2**64):
+            rows = [dict(action="query", details=dict(nonce="ab"*32,
+                    response=dict(status="ready", sum=value)))]
+            with self.assertRaisesRegex(RuntimeError, "invalid challenge sum"):
+                branch.check_answers(rows, self.secrets[0])
+
     def test_recorded_live_run(self):
         path = Path(__file__).resolve().parents[1]/"docs/runs/branch-grade/run.json"
         bundle = json.loads(path.read_bytes(), object_pairs_hook=branch.live.unique)

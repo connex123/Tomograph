@@ -1,6 +1,7 @@
 """Resume after sibling capture or the first verified inspection."""
 import os
 import signal
+import stat
 import subprocess
 
 if __package__:
@@ -12,8 +13,24 @@ live = branch_cleanup.live
 require = live.require
 
 
-def private_open(path, mode):
-    return open(path, mode, opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW, 0o600))
+def private_open(path, mode, *, prior_report=None):
+    def checked(name, flags):
+        if prior_report is not None:
+            flags &= ~os.O_CREAT
+        fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            meta = os.fstat(fd)
+            require(stat.S_ISREG(meta.st_mode) and meta.st_uid == os.geteuid()
+                    and not meta.st_mode & 0o077 and meta.st_nlink == 1
+                    and meta.st_size <= 16 << 20, "invalid private file")
+            if prior_report is not None:
+                require(os.path.samestat(meta, prior_report) and meta.st_size == 0,
+                        "report changed during inventory")
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+    return open(path, mode, opener=checked)
 
 
 def identity(job, pins, challenges, driver, grader, env):
@@ -48,9 +65,11 @@ def retained(rows, env):
 def drive(work, lock, env, command, secret, prefix=None):
     resuming = prefix is not None
     report = work/"report.json"
+    prior_report = None
     if resuming:
         live.private(report)
-        require(report.stat().st_size == 0, "unexpected prior report")
+        prior_report = report.stat()
+        require(prior_report.st_size == 0, "unexpected prior report")
         retained(prefix, env)
     else:
         require(not any(live.inventory(env).values()), "lab is not empty")
@@ -58,7 +77,7 @@ def drive(work, lock, env, command, secret, prefix=None):
     if resuming and os.path.lexists(log):
         live.private(log)
     mode = "ab" if resuming else "xb"
-    with private_open(report, mode) as out, private_open(log, mode) as err:
+    with private_open(report, mode, prior_report=prior_report) as out, private_open(log, mode) as err:
         done = subprocess.run(command, cwd=work, input=secret, stdout=out, stderr=err,
                               pass_fds=(lock.fileno(),), timeout=980)
     if not resuming:

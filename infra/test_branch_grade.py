@@ -85,11 +85,16 @@ def protocol(rows, expected, restart=None, again=None):
     return token
 
 
+def checked_challenges(pair):
+    require(type(pair) in (list, tuple) and len(pair) == 2
+            and all(type(secret) is bytes and len(secret) == 32 for secret in pair)
+            and pair[0] != pair[1], "expected exactly two distinct 32-byte challenges")
+    return tuple(pair)
+
+
 def read_challenges(stream):
     raw = stream.read(65)
-    require(len(raw) == 64 and raw[:32] != raw[32:],
-            "expected exactly two distinct 32-byte challenges on stdin")
-    return raw[:32], raw[32:]
+    return checked_challenges((raw[:32], raw[32:]))
 
 
 def check_answers(rows, secret):
@@ -98,8 +103,10 @@ def check_answers(rows, secret):
     for query in details(rows, "query"):
         response = query["response"]
         if response["status"] == "ready":
-            data = (b"tomograph/worker/v1" + secret + bytes.fromhex(query["nonce"])
-                    + response["sum"].to_bytes(8, "big"))
+            nonce = ledger.hex_value(query["nonce"], 64)
+            total = response["sum"]
+            require(type(total) is int and 0 <= total < 2**64, "invalid challenge sum")
+            data = b"tomograph/worker/v1" + secret + bytes.fromhex(nonce) + total.to_bytes(8, "big")
             require(live._digest(data) == response["digest"], "wrong challenge response")
             checked += 1
     require(checked == 8, "incomplete challenge replies")
@@ -261,6 +268,9 @@ def evaluate(positive, negative, grade, grader, recovery=None):
 
 
 def replay(bundle, grader, challenges=None, expected=None):
+    require((challenges is None) == (expected is None), "review requires both challenges and artifact pins")
+    if challenges is not None:
+        challenges = checked_challenges(challenges)
     fields = {"schema", "positive", "negative", "grade", "summary"}
     schema = resumed_schema([bundle["positive"], bundle["negative"]])
     if schema:
@@ -454,7 +464,11 @@ def main():
     expected = pins(args) if args.review_stdin or not args.replay else None
     challenges = read_challenges(sys.stdin.buffer) if args.review_stdin else None
     if args.replay:
-        bundle = json.loads(args.replay.read_bytes(), object_pairs_hook=live.unique)
+        limit = 2 << 20
+        with args.replay.open("rb") as stream:
+            raw = stream.read(limit + 1)
+        require(len(raw) <= limit, "oversized branch recording")
+        bundle = json.loads(raw, object_pairs_hook=live.unique)
         result = replay(bundle, args.grader, challenges, expected)
     elif args.recover is not None:
         result = recover(args, challenges, args.driver.resolve(strict=True) if args.driver else None,
