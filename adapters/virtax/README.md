@@ -326,11 +326,13 @@ This profile uses `batch/seeded-v1` and the same two trusted solutions. It requi
 
 ### Compare fresh imports with a clean template
 
-Use the same build and exclusive lab as the seeded evaluation. Reserve capacity for four simultaneous grading VMs and five disks. Run only with the two trusted fixtures.
+Use the same build and exclusive lab as the seeded evaluation. Reserve capacity for two simultaneous grading VMs and three disks during grading. The preceding inspection controls use their own resources. Run only with the two trusted fixtures.
 
 ```sh
 python3 infra/test_grade_startup.py --root "$LAB_ROOT" --live-disposable "$LIVE" \
   --scanner "$SCANNER" --scanner-sha256 "$SCANNER_SHA256" --grader "$PWD/target/debug/tomo"
 ```
 
-The command repeats the three published seeds. Each fresh handoff authorizes one comparison with two independent grading lifecycles and one template lifecycle. Each template guest must create a new marker on its writable root before the candidate runs. The second template pair runs in reverse order. All four pairs must agree on the answers and decisions. The wrapper writes one private `comparison.json` per successful job and emits the aggregate JSON on stdout. Keep the private journals for inspection. An interrupted campaign is incomplete and requires inventory reconciliation before a new run.
+The command first cancels a separate job after the first pair has been retired. It checks for a cancellation record, confirmed template removal, empty inventory and absence of a verdict. This exercises cooperative cancellation. A process kill or interrupted removal still requires manual reconciliation.
+
+The timed comparison repeats the three published seeds. Version 2 removes both VMs and writable copies before the third copy. It requires a template-only inventory between pairs. The verifier counts allocations from intent through removal receipt and checks both cleanup windows. The ledger checker still reads version 1 traces, but the benchmark rejects their higher peak. Each fresh handoff authorizes one comparison with two independent grading lifecycles and one template lifecycle. Each template guest must create a new marker on its writable root before the candidate runs. The second template pair runs in reverse order. All four pairs must agree on the answers and decisions. The wrapper writes one private `comparison.json` per successful job and emits the aggregate JSON on stdout. Keep the private journals for inspection. An interrupted campaign is incomplete and requires inventory reconciliation before a new run.

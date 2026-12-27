@@ -207,6 +207,8 @@ async fn main() -> ExitCode {
         grade::run(grade::Profile::Seeded, None).await
     } else if args == ["--live-template-grade"] {
         grade::run(grade::Profile::Template, None).await
+    } else if args == ["--cancel-template-grade"] {
+        grade::run(grade::Profile::Template, Some("between-pairs")).await
     } else if args == ["--recover-active-grade"] {
         grade::recover().await
     } else if let [flag, cut] = args.as_slice()

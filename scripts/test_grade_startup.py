@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from infra import test_grade_startup as startup
-from test_check_native_ledger import grade_inspection, template_inspection, write_fixture
+from test_check_native_ledger import bounded_inspection, cancelled_inspection, grade_inspection, template_inspection, write_fixture
 from test_grade_flow import CLI, prepare
 
 live = startup.live
@@ -27,14 +27,19 @@ class Startup(unittest.TestCase):
                 return work
             template = command[1] == "--live-template-grade"
             request = json.loads(payload)
-            factory = template_inspection if template else grade_inspection
+            factory = bounded_inspection if template else grade_inspection
+            if command[1] == "--cancel-template-grade":
+                factory = cancelled_inspection
             rows = factory(request["handoff_sha256"], request["seed"])
             write_fixture(work, rows)
             trials = [r["details"] for r in rows if r["action"] == "grade_trial"]
-            schema = "tomo.grade-template.v1" if template else "tomo.grade.v2"
+            schema = "tomo.grade-template.v2" if template else "tomo.grade.v2"
             path = work/"report.json"
             path.touch(mode=0o600)
-            path.write_bytes(live._encode(dict(schema=schema, trials=trials, inventory_empty=True)))
+            report = dict(schema=schema, trials=trials, inventory_empty=True)
+            if factory is cancelled_inspection:
+                report = dict(schema="tomo.grade-cancelled.v1", completed_pairs=1, inventory_empty=True)
+            path.write_bytes(live._encode(report))
             return work
 
         with tempfile.TemporaryDirectory() as root, patch.object(live, "execute", execute):
@@ -45,6 +50,23 @@ class Startup(unittest.TestCase):
             self.assertEqual(report["isolation_checks"], 4)
             self.assertEqual(len(list(Path(root).glob("*/comparison.json"))), 1)
             self.assertFalse(list(Path(root).rglob("verdict.json")))
+
+            self.assertEqual(report["template_peak"], dict(machines=2, disks=3))
+
+        with tempfile.TemporaryDirectory() as root, patch.object(live, "execute", execute):
+            cancelled = startup.cancellation(Path(root), None, {"VIRTAX_API": "test"},
+                                             "driver", "scanner", "ab"*32, CLI)
+            self.assertIsNone(cancelled["verdict"])
+            self.assertEqual(cancelled["peak"], report["template_peak"])
+            self.assertFalse(list(Path(root).rglob("comparison.json")))
+
+    def test_capacity_and_retirement_windows(self):
+        with self.assertRaisesRegex(RuntimeError, "capacity exceeded"):
+            startup.capacity(template_inspection())
+        times = [i*i for i in range(59)]
+        spans = startup.intervals(times, True, bounded=True)
+        self.assertEqual(spans["teardown"], 29**2-18**2 + 58**2-44**2)
+        self.assertEqual(spans["disks"], [20, 48, 124, 152])
 
     def test_window_indices_and_negative_savings(self):
         times = dict(first=list(range(28)), second=list(range(28)), template=list(range(59)))

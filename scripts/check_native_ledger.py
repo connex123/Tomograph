@@ -178,7 +178,8 @@ class Lifecycle:
         self.machines, self.disks, self.points = {}, {}, []
         self.frozen = None
         self.guard = None
-        self.retired_machine = self.retired_disk = self.retired_point = False
+        self.retired_machines, self.retired_disks = set(), set()
+        self.retired_point = False
 
     def fresh(self, rid):
         require(type(rid) is str and 0 < len(rid) <= 256 and rid.isprintable()
@@ -369,10 +370,10 @@ class Lifecycle:
             return
         self.remove("stop", machine=self.machines["a"])
         self.remove("remove_machine", machine=self.machines["a"])
-        self.retired_machine = True
+        self.retired_machines.add("a")
         if cut in (21, 22):
             self.remove("remove_disk", id=self.disks["a"])
-            self.retired_disk = True
+            self.retired_disks.add("a")
         require(self.index == cut + int(cut in (19, 21)))
 
     def grade(self, inventory, *, template):
@@ -392,6 +393,22 @@ class Lifecycle:
         sequence = TEMPLATE_ORDER if template else (("left", 0), ("right", 0))
         prior = {}
         for side, number in sequence:
+            # Only the bounded schedule retires the entire first pair before
+            # the third copy. Keep all IDs reserved through final inventory.
+            if (side, number) == ("right", 2) and self.next_is("stop"):
+                first_pair = ("graderight1", "gradeleft1")
+                for old in first_pair:
+                    require(self.next_is("stop"))
+                    self.retire(self.machines[old])
+                    self.retired_machines.add(old)
+                for old in first_pair:
+                    self.remove("remove_disk", id=self.disks[old])
+                    self.retired_disks.add(old)
+                if self.next_is("grade_cancelled"):
+                    # Acknowledged interruption, never a successful grade.
+                    # Only template removal and final inventory may follow.
+                    self.exact("observed", "grade_cancelled", completed_pairs=1)
+                    return
             role = f"grade{side}{number}" if template else "grade" + side
             self.disk(role, self.disks["gradetemplate"] if template else GRADE_IMAGE)
             self.start_machine(role)
@@ -436,12 +453,12 @@ class Lifecycle:
             self.launch("parent")
             self.exercise()
         for role, machine in reversed(self.machines.items()):
-            if not (role == "a" and self.retired_machine):
+            if role not in self.retired_machines:
                 if "inspector" in self.machines or "gradeleft" in self.machines or "gradetemplate" in self.disks:
                     require(self.next_is("stop"))
                 self.retire(machine)
         for role, disk in reversed(self.disks.items()):
-            if not (role == "a" and self.retired_disk):
+            if role not in self.retired_disks:
                 self.remove("remove_disk", id=disk)
         if not self.retired_point:
             for point in reversed(self.points):
@@ -536,9 +553,10 @@ class Lifecycle:
                 if not self.next_is("copy_disk"):
                     self.retire(self.machines["a"])
                     self.remove("remove_disk", id=self.disks["a"])
-                    self.retired_machine = self.retired_disk = True
+                    self.retired_machines.add("a")
+                    self.retired_disks.add("a")
                 self.launch("b")
-                if not self.retired_machine and self.next_is("copy_disk"):
+                if "a" not in self.retired_machines and self.next_is("copy_disk"):
                     self.launch("cold")
                     self.launch("d")
 

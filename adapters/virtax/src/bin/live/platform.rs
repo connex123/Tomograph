@@ -186,42 +186,117 @@ fn inspector_ready(
     }
 }
 
-// The template is always disk zero. Each subsequent disk is reserved
-// for exactly one trial and can never become the next copy source.
-fn grade_copy_ready(
-    role: &str,
-    machines: &[OwnedMachine],
-    disks: &[String],
-    trace: &[Value],
-) -> bool {
+// One import and two trials produce 18 records. Each VM then needs
+// stop/remove intent and receipt, followed by a removal pair per disk.
+const FIRST_PAIR: usize = 4 + 2 * 7;
+const RETIRED_PAIR: usize = FIRST_PAIR + 2 * 4 + 2 * 2;
+
+fn retired_pair(trace: &[Value]) -> bool {
+    if trace.len() < RETIRED_PAIR {
+        return false;
+    }
+    for (slot, i) in [1, 0].into_iter().enumerate() {
+        let running = &trace[9 + 7 * i]["details"];
+        let machine = &running["machine"];
+        let disk = &running["disk"];
+        if !machine.is_string() || !disk.is_string() || running["role"] != COPY_ORDER[i].0 {
+            return false;
+        }
+        for (index, action, field, id) in [
+            (FIRST_PAIR + slot * 4, "stop", "machine", machine),
+            (
+                FIRST_PAIR + slot * 4 + 2,
+                "remove_machine",
+                "machine",
+                machine,
+            ),
+            (FIRST_PAIR + 8 + slot * 2, "remove_disk", "id", disk),
+        ] {
+            for (row, stage) in trace[index..index + 2].iter().zip(["intent", "receipt"]) {
+                if row["stage"] != stage || row["action"] != action || row["details"][field] != *id
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+// Disk zero remains unattached. No second-round allocation is legal
+// until both first-round VMs and both writable disks have receipts.
+fn grade_progress(machines: &[OwnedMachine], disks: &[String], trace: &[Value]) -> Option<usize> {
     let n = machines.len();
-    if COPY_ORDER.get(n).map(|r| r.0) != Some(role)
+    let (offset, start) = if trace.len() <= FIRST_PAIR {
+        (0, 4)
+    } else if retired_pair(trace) {
+        (2, RETIRED_PAIR)
+    } else {
+        return None;
+    };
+    if n > 2
         || disks.len() != n + 1
-        || trace.len() != 4 + n * 7
+        || trace.len() != start + n * 7
         || trace[1]["action"] != "import_image"
         || trace[1]["details"]["source"] != GRADE_IMAGE
         || trace[3]["action"] != "disk_ready"
         || trace[3]["details"]["role"] != TEMPLATE
         || trace[3]["details"]["disk"] != disks[0]
     {
-        return false;
+        return None;
     }
-    machines.iter().enumerate().all(|(i, m)| {
-        let (prior, side, round) = COPY_ORDER[i];
-        let copy = &trace[4 + 7 * i];
-        let trial = &trace[10 + 7 * i];
-        m.attachments.is_none()
-            && m.boot == disks[i + 1]
-            && !disks[..=i].contains(&m.boot)
-            && copy["action"] == "copy_disk"
-            && copy["details"]["role"] == prior
-            && copy["details"]["source"] == disks[0]
-            && trial["stage"] == "observed"
-            && trial["action"] == "grade_trial"
-            && trial["details"]["side"] == side
-            && trial["details"]["round"] == round
-            && trial["details"]["isolation"] == true
-    })
+    machines
+        .iter()
+        .enumerate()
+        .all(|(i, m)| {
+            let (prior, side, round) = COPY_ORDER[offset + i];
+            let copy = &trace[start + 7 * i];
+            let running = &trace[start + 7 * i + 5]["details"];
+            let trial = &trace[start + 7 * i + 6];
+            m.attachments.is_none()
+                && m.boot == disks[i + 1]
+                && !disks[..=i].contains(&m.boot)
+                && !machines[..i].iter().any(|other| other.id == m.id)
+                && copy["action"] == "copy_disk"
+                && copy["details"]["role"] == prior
+                && copy["details"]["source"] == disks[0]
+                && running["role"] == prior
+                && running["machine"] == m.id
+                && running["disk"] == m.boot
+                && trial["stage"] == "observed"
+                && trial["action"] == "grade_trial"
+                && trial["details"]["side"] == side
+                && trial["details"]["round"] == round
+                && trial["details"]["isolation"] == true
+        })
+        .then_some(offset + n)
+}
+
+fn grade_copy_ready(
+    role: &str,
+    machines: &[OwnedMachine],
+    disks: &[String],
+    trace: &[Value],
+) -> bool {
+    machines.len() < 2
+        && grade_progress(machines, disks, trace)
+            .and_then(|i| COPY_ORDER.get(i))
+            .is_some_and(|r| r.0 == role)
+}
+
+fn grade_vm_matches(vm: &virtax::Machine, role: &str, token: &str) -> bool {
+    vm.from.is_none()
+        && vm.name == format!("tomo-{role}")
+        && vm.labels.len() == 2
+        && vm.phase == Phase::Running
+        && vm.shape.cpus == 1
+        && vm.shape.memory == Bytes::mib(512)
+        && vm.shape.kind == virtax::Kind::Oci
+        && vm.shape.devices.len() == 1
+        && vm.wanted == Phase::Running
+        && vm.on.is_some()
+        && vm.labels.get("tomo-run").map(String::as_str) == Some(token)
+        && vm.labels.get("tomo").map(String::as_str) == Some(role)
 }
 
 fn check_grade_disk(disk: &virtax::Disk, role: &str, token: &str) -> R<()> {
@@ -526,6 +601,87 @@ impl Lab {
         check_grade_disk(&template, TEMPLATE, &self.token)
     }
 
+    // Check the whole exclusive inventory before changing ownership. This
+    // also catches a retired resource that reappears after its receipt.
+    async fn grade_inventory(&self, offset: usize) -> R<virtax::Disk> {
+        tomo_inventory::require_runtime(&sdk("grading version", self.client.version()).await?)?;
+        let live = sdk("verify grading VMs", self.client.machines().list()).await?;
+        let mut disks = sdk("verify grading disks", self.client.disks().list()).await?;
+        if live.len() != self.machines.len()
+            || disks.len() != self.disks.len()
+            || !sdk("verify grading points", self.client.points().list())
+                .await?
+                .is_empty()
+            || !sdk("verify grading networks", self.client.networks().list())
+                .await?
+                .is_empty()
+        {
+            return Err("unexpected grading inventory".into());
+        }
+        for (i, m) in self.machines.iter().enumerate() {
+            let role = COPY_ORDER[offset + i].0;
+            if !live.iter().any(|vm| {
+                m.confirms(vm, &self.token)
+                    && grade_vm_matches(vm, role, &self.token)
+                    && vm.moving.is_none()
+                    && vm.arriving.is_none()
+                    && vm.called_off.is_none()
+            }) {
+                return Err("grading attachment changed".into());
+            }
+        }
+        for (i, id) in self.disks.iter().enumerate().rev() {
+            let role = if i == 0 {
+                TEMPLATE
+            } else {
+                COPY_ORDER[offset + i - 1].0
+            };
+            let index = disks
+                .iter()
+                .position(|d| d.id.as_str() == id)
+                .ok_or("missing grading disk")?;
+            let disk = disks.swap_remove(index);
+            check_grade_disk(&disk, role, &self.token)?;
+            if i == 0 {
+                return Ok(disk);
+            }
+        }
+        Err("missing template".into())
+    }
+
+    pub(super) async fn retire_grade_pair(&mut self) -> R<()> {
+        if self.closed
+            || !self.native.settled()
+            || self.point.is_some()
+            || !self.earlier_points.is_empty()
+            || self.frozen.is_some()
+            || self.machines.len() != 2
+            || grade_progress(&self.machines, &self.disks, &self.trace) != Some(2)
+        {
+            return Err("expected one completed grading pair".into());
+        }
+        // Keep cleanup disarmed through every await. A timeout or ambiguous
+        // receipt must never trigger a second removal attempt.
+        self.closed = true;
+        self.grade_inventory(0).await?;
+        while let Some(machine) = self.machines.last().cloned() {
+            self.remove_machine(&machine).await?;
+            self.machines.pop();
+        }
+        self.grade_inventory(0).await?;
+        while self.disks.len() > 1 {
+            let id = self.disks.last().ok_or("missing grading copy")?.clone();
+            self.remove_storage(&id, false).await?;
+            self.disks.pop();
+        }
+        if !self.native.settled() || !retired_pair(&self.trace) {
+            return Err("incomplete grading retirement".into());
+        }
+        self.grade_inventory(2).await?;
+        self.closed = false;
+        Ok(())
+    }
+
     pub(super) async fn grade_copy(&mut self, role: &str) -> R<String> {
         if self.closed
             || !self.native.settled()
@@ -536,21 +692,15 @@ impl Lab {
         {
             return Err("unexpected template grading order".into());
         }
+        let offset = if self.trace.len() >= RETIRED_PAIR {
+            2
+        } else {
+            0
+        };
+        self.closed = true;
+        let template = self.grade_inventory(offset).await?;
+        self.closed = false;
         let id = self.disks[0].clone();
-        let template = sdk("verify template", self.client.disk(id.as_str()).get()).await?;
-        check_grade_disk(&template, TEMPLATE, &self.token)?;
-        // Check the live attachment graph as well as the recorded boot disks.
-        let live = sdk("verify prior grading VMs", self.client.machines().list()).await?;
-        if template.id.as_str() != id
-            || live.len() != self.machines.len()
-            || self.machines.iter().any(|m| {
-                !live.iter().any(|vm| {
-                    m.confirms(vm, &self.token) && vm.phase == Phase::Running && vm.from.is_none()
-                })
-            })
-        {
-            return Err("template attachment or prior VM changed".into());
-        }
         let disk = self.prepare_disk_from(role, Some(id)).await?;
         check_grade_disk(&disk, role, &self.token)?;
         if disk.size != template.size || disk.architecture != template.architecture {
@@ -810,18 +960,7 @@ impl Lab {
         )
         .await?;
         if (matches!(role, "gradeleft" | "graderight") || COPY_ORDER.iter().any(|r| r.0 == role))
-            && (live.from.is_some()
-                || live.name != format!("tomo-{role}")
-                || live.labels.len() != 2
-                || live.phase != Phase::Running
-                || live.shape.cpus != 1
-                || live.shape.memory != Bytes::mib(512)
-                || live.shape.kind != virtax::Kind::Oci
-                || live.shape.devices.len() != 1
-                || live.wanted != Phase::Running
-                || live.on.is_none()
-                || live.labels.get("tomo-run") != Some(&self.token)
-                || live.labels.get("tomo").map(String::as_str) != Some(role))
+            && !grade_vm_matches(&live, role, &self.token)
         {
             return Err("grading VM identity or isolation mismatch".into());
         }
@@ -1533,7 +1672,7 @@ impl Lab {
         Ok(lab)
     }
 
-    // Only serial submission trials retire a child early. Disarm automatic
+    // Serial submission trials retire a child early. Disarm automatic
     // cleanup while any removal is unresolved, including future cancellation.
     pub async fn retire_child(&mut self, id: &str) -> R<()> {
         if self.closed
@@ -1711,7 +1850,42 @@ mod tests {
             json!({"action":"import_image","details":{"disk":"template"}}),
             json!({"action":"disk_ready","details":{"role":"gradetemplate","disk":"template"}}),
         ];
-        for (role, side, round) in COPY_ORDER {
+        for (index, (role, side, round)) in COPY_ORDER.into_iter().enumerate() {
+            if index == 2 {
+                assert_eq!(super::grade_progress(&machines, &disks, &trace), Some(2));
+                assert!(!grade_copy_ready(role, &machines, &disks, &trace));
+                let mut removals = Vec::new();
+                for m in machines.iter().rev() {
+                    for action in ["stop", "remove_machine"] {
+                        removals.push((action, json!({"machine":m.id})));
+                    }
+                }
+                for disk in disks[1..].iter().rev() {
+                    removals.push(("remove_disk", json!({"id":disk})));
+                }
+                machines.clear();
+                disks.truncate(1);
+                for (action, details) in removals {
+                    for stage in ["intent", "receipt"] {
+                        assert!(!grade_copy_ready(role, &machines, &disks, &trace));
+                        trace.push(json!({"stage":stage,"action":action,"details":details}));
+                    }
+                }
+                for i in super::FIRST_PAIR..super::RETIRED_PAIR {
+                    let mut bad = trace.clone();
+                    bad[i]["details"] = json!({"id":"template"});
+                    assert!(!grade_copy_ready(role, &machines, &disks, &bad));
+                }
+                let mut bad = trace.clone();
+                bad.swap(27, 29);
+                assert!(!grade_copy_ready(role, &machines, &disks, &bad));
+                assert!(!grade_copy_ready(
+                    role,
+                    &machines,
+                    &["template".into(), "stale".into()],
+                    &trace
+                ));
+            }
             for (candidate, _, _) in COPY_ORDER {
                 assert_eq!(
                     grade_copy_ready(candidate, &machines, &disks, &trace),
@@ -1732,7 +1906,8 @@ mod tests {
                     assert!(!grade_copy_ready(role, &machines, &disks, &bad));
                 }
                 let mut bad = trace.clone();
-                bad[4]["details"]["source"] = json!(disks[1]);
+                let copy = trace.len() - 7;
+                bad[copy]["details"]["source"] = json!(disks[1]);
                 assert!(!grade_copy_ready(role, &machines, &disks, &bad));
                 let mut reused = machines.clone();
                 reused[0].boot.clone_from(&disks[0]);
@@ -1740,10 +1915,11 @@ mod tests {
             }
             let disk = format!("copy-{role}");
             machines.push(OwnedMachine::new(role, &disk));
-            disks.push(disk);
+            disks.push(disk.clone());
             trace.push(json!({"action":"copy_disk","details":{"role":role,"source":"template"}}));
-            trace.extend(vec![serde_json::Value::Null; 5]);
-            if let Some(next) = COPY_ORDER.get(machines.len()) {
+            trace.extend(vec![serde_json::Value::Null; 4]);
+            trace.push(json!({"stage":"observed","action":"running","details":{"machine":role,"disk":disk,"role":role}}));
+            if let Some(next) = COPY_ORDER.get(index + 1) {
                 assert!(!grade_copy_ready(next.0, &machines, &disks, &trace));
             }
             trace.push(json!({"stage":"observed","action":"grade_trial","details":{"side":side,"round":round,"isolation":true}}));

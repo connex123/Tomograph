@@ -154,6 +154,18 @@ def template_inspection(handoff_sha256="cd"*32, seed=42):
     return rows + base[-1:]
 
 
+def bounded_inspection(handoff_sha256="cd"*32, seed=42):
+    rows = template_inspection(handoff_sha256, seed)
+    # First pair, its machines and disks, second pair, remaining cleanup.
+    return rows[:18] + rows[40:48] + rows[52:56] + rows[18:40] + rows[48:52] + rows[56:]
+
+
+def cancelled_inspection(handoff_sha256="cd"*32, seed=42):
+    rows = bounded_inspection(handoff_sha256, seed)
+    cancellation = dict(stage="observed", action="grade_cancelled", details=dict(completed_pairs=1))
+    return rows[:30] + [cancellation] + rows[-3:]
+
+
 def file_inspection(*, scoped=False, tamper=False):
     base = attachment()
     reports = base[25]["details"]["report"]
@@ -623,6 +635,70 @@ class Ledger(unittest.TestCase):
                          ["left", "right", "right", "left"])
         for cut in (4, 11, 18, 25, 32, 48):
             self.write(deepcopy(rows), restart=cut+1)
+            self.reject()
+
+    def test_bounded_template_retires_first_pair(self):
+        rows = bounded_inspection()
+        self.write(rows)
+        counts, records = verify_records(self.path)
+        self.assertEqual(counts, dict(events=59, operations=22, generations=1,
+                                      machines=4, disks=5, points=0))
+        self.assertEqual([records[i]["details"]["side"] for i in (10, 17, 36, 43)],
+                         ["left", "right", "right", "left"])
+        for cut in range(18, 31):
+            with self.subTest(cut=cut):
+                self.write(deepcopy(rows[:cut]))
+                self.reject()
+                self.write(deepcopy(rows), restart=cut+1)
+                self.reject()
+
+    def test_bounded_template_cleanup_order_and_ownership(self):
+        rows = bounded_inspection()
+        for altered in (
+                rows[:18]+rows[22:26]+rows[18:22]+rows[26:],  # machines reversed
+                rows[:26]+rows[28:30]+rows[26:28]+rows[30:],  # disks reversed
+                rows[:22]+rows[26:28]+rows[22:26]+rows[28:],  # disk before second VM removal
+                rows[:28]+rows[30:37]+rows[28:30]+rows[37:],  # early third copy
+                rows[:18]+rows[20:], rows[:28]+rows[30:], rows[:44]+rows[18:30]+rows[44:]):
+            self.write(deepcopy(altered))
+            self.reject()
+        for index, key, value in ((26, "id", "disk-template"), (30, "source", "disk-right1"),
+                                  (36, "answers", ["1"]*9), (43, "round", 1)):
+            altered = deepcopy(rows)
+            altered[index]["details"][key] = value
+            self.write(altered)
+            self.reject()
+        for kind in ("disk", "machine"):
+            # Even a consistent reuse of a retired ID must fail.
+            altered = deepcopy(rows)
+            for row in altered[30:]:
+                for key, value in row["details"].items():
+                    if value == kind+"-right2":
+                        row["details"][key] = kind+"-right1"
+            self.write(altered)
+            self.reject()
+
+    def test_cancelled_template_requires_settled_boundary(self):
+        rows = cancelled_inspection()
+        self.write(rows)
+        self.assertEqual(verify(self.path), dict(events=34, operations=12, generations=1,
+                                                 machines=2, disks=3, points=0))
+        for cut in range(30, 34):
+            self.write(deepcopy(rows[:cut]))
+            self.reject()
+            self.write(deepcopy(rows), restart=cut+1)
+            self.reject()
+        for details in ({}, {"completed_pairs": True}, {"completed_pairs": 2},
+                        {"completed_pairs": 1, "reward": 1}):
+            altered = deepcopy(rows)
+            altered[30]["details"] = details
+            self.write(altered)
+            self.reject()
+        for altered in (rows[:30]+rows[31:], rows[:31]+rows[33:],
+                        rows[:28]+rows[30:31]+rows[28:30]+rows[31:],
+                        rows[:31]+bounded_inspection()[30:],
+                        rows[:31]+rows[28:30]+rows[33:]):
+            self.write(deepcopy(altered))
             self.reject()
 
     def test_template_requires_isolated_seeded_repeats(self):

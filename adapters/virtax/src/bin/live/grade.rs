@@ -164,6 +164,13 @@ async fn exercise(
         .take(if template { 4 } else { 2 })
         .enumerate()
     {
+        if index == 2 {
+            lab.retire_grade_pair().await?;
+            if cut == Some("between-pairs") {
+                lab.record("observed", "grade_cancelled", json!({"completed_pairs":1}))?;
+                return Ok(trials);
+            }
+        }
         let round = 1 + index / 2;
         let id = if template {
             lab.grade_copy(&format!("grade{side}{round}")).await?
@@ -190,10 +197,12 @@ async fn exercise(
 }
 
 pub async fn run(profile: Profile, cut: Option<&str>) -> Result<Value> {
-    if let Some(boundary) = cut
-        && (profile != Profile::Fixed
-            || !cfg!(feature = "fault-drills")
-            || !matches!(boundary, "before-record" | "after-record" | "cleanup"))
+    let cancelling = profile == Profile::Template && cut == Some("between-pairs");
+    if cut.is_some()
+        && !cancelling
+        && !(profile == Profile::Fixed
+            && cfg!(feature = "fault-drills")
+            && matches!(cut, Some("before-record" | "after-record" | "cleanup")))
     {
         return Err("unsupported grading interruption or missing fault-drills feature".into());
     }
@@ -204,7 +213,7 @@ pub async fn run(profile: Profile, cut: Option<&str>) -> Result<Value> {
     let schema = match profile {
         Profile::Fixed => "tomo.grade.v1",
         Profile::Seeded => "tomo.grade.v2",
-        Profile::Template => "tomo.grade-template.v1",
+        Profile::Template => "tomo.grade-template.v2",
     };
     let mut lab = timeout(Duration::from_secs(30), Lab::connect())
         .await
@@ -224,6 +233,14 @@ pub async fn run(profile: Profile, cut: Option<&str>) -> Result<Value> {
         .await
         .map_err(|_| "grading cleanup deadline, reconcile private journal")??;
     let trials = result.map_err(|_| "grading deadline")??;
+    if cancelling {
+        if trials.len() != 2 {
+            return Err("missed template cancellation".into());
+        }
+        return Ok(
+            json!({"schema":"tomo.grade-cancelled.v1","completed_pairs":1,"inventory_empty":true}),
+        );
+    }
     Ok(json!({"schema":schema,"trials":trials,"inventory_empty":true}))
 }
 
