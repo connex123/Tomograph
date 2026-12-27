@@ -78,3 +78,21 @@ class TemplateCrash(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "completed report"):
                     active.reconcile(job, None, ENV, "driver", PIN, CLI)
                 driver.assert_not_called()
+
+    def test_published_interruptions(self):
+        folder = Path(__file__).resolve().parents[1]/"docs/runs/grading"
+        evidence = json.loads((folder/"active-template-021.json").read_bytes(), object_pairs_hook=live.unique)
+        controls = json.loads((folder/"bounded-021.json").read_bytes(), object_pairs_hook=live.unique)
+        self.assertEqual(evidence["schema"], "tomo.active-template.v1")
+        for key in ("scanner_sha256", "grader_sha256"):
+            self.assertEqual(evidence[key], controls[key])
+        self.assertEqual(len({r["job"] for r in evidence["runs"]}), 4)
+        for n, (cut, run) in enumerate(zip(active.CUTS.values(), evidence["runs"], strict=True), 1):
+            self.assertRegex(run["job"], r"^[a-f0-9]{64}$")
+            pair = 1 if n <= 2 else 2
+            counts = dict(events=cut+16, operations=10*pair+2, generations=2,
+                          machines=2*pair, disks=2*pair+1, points=0)
+            expected = dict(job=run["job"], cut=cut, ledger=counts, seed=startup.SEEDS[0],
+                            retained_machines=2, retained_disks=3, recorded_trials=n,
+                            cli_empty_reads=2, status="aborted", verdict=None, sigkill=True)
+            self.assertEqual(live._encode(run), live._encode(expected))

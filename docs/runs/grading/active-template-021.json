@@ -1,0 +1,89 @@
+{
+  "revision": "f59f5c9fa15476ca0002fc77df72bb99feb8a43e",
+  "driver_sha256": "cab8d9b539c78b8b21fb8fb0f28cf7de1a4c53152a55b8a98484b2b243c0597a",
+  "grader_sha256": "d20a2310f386338872a530154f5468692b74aa0362fbb531014905513a64d472",
+  "scanner_sha256": "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744",
+  "schema": "tomo.active-template.v1",
+  "runs": [
+    {
+      "cut": 17,
+      "job": "f190d95696627a2bea3b7ec73603b0bb4512eae77e28a694ee428f190d541ece",
+      "seed": 2185029208,
+      "ledger": {
+        "events": 33,
+        "operations": 12,
+        "generations": 2,
+        "machines": 2,
+        "disks": 3,
+        "points": 0
+      },
+      "recorded_trials": 1,
+      "retained_machines": 2,
+      "retained_disks": 3,
+      "cli_empty_reads": 2,
+      "status": "aborted",
+      "verdict": null,
+      "sigkill": true
+    },
+    {
+      "cut": 18,
+      "job": "c35f40c1ead9fb16c8472138085ee156ff37cdac6277b8cc06f5b123a92254d9",
+      "seed": 2185029208,
+      "ledger": {
+        "events": 34,
+        "operations": 12,
+        "generations": 2,
+        "machines": 2,
+        "disks": 3,
+        "points": 0
+      },
+      "recorded_trials": 2,
+      "retained_machines": 2,
+      "retained_disks": 3,
+      "cli_empty_reads": 2,
+      "status": "aborted",
+      "verdict": null,
+      "sigkill": true
+    },
+    {
+      "cut": 43,
+      "job": "a6717e676afcf4133c8c4dbb414cdc012a17fa53a3483f716080afbbab1c9d53",
+      "seed": 2185029208,
+      "ledger": {
+        "events": 59,
+        "operations": 22,
+        "generations": 2,
+        "machines": 4,
+        "disks": 5,
+        "points": 0
+      },
+      "recorded_trials": 3,
+      "retained_machines": 2,
+      "retained_disks": 3,
+      "cli_empty_reads": 2,
+      "status": "aborted",
+      "verdict": null,
+      "sigkill": true
+    },
+    {
+      "cut": 44,
+      "job": "065895cc8095835bfc12401f50a76365f72e0287e893031e5f160ff1637e6103",
+      "seed": 2185029208,
+      "ledger": {
+        "events": 60,
+        "operations": 22,
+        "generations": 2,
+        "machines": 4,
+        "disks": 5,
+        "points": 0
+      },
+      "recorded_trials": 4,
+      "retained_machines": 2,
+      "retained_disks": 3,
+      "cli_empty_reads": 2,
+      "status": "aborted",
+      "verdict": null,
+      "sigkill": true
+    }
+  ]
+}

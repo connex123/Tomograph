@@ -1,5 +1,24 @@
 # Can a changed test hide a duplicate retry?
 
+## Hard crashes with two active grading VMs
+
+[Four live drills](active-template-021.json) · [Tested revision](https://github.com/connex123/Tomograph/commit/f59f5c9fa15476ca0002fc77df72bb99feb8a43e) · [Operator instructions](../../../adapters/virtax/README.md#clean-up-a-template-crash-with-both-vms-active)
+
+Each job used fresh inspection controls and seed 2185029208 on the exclusive Virtax 0.1.21 lab. The harness confirmed that the driver exited by SIGKILL. Each crash left two running guests, two writable copies and the unattached template. Pair two ran in reverse order after the first pair's removal receipts were durable.
+
+| Driver killed | Events before crash | Trials recorded | Events after cleanup | Verdict |
+|---|---:|---:|---:|---|
+| Before recording the repair, pair 1 | 17 | 1 | 33 | Withheld |
+| After recording the repair, pair 1 | 18 | 2 | 34 | Withheld |
+| Before recording the original, pair 2 | 43 | 3 | 59 | Withheld |
+| After recording the original, pair 2 | 44 | 4 | 60 | Withheld |
+
+The controller matched the comparison plan to the original handoff and compared two CLI inventory reads against the journal. The driver validated the recorded answers against both pinned fixtures, checked SQLite against the JSONL prefix and required two matching SDK inventories. A second writer recorded the abort, removed the active VMs and all three remaining disks, and verified empty inventory. Two independent CLI reads confirmed cleanup in each job.
+
+**Even four recorded trials cannot complete an interrupted comparison.** The recovery journal admits only cleanup after the abort. No candidate was rerun and no timing sample or verdict was published. The 59-event abort also shows why counting rows alone cannot distinguish recovery from an uninterrupted run.
+
+The [summary test](../../../scripts/test_grade_template_crash.py) checks the public counts and binary pins against the previous campaign. The raw ownership journals stay private. These drills cover settled boundaries on one host. Torn records, unknown outcomes of pending operations and a second crash during cleanup require separate reconciliation.
+
 ## Two-VM template grading
 
 [Live measurements](bounded-021.json) · [Tested revision](https://github.com/connex123/Tomograph/commit/1e6c3caa0ba91ae7e9c75bf9dcbf9e59ebf3035f) · [Run on a dedicated lab](../../../adapters/virtax/README.md#compare-fresh-imports-with-a-clean-template)
@@ -16,7 +35,7 @@ Each lifecycle spans initial to final inventory, including import, guest executi
 
 The driver retired both VMs and their writable disks in reverse order. It checked that only the never-booted template remained before allocating the second pair. A separate verifier counted each allocation from creation intent through removal receipt. The second pair ran in reverse candidate order. All 12 timed copy guests passed the marker check. Every pair matched the original seeded answers and decisions. All three timed jobs rejected edited tests before execution.
 
-**Cancellation and recovery have different limits.** In a fourth live job the driver acknowledged cancellation after the first pair, removed the template and confirmed an empty inventory. Its 34 events contained 12 completed operations and produced no verdict. A separate local test killed the controller before publication with completed fixture journals. [Comparison recovery](../../../infra/recover_grade_startup.py) reconstructed the receipt without a guest launch. An abrupt driver crash with resources still present requires manual reconciliation.
+**Cancellation and recovery have different limits.** In a fourth live job the driver acknowledged cancellation after the first pair, removed the template and confirmed an empty inventory. Its 34 events contained 12 completed operations and produced no verdict. A separate local test killed the controller before publication with completed fixture journals. [Comparison recovery](../../../infra/recover_grade_startup.py) reconstructed the receipt without a guest launch. The [active recovery drills](#hard-crashes-with-two-active-grading-vms) cover four abrupt driver interruptions.
 
 Run `python3 -m unittest discover -s scripts -p test_grade_startup.py` after building the CLI to check both campaigns against the earlier seeded controls and recompute timings. The public files contain summaries and timestamps. The full allocation and cleanup journals remain private.
 
