@@ -96,3 +96,38 @@ class TemplateCrash(unittest.TestCase):
                             retained_machines=2, retained_disks=3, recorded_trials=n,
                             cli_empty_reads=2, status="aborted", verdict=None, sigkill=True)
             self.assertEqual(live._encode(run), live._encode(expected))
+
+    def test_second_interruption(self):
+        for delta, boundary in active.DRILLS:
+            cut = active.CUTS[boundary]
+            with self.subTest(delta=delta), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                job = self.job(root, cut)
+                actual = subprocess.run
+                remaining = active.retained(active.verify_native(self.work), delta)
+                self.assertEqual((len(remaining["machine"]), len(remaining["disk"])),
+                                 (1, 3) if delta < 10 else (0, 2) if delta < 14 else (0, 0))
+
+                def driver(cmd, **kw):
+                    if cmd[0] != "driver":
+                        return actual(cmd, **kw)
+                    if cmd[1] == "--interrupt-template-cleanup":
+                        self.assertEqual(cmd[2], str(delta))
+                        write_fixture(self.work, deepcopy(self.rows[:cut+delta]), restart=cut+1)
+                        return subprocess.CompletedProcess(cmd, -9, stdout=b"")
+                    self.assertEqual(cmd, ["driver", "--resume-template-cleanup"])
+                    if delta % 2 == 0:
+                        self.rows[cut+delta]["details"].update(recovered=True, absent_reads=2)
+                    write_fixture(self.work, self.rows, restart=cut+1, again=cut+delta+1)
+                    reply = dict(schema="tomo.template-cleanup.v1", cut=cut, inventory_empty=True)
+                    return subprocess.CompletedProcess(cmd, 0, stdout=live._encode(reply))
+
+                reads = [self.wanted]*2 + [remaining]*2 + [{}, {}]
+                with (patch.object(live, "inventory", side_effect=reads), patch.object(subprocess, "run", driver),
+                      (root/"native.lock").open("a") as lock):
+                    result = active.reconcile(job, lock, ENV, "driver", PIN, CLI, cut, delta)
+                    self.assertEqual(result["ledger"]["generations"], 3)
+                    self.assertEqual(result["recovered_receipts"], int(delta % 2 == 0))
+                    self.assertIsNone(result["verdict"])
+                    with self.assertRaisesRegex(RuntimeError, "generation"):
+                        active.reconcile(job, lock, ENV, "driver", PIN, CLI)

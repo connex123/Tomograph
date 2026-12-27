@@ -366,4 +366,15 @@ python3 infra/test_active_template.py --root "$LAB_ROOT" --drill "$SCANNER" \
   --live-disposable "$LIVE" --scanner-sha256 "$SCANNER_SHA256" --grader "$PWD/target/debug/tomo"
 ```
 
-Stop on any mismatch. An unconfirmed mutation, a second crash during cleanup or a different journal boundary requires separate reconciliation. Never repeat a mutation to discover whether it succeeded.
+#### Resume interrupted template cleanup
+
+Use the same `--recover "$JOB"` command above. It detects the second writer from SQLite and checks the complete journal prefix. The only supported second interruptions occur immediately before or after recording the removal receipt for the second VM, its writable disk or the template. Count from the abort record as event one. The supported cleanup lengths are 4, 5, 10, 11, 14 and 15.
+
+When a receipt is missing, both CLI inventory reads and both SDK snapshots must show the expected remaining resources and the target must be absent. The driver then records a recovered receipt against the original dispatch. A target still present, a torn record, an unsupported boundary or a further interruption requires separate reconciliation. Never repeat a mutation to discover whether it succeeded.
+
+To exercise the six cleanup interruptions, use the fault-drill build on the empty exclusive lab. Each job interrupts grading and then interrupts its recovery. The parent controller checks both SIGKILL exit statuses, the three writers' journal records and final inventory.
+
+```sh
+python3 infra/test_active_template.py --root "$LAB_ROOT" --double-drill "$SCANNER" \
+  --live-disposable "$LIVE" --scanner-sha256 "$SCANNER_SHA256" --grader "$PWD/target/debug/tomo"
+```

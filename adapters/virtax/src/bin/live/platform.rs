@@ -735,6 +735,51 @@ impl Lab {
         if !native.settled() || native.restore_dispatches()? != 0 {
             return Err("unresolved grading lifecycle".into());
         }
+        Self::verified_cleanup(state, receipts, native).await
+    }
+
+    pub(super) async fn resume_template_cleanup(
+        original: &super::template_recovery::State,
+        receipts: super::receipts::Receipts,
+        delta: usize,
+    ) -> R<Self> {
+        let state = super::grade_inspect::Expected::after_removal(original, delta)?;
+        let native = super::native::Native::open_template_cleanup(
+            state.token,
+            &receipts.text,
+            original.cut,
+        )?;
+        let pending = match delta {
+            4 => Some(("remove_machine", "machine", &original.machines[1])),
+            10 => Some(("remove_disk", "id", &original.disks[2])),
+            14 => Some(("remove_disk", "id", &original.disks[0])),
+            _ => None,
+        };
+        if native.restore_dispatches()? != 0
+            || !match pending {
+                Some((action, _, id)) => native.pending_target(action, id),
+                None => native.settled(),
+            }
+        {
+            return Err("unexpected outstanding removal".into());
+        }
+        // The reduced graph must match twice, including when no disks remain.
+        let mut lab = Self::verified_cleanup(state, receipts, native).await?;
+        if let Some((action, field, id)) = pending {
+            lab.record(
+                "receipt",
+                action,
+                json!({(field):id,"recovered":true,"absent_reads":2}),
+            )?;
+        }
+        Ok(lab)
+    }
+
+    async fn verified_cleanup(
+        state: super::grade_inspect::Expected<'_>,
+        receipts: super::receipts::Receipts,
+        native: super::native::Native,
+    ) -> R<Self> {
         let (client, _) = Self::session().await?;
         super::grade_inspect::inspect(&client, &state).await?;
         Ok(Self {
@@ -758,6 +803,43 @@ impl Lab {
             drop_boot_receipt: false,
             token: state.token.to_owned(),
         })
+    }
+
+    pub(super) async fn interrupt_template_cleanup(&mut self, delta: usize) -> R<()> {
+        if !cfg!(feature = "fault-drills")
+            || self.closed
+            || !self.native.settled()
+            || self.machines.len() != 2
+            || self.disks.len() != 3
+            || self.trace.len() != 1
+            || self.trace[0]["action"] != "grade_aborted"
+            || !matches!(delta, 4 | 5 | 10 | 11 | 14 | 15)
+        {
+            return Err("unexpected template drill state".into());
+        }
+        tomo_inventory::require_runtime(&sdk("pre-cleanup version", self.client.version()).await?)?;
+        self.closed = true;
+        for machine in self.machines.clone().iter().rev() {
+            self.submit_machine_removal(machine).await?;
+            if self.trace.len() == delta {
+                return super::unsealed::kill();
+            }
+            self.record("receipt", "remove_machine", json!({"machine":machine.id}))?;
+            if self.trace.len() == delta {
+                return super::unsealed::kill();
+            }
+        }
+        for id in self.disks.clone().iter().rev() {
+            self.submit_storage_removal(id, false).await?;
+            if self.trace.len() == delta {
+                return super::unsealed::kill();
+            }
+            self.record("receipt", "remove_disk", json!({"id":id}))?;
+            if self.trace.len() == delta {
+                return super::unsealed::kill();
+            }
+        }
+        Err("missed template cleanup interruption".into())
     }
 
     pub(super) async fn interrupt_grade_cleanup(&mut self) -> R<()> {

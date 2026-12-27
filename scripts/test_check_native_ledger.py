@@ -268,7 +268,7 @@ def rejected_pair(reverse=False):
     return rows[:20] + [running, confirmed] + rows[26:]
 
 
-def write_fixture(path, rows, restart=None, swap=False):
+def write_fixture(path, rows, restart=None, swap=False, *, again=None):
     database = path / "native.sqlite"
     projection = path / "lab.jsonl"
     database.unlink(missing_ok=True)
@@ -278,12 +278,15 @@ def write_fixture(path, rows, restart=None, swap=False):
         for name in ("schema.sql", "effects.sql", "native.sql"):
             db.executescript((SCHEMA / name).read_text())
         db.execute("INSERT INTO runs VALUES(1,'tomograph-lab',?,?,?)",
-                   (TOKEN, b"x"*32, 2 if restart else 1))
+                   (TOKEN, b"x"*32, 3 if again else 2 if restart else 1))
         pending = {}
         cid = out = 0
         for seq, row in enumerate(rows, 1):
             gen = 2 if restart and seq >= restart else 1
             row["elapsed_us"] = seq if gen == 1 else seq - restart
+            if again and seq >= again:
+                gen = 3
+                row["elapsed_us"] = seq - again
             stage, action, d = row["stage"], row["action"], row["details"]
             role = d.get("role")
             if stage == "intent":
@@ -321,8 +324,8 @@ class Ledger(unittest.TestCase):
         self.db = self.path / "native.sqlite"
         self.log = self.path / "lab.jsonl"
 
-    def write(self, rows, restart=None, swap=False):
-        write_fixture(self.path, rows, restart, swap)
+    def write(self, rows, restart=None, swap=False, *, again=None):
+        write_fixture(self.path, rows, restart, swap, again=again)
 
     def reject(self):
         with self.assertRaisesRegex(ValueError, "^native ledger verification failed$"):
@@ -734,6 +737,69 @@ class Ledger(unittest.TestCase):
             self.reject()
             self.write(template_inspection(), restart=cut+1)
             self.reject()
+
+    def test_template_cleanup_restart_boundaries(self):
+        for cut in (17, 18, 43, 44):
+            for delta in range(1, 16):
+                with self.subTest(cut=cut, delta=delta):
+                    rows = aborted_inspection(cut)
+                    second = cut+delta
+                    # Include plausible absence evidence at the two unsupported
+                    # removal boundaries. The writer position must still fail.
+                    if delta in (4, 8, 10, 12, 14):
+                        rows[second]["details"].update(recovered=True, absent_reads=2)
+                    self.write(rows, restart=cut+1, again=second+1)
+                    if delta not in (4, 5, 10, 11, 14, 15):
+                        self.reject()
+                        continue
+                    counts, events = verify_records(self.path)
+                    self.assertEqual(counts["generations"], 3)
+                    self.assertEqual(counts["events"], cut+16)
+                    self.assertEqual(counts["operations"], 12 if cut <= 18 else 22)
+                    self.assertEqual(events, rows)
+
+    def test_template_cleanup_lost_receipt_requires_ownership_and_absence(self):
+        cut = 44
+        for delta in (4, 10, 14):
+            index = cut+delta
+            target = "machine" if delta == 4 else "id"
+            rows = aborted_inspection(cut)
+            self.write(rows, restart=cut+1, again=index+1)
+            self.reject()  # Plain receipt after the writer changed.
+            rows[index]["details"].update(recovered=True, absent_reads=2)
+            for again in (None, index+2):
+                self.write(rows, restart=cut+1, again=again)
+                self.reject()  # Recovered receipt written before restart.
+            for key, value in ((target, "foreign"), ("recovered", 1), ("recovered", False),
+                               ("absent_reads", 1), ("absent_reads", 2.0), ("extra", 1)):
+                with self.subTest(delta=delta, key=key, value=value):
+                    altered = deepcopy(rows)
+                    altered[index]["details"][key] = value
+                    self.write(altered, restart=cut+1, again=index+1)
+                    self.reject()
+            # Re-dispatching a removal or suppressing its receipt is invalid.
+            for altered in (rows[:index+1]+deepcopy(rows[index-1:index+1])+rows[index+1:],
+                            rows[:index], rows[:index+1]):
+                self.write(altered, restart=cut+1, again=index+1)
+                self.reject()
+
+    def test_template_cleanup_writer_fences(self):
+        cut = 17
+        self.write(aborted_inspection(cut), restart=cut+1, again=cut+6)
+        with closing(sqlite3.connect(self.db)) as db:
+            # A refused attempt can advance the fence without writing events.
+            for table in ("runs", "native_events", "outbox"):
+                db.execute(f"UPDATE {table} SET generation=generation*2 WHERE generation>1")
+            db.commit()
+            self.assertEqual(verify(self.path)["generations"], 6)
+            # A fourth writer at an otherwise legal boundary is still invalid.
+            db.execute("UPDATE runs SET generation=7")
+            db.execute("UPDATE native_events SET generation=7 WHERE seq=?", (cut+16,))
+            db.commit()
+            self.reject()
+        # The additional writer never applies to the fixed profile.
+        self.write(grade_inspection(), restart=16, again=21)
+        self.reject()
 
     def test_template_abort_cannot_resume_or_skip_cleanup(self):
         for cut in (17, 18, 43, 44):

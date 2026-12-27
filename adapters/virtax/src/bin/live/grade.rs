@@ -276,25 +276,46 @@ struct TemplateRecovery {
     cut: usize,
 }
 
-pub async fn recover_template() -> Result<Value> {
+pub async fn recover_template(resume: bool, drill: Option<usize>) -> Result<Value> {
+    if drill.is_some() && (resume || !cfg!(feature = "fault-drills")) {
+        return Err(INVALID.into());
+    }
     let expected: TemplateRecovery = recovery_request()?;
     let receipts = super::receipts::Receipts::open(32768)?;
-    let state = super::template_recovery::parse(
+    let cut = expected.cut;
+    let (raw, token, handoff, seed) = (
         &receipts.text,
         &expected.token,
         &expected.handoff_sha256,
         expected.seed.get(),
-    )?;
-    if state.cut != expected.cut {
+    );
+    let state = if resume {
+        super::template_recovery::parse_cleanup(raw, token, handoff, seed, cut)?
+    } else {
+        super::template_recovery::parse(raw, token, handoff, seed)?
+    };
+    if state.cut != cut {
         return Err(INVALID.into());
     }
-    let mut lab = timeout(
-        Duration::from_secs(90),
-        Lab::resume_template(&state, receipts),
-    )
+    let delta = receipts.text.lines().count() - cut;
+    let mut lab = timeout(Duration::from_secs(90), async {
+        if resume {
+            Lab::resume_template_cleanup(&state, receipts, delta).await
+        } else {
+            Lab::resume_template(&state, receipts).await
+        }
+    })
     .await
     .map_err(|_| "template inspection deadline")??;
-    lab.record("observed", "grade_aborted", json!({"cut":state.cut}))?;
+    if !resume {
+        lab.record("observed", "grade_aborted", json!({"cut":cut}))?;
+    }
+    if let Some(at) = drill {
+        timeout(Duration::from_secs(240), lab.interrupt_template_cleanup(at))
+            .await
+            .map_err(|_| "template interruption deadline")??;
+        return Err("missed template interruption".into());
+    }
     timeout(Duration::from_secs(240), lab.cleanup())
         .await
         .map_err(|_| "template disposal deadline")??;

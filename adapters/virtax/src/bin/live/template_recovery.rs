@@ -1,5 +1,5 @@
 //! Validate only interrupted two-pair template runs. The caller must also
-//! reconcile SQLite and inspect both live VMs and all three remaining disks.
+//! reconcile SQLite and inspect the exact remaining machines and disks.
 use super::{
     Result,
     grade::{ORIGINAL, REPAIR},
@@ -28,10 +28,7 @@ struct Prefix {
 
 impl Prefix {
     fn read(raw: &str) -> Result<Self> {
-        if raw.len() > 32768
-            || !raw.ends_with('\n')
-            || !matches!(raw.lines().count(), 17 | 18 | 43 | 44)
-        {
+        if raw.len() > 32768 || !raw.ends_with('\n') {
             return Err(INVALID.into());
         }
         let mut rows = Vec::new();
@@ -136,7 +133,11 @@ fn hex(value: &str, len: usize) -> bool {
 }
 
 pub(super) fn parse(raw: &str, token: &str, handoff: &str, seed: u32) -> Result<State> {
-    if !hex(token, 32) || !hex(handoff, 64) {
+    if !hex(token, 32)
+        || !hex(handoff, 64)
+        || raw.len() > 32768
+        || !matches!(raw.lines().count(), 17 | 18 | 43 | 44)
+    {
         return Err(INVALID.into());
     }
     let mut prefix = Prefix::read(raw)?;
@@ -199,6 +200,49 @@ pub(super) fn parse(raw: &str, token: &str, handoff: &str, seed: u32) -> Result<
         prefix.retire(&machines, &boots)?;
     }
     Err(INVALID.into())
+}
+
+/// Return the original active pair. A missing receipt authorizes inspection
+/// only. The caller must independently establish absence before recording it.
+pub(super) fn parse_cleanup(
+    raw: &str,
+    token: &str,
+    handoff: &str,
+    seed: u32,
+    cut: usize,
+) -> Result<State> {
+    if raw.len() > 32768 || !matches!(cut, 17 | 18 | 43 | 44) {
+        return Err(INVALID.into());
+    }
+    let end = raw.match_indices('\n').nth(cut - 1).ok_or(INVALID)?.0 + 1;
+    let state = parse(&raw[..end], token, handoff, seed)?;
+    // Elapsed time restarts in the new process. Operation numbers continue
+    // from the original journal and always point to the intent, not receipt.
+    let mut suffix = Prefix::read(&raw[end..])?;
+    if !matches!(suffix.rows.len(), 4 | 5 | 10 | 11 | 14 | 15) {
+        return Err(INVALID.into());
+    }
+    suffix.take("observed", "grade_aborted", json!({"cut":cut}))?;
+    let [first, second] = &state.machines;
+    let [base, first_boot, second_boot] = &state.disks;
+    'cleanup: for (action, field, id) in [
+        ("stop", "machine", second),
+        ("remove_machine", "machine", second),
+        ("stop", "machine", first),
+        ("remove_machine", "machine", first),
+        ("remove_disk", "id", second_boot),
+        ("remove_disk", "id", first_boot),
+        ("remove_disk", "id", base),
+    ] {
+        let details = json!({(field):id, "operation":cut + suffix.next + 1});
+        for stage in ["intent", "receipt"] {
+            suffix.take(stage, action, details.clone())?;
+            if suffix.next == suffix.rows.len() {
+                break 'cleanup;
+            }
+        }
+    }
+    Ok(state)
 }
 
 #[cfg(test)]
@@ -316,6 +360,87 @@ mod tests {
 
     fn encode(rows: &[Value]) -> String {
         rows.iter().map(|r| format!("{r}\n")).collect()
+    }
+
+    fn interrupted_cleanup(cut: usize) -> Vec<Value> {
+        let mut rows = sample();
+        rows.truncate(cut);
+        rows.push(json!({"stage":"observed","action":"grade_aborted","details":{"cut":cut},"elapsed_us":0}));
+        let (a, b) = if cut <= 18 { (5, 12) } else { (31, 38) };
+        for (offset, action, mut details) in [
+            (2, "stop", json!({"machine":format!("m{b}")})),
+            (4, "remove_machine", json!({"machine":format!("m{b}")})),
+            (6, "stop", json!({"machine":format!("m{a}")})),
+            (8, "remove_machine", json!({"machine":format!("m{a}")})),
+            (10, "remove_disk", json!({"id":format!("d{b}")})),
+            (12, "remove_disk", json!({"id":format!("d{a}")})),
+            (14, "remove_disk", json!({"id":"base"})),
+        ] {
+            details["operation"] = json!(cut + offset);
+            for stage in ["intent", "receipt"] {
+                rows.push(json!({"stage":stage,"action":action,"details":details,"elapsed_us":rows.len()-cut}));
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn only_supported_cleanup_boundaries_preserve_original_pair() {
+        for cut in [17, 18, 43, 44] {
+            let rows = interrupted_cleanup(cut);
+            let original = parse(&encode(&rows[..cut]), TOKEN, HANDOFF, 42).unwrap();
+            for delta in 0..=15 {
+                let raw = encode(&rows[..cut + delta]);
+                let parsed = parse_cleanup(&raw, TOKEN, HANDOFF, 42, cut);
+                if matches!(delta, 4 | 5 | 10 | 11 | 14 | 15) {
+                    let state = parsed.unwrap();
+                    assert_eq!(state.cut, cut);
+                    assert_eq!(state.machines, original.machines);
+                    assert_eq!(state.disks, original.disks);
+                    assert_eq!(state.token, original.token);
+                } else {
+                    assert!(parsed.is_err(), "{cut} + {delta}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cleanup_rejects_mismatched_prefix_and_corrupt_suffix() {
+        let cut = 44;
+        let rows = interrupted_cleanup(cut);
+        let raw = encode(&rows);
+        let valid = |journal: &str| parse_cleanup(journal, TOKEN, HANDOFF, 42, cut).is_ok();
+        assert!(!valid(raw.trim_end()));
+        assert!(!valid(&raw.replace("\"cut\":44", "\"cut\":44,\"cut\":44")));
+        assert!(!valid(&raw.replace("\"50404\"", "\"50403\"")));
+        assert!(parse_cleanup(&raw, TOKEN, HANDOFF, 42, usize::MAX).is_err());
+        assert!(parse_cleanup(&raw, TOKEN, HANDOFF, 42, 43).is_err());
+        for i in cut..rows.len() {
+            let mut altered = rows.clone();
+            altered[i]["details"]["operation"] = json!(1);
+            assert!(!valid(&encode(&altered)));
+            altered[i] = rows[i].clone();
+            altered[i]["details"]["recovered"] = json!(true);
+            assert!(!valid(&encode(&altered)));
+            altered[i] = rows[i].clone();
+            altered[i]["stage"] = json!("observed");
+            altered[i]["action"] = json!("grade_trial");
+            assert!(!valid(&encode(&altered)));
+        }
+        for (offset, field, value) in [
+            (0, "cut", json!(43)),
+            (3, "machine", json!("m31")),
+            (9, "id", json!("d12")),
+            (14, "id", json!("d38")),
+        ] {
+            let mut altered = rows.clone();
+            altered[cut + offset]["details"][field] = value;
+            assert!(!valid(&encode(&altered)));
+        }
+        let mut altered = rows;
+        altered[cut + 3]["elapsed_us"] = json!(0);
+        assert!(!valid(&encode(&altered)));
     }
 
     #[test]

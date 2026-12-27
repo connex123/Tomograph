@@ -11,17 +11,33 @@ import subprocess
 if __package__:
     from . import test_grade_startup as startup
     from .recover_grade_startup import read_plan
-    from .test_live_crash import verify_native, require, unique
+    from .test_live_crash import native_rows, verify_native, require, unique
 else:
     import test_grade_startup as startup
     from recover_grade_startup import read_plan
-    from test_live_crash import verify_native, require, unique
+    from test_live_crash import native_rows, verify_native, require, unique
 
 bench, live = startup.bench, startup.live
 CUTS = {"first-before": 17, "first-after": 18, "second-before": 43, "second-after": 44}
 
 
-def retained(rows):
+# Alternate active pairs. Exercise missing and committed receipts separately.
+DRILLS = ((4, "first-before"), (5, "second-after"), (10, "second-before"),
+          (11, "first-after"), (14, "first-before"), (15, "second-after"))
+
+
+def interrupted(work):
+    rows = native_rows(work)
+    cut = next((i for i, row in enumerate(rows) if row[2] != 1), len(rows))
+    delta = len(rows)-cut
+    require(cut in CUTS.values() and delta in (0, 4, 5, 10, 11, 14, 15),
+            "unsupported template generation boundary")
+    verified = verify_native(work, rows[:cut] if delta else None)
+    require(verified == rows, "journal changed")
+    return rows, cut, delta
+
+
+def retained(rows, delta=0):
     """Select current receipts only. Retired IDs must never be reused."""
     cut = len(rows)
     require(cut in CUTS.values(), "unsupported template boundary")
@@ -31,7 +47,9 @@ def retained(rows):
     disks = [details[i+1]["disk"] for i in starts]
     template = details[2]["disk"]
     require(len(set(machines + disks + [template])) == 2*len(starts)+1, "reused identity")
-    return dict(machine=sorted(machines[-2:]), disk=sorted([template]+disks[-2:]),
+    nm, nd = {0: (2, 3), 4: (1, 3), 5: (1, 3), 10: (0, 2), 11: (0, 2),
+              14: (0, 0), 15: (0, 0)}[delta]
+    return dict(machine=sorted(machines[-2:][:nm]), disk=sorted(([template]+disks[-2:])[:nd]),
                 point=[], network=[])
 
 
@@ -43,7 +61,7 @@ def unpublished(job, work):
     require((work/"report.json").stat().st_size == 0, "unexpected completed report")
 
 
-def reconcile(job, lock, env, binary, pin, grader, expected=None):
+def reconcile(job, lock, env, binary, pin, grader, expected=None, interrupt=None):
     raw, plan, _, request = read_plan(job, env, pin, grader)
     work = job/plan["jobs"]["template"]
     live.private(work, directory=True)
@@ -51,10 +69,9 @@ def reconcile(job, lock, env, binary, pin, grader, expected=None):
     for name in ("native.sqlite", "lab.jsonl"):
         live.private(work/name)
     require((work/"lab.jsonl").stat().st_size <= 32768, "oversize journal")
-    rows = verify_native(work)
-    cut = len(rows)
+    rows, cut, delta = interrupted(work)
     require(expected is None or expected == cut, "missed template interruption")
-    wanted = retained(rows)
+    wanted = retained(rows[:cut], delta)
     digest, seed = request["handoff_sha256"], request["seed"]
     details = [json.loads(r[3], object_pairs_hook=unique)["details"] for r in rows]
     for i in (10, 17, 36, 43):
@@ -66,7 +83,16 @@ def reconcile(job, lock, env, binary, pin, grader, expected=None):
     for _ in range(2):
         require(live.inventory(env) == wanted, "retained inventory mismatch")
     require(live._read_job(job/"startup.json") == raw, "changed plan")
-    done = subprocess.run([binary, "--recover-template-grade"], cwd=work, input=payload,
+    if interrupt is not None:
+        require(delta == 0 and interrupt in dict(DRILLS), "invalid interruption")
+        done = subprocess.run([binary, "--interrupt-template-cleanup", str(interrupt)], cwd=work,
+                              input=payload, pass_fds=(lock.fileno(),), stdout=subprocess.PIPE, timeout=360)
+        require(done.returncode == -signal.SIGKILL and not done.stdout, "cleanup interruption failed")
+        resumed = verify_native(work, rows)
+        require(len(resumed) == cut+interrupt, "missed cleanup boundary")
+        return reconcile(job, lock, env, binary, pin, grader, cut)
+    flag = "--resume-template-cleanup" if delta else "--recover-template-grade"
+    done = subprocess.run([binary, flag], cwd=work, input=payload,
                           pass_fds=(lock.fileno(),), stdout=subprocess.PIPE, timeout=360, check=True)
     reply = json.loads(done.stdout, object_pairs_hook=unique)
     require(live._encode(reply) == live._encode(dict(schema="tomo.template-cleanup.v1", cut=cut,
@@ -81,12 +107,17 @@ def reconcile(job, lock, env, binary, pin, grader, expected=None):
     require(events[cut]["action"] == "grade_aborted" and counts["generations"] >= 2
             and counts["events"] == cut+16 and counts["operations"] == 2+10*pair
             and recorded == 2*pair-int(cut in (17, 43)), "unexpected recovered lifecycle")
-    return dict(cut=cut, job=live._digest(raw), seed=seed, ledger=counts, recorded_trials=recorded,
+    extra = {}
+    if delta:
+        recovered = [i for i, row in enumerate(events) if row["details"].get("recovered")]
+        require(recovered == ([] if delta % 2 else [cut+delta]), "unexpected removal reconciliation")
+        extra = dict(cleanup_events=delta, recovered_receipts=len(recovered))
+    return dict(**extra, cut=cut, job=live._digest(raw), seed=seed, ledger=counts, recorded_trials=recorded,
                 retained_machines=len(wanted["machine"]), retained_disks=len(wanted["disk"]),
                 cli_empty_reads=2, status="aborted", verdict=None)
 
 
-def drill(root, lock, env, binary, scanner, pin, grader, boundary):
+def drill(root, lock, env, binary, scanner, pin, grader, boundary, interrupt=None):
     job, _ = live.prepare_grade(root, lock, env, binary, scanner, pin, grader)
     seed = startup.SEEDS[0]
     _, handoff, _ = bench.admitted(job, pin, grader, env, seed)
@@ -98,7 +129,7 @@ def drill(root, lock, env, binary, scanner, pin, grader, boundary):
         done = subprocess.run([binary, "--interrupt-template-grade", boundary], cwd=work,
                               input=payload, pass_fds=(lock.fileno(),), stdout=out, stderr=log, timeout=710)
     require(done.returncode == -signal.SIGKILL, "template interruption failed")
-    return dict(reconcile(job, lock, env, binary, pin, grader, CUTS[boundary]), sigkill=True)
+    return dict(reconcile(job, lock, env, binary, pin, grader, CUTS[boundary], interrupt), sigkill=True)
 
 
 def main():
@@ -110,6 +141,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--recover", help="private grade job to reconcile and dispose")
     mode.add_argument("--drill", type=Path, metavar="SCANNER", help="run all four fresh interruptions")
+    mode.add_argument("--double-drill", type=Path, metavar="SCANNER", help="interrupt cleanup in six fresh jobs")
     args = parser.parse_args()
     if not re.fullmatch("[a-f0-9]{64}", args.pin) or not all(os.environ.get(k) for k in
                                                             ("VIRTAX_API", "VIRTAX_API_KEY")):
@@ -122,6 +154,11 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.recover is not None:
             return reconcile(live._job(root, args.recover), lock, env, binary, args.pin, grader)
+        if args.double_drill:
+            scanner = args.double_drill.resolve(strict=True)
+            return dict(schema="tomo.template-disposal.v1", runs=[
+                dict(drill(root, lock, env, binary, scanner, args.pin, grader, boundary, delta),
+                     cleanup_sigkill=True) for delta, boundary in DRILLS])
         scanner = args.drill.resolve(strict=True)
         return dict(schema="tomo.active-template.v1", runs=[
             drill(root, lock, env, binary, scanner, args.pin, grader, boundary) for boundary in CUTS])

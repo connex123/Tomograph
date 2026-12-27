@@ -78,6 +78,7 @@ enum Mode {
     Initial,
     Repair,
     Resolved,
+    TemplateCleanup(usize),
 }
 
 fn identity<'a>(d: &'a Value, key: &str) -> Result<&'a str> {
@@ -176,6 +177,19 @@ impl Native {
         .map(|(native, _)| native)
     }
 
+    /// The template parser verifies the complete lineage and cleanup order.
+    /// Reconcile its two writing generations before consulting live inventory.
+    pub fn open_template_cleanup(token: &str, log: &str, cut: usize) -> Result<Self> {
+        Self::load(
+            Path::new("native.sqlite"),
+            token,
+            &std::env::var("VIRTAX_API").map_err(failed)?,
+            Some(log),
+            Mode::TemplateCleanup(cut),
+        )
+        .map(|(native, _)| native)
+    }
+
     fn at(path: &Path, token: &str, endpoint: &str, log: Option<&str>) -> Result<Self> {
         Self::load(path, token, endpoint, log, Mode::Initial).map(|(native, _)| native)
     }
@@ -230,21 +244,52 @@ impl Native {
             poisoned: false,
         };
         if let Some(raw) = log {
-            let events = if mode == Mode::Resolved {
+            let history = ledger.db.events_after(&ledger.run, 0).map_err(failed)?;
+            let mut restart = None;
+            let events = if matches!(mode, Mode::Resolved | Mode::TemplateCleanup(_)) {
                 if ledger.run.generation() < 3 || raw.len() > 32768 {
                     return Err(ERROR.into());
                 }
                 let count = raw.lines().count();
-                if !matches!(count, 15 | 16 | 20) {
-                    return Err(ERROR.into());
-                }
+                let (cut, generation) = match mode {
+                    Mode::Resolved if matches!(count, 15 | 16 | 20) => (14, 2),
+                    Mode::TemplateCleanup(cut)
+                        if matches!(cut, 17 | 18 | 43 | 44)
+                            && matches!(
+                                count.checked_sub(cut),
+                                Some(4 | 5 | 10 | 11 | 14 | 15)
+                            ) =>
+                    {
+                        // Refused attempts may advance the fence without writing.
+                        // Every supported cleanup suffix contains a dispatch.
+                        // Bind its last outbox generation to *all* suffix rows
+                        // and check every outbox entry against this plan below.
+                        let generation = history.last().ok_or(ERROR)?.generation;
+                        if !(2..ledger.run.generation()).contains(&generation) {
+                            return Err(ERROR.into());
+                        }
+                        (cut, generation)
+                    }
+                    _ => return Err(ERROR.into()),
+                };
+                restart = Some((cut as i64, generation));
                 let mut expected = vec![1; count];
-                expected[14..].fill(2);
+                expected[cut..].fill(generation);
                 let events = ledger
                     .db
                     .native_events_for_generations(&ledger.run, &expected)
                     .map_err(failed)?;
-                resolved_tail(&events)?;
+                if mode == Mode::Resolved {
+                    resolved_tail(&events)?;
+                } else {
+                    let marker: Value = serde_json::from_slice(&events[cut]).map_err(failed)?;
+                    let elapsed = marker["elapsed_us"].as_u64().ok_or(ERROR)?;
+                    let exact = json!({"elapsed_us":elapsed,"stage":"observed",
+                        "action":"grade_aborted","details":{"cut":cut}});
+                    if elapsed >= (1 << 53) || exact.to_string().as_bytes() != events[cut] {
+                        return Err(ERROR.into());
+                    }
+                }
                 events
             } else {
                 ledger
@@ -267,14 +312,7 @@ impl Native {
             {
                 return Err(ERROR.into());
             }
-            // Recovery starts at the restore receipt, including any child teardown.
-            // Refused reads can advance the handle without writing events.
-            let mut outbox = ledger
-                .db
-                .events_after(&ledger.run, 0)
-                .map_err(failed)?
-                .into_iter()
-                .enumerate();
+            let mut outbox = history.into_iter().enumerate();
             let mut expect = |id, kind: &str, generation: i64| -> Result<()> {
                 let (index, e) = outbox.next().ok_or(ERROR)?;
                 if e.seq != index as i64 + 1
@@ -287,10 +325,9 @@ impl Native {
                 Ok(())
             };
             for bytes in events {
-                let generation = if mode == Mode::Resolved && ledger.next >= 15 {
-                    2
-                } else {
-                    1
+                let generation = match restart {
+                    Some((cut, generation)) if ledger.next > cut => generation,
+                    _ => 1,
                 };
                 let row: Value = serde_json::from_slice(&bytes).map_err(failed)?;
                 let d = &row["details"];
@@ -351,8 +388,25 @@ impl Native {
                 return Err(ERROR.into());
             }
         }
-        if mode != Mode::Initial && !ledger.settled() {
-            return Err(ERROR.into());
+        match mode {
+            Mode::TemplateCleanup(cut) => {
+                let delta = ledger.next - 1 - cut as i64;
+                let expected = match delta {
+                    4 => Some("remove_machine/"),
+                    10 | 14 => Some("remove_disk/"),
+                    5 | 11 | 15 => None,
+                    _ => return Err(ERROR.into()),
+                };
+                let actual = ledger.pending.first_key_value();
+                match (expected, actual) {
+                    (None, None) => {}
+                    (Some(action), Some((key, (seq, _))))
+                        if key.starts_with(action) && *seq == ledger.next - 1 => {}
+                    _ => return Err(ERROR.into()),
+                }
+            }
+            Mode::Resolved | Mode::Repair if !ledger.settled() => return Err(ERROR.into()),
+            _ => {}
         }
         Ok((ledger, missing))
     }
@@ -553,6 +607,112 @@ mod tests {
                 );
                 assert_eq!(history[0].operation, history[2].operation);
                 assert_eq!(history[2].generation, 3);
+            });
+        }
+    }
+
+    fn template_tail(cut: usize) -> Vec<Value> {
+        let mut rows = vec![json!({"stage":"observed","action":"grade_aborted",
+            "details":{"cut":cut},"elapsed_us":1})];
+        for (action, field, id) in [
+            ("stop", "machine", "right"),
+            ("remove_machine", "machine", "right"),
+            ("stop", "machine", "left"),
+            ("remove_machine", "machine", "left"),
+            ("remove_disk", "id", "copy2"),
+            ("remove_disk", "id", "copy1"),
+            ("remove_disk", "id", "template"),
+        ] {
+            for stage in ["intent", "receipt"] {
+                rows.push(json!({"stage":stage,"action":action,
+                    "details":{(field):id},"elapsed_us":rows.len()+1}));
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn template_cleanup_keeps_the_original_operation_across_fence_gaps() {
+        for (cut, delta) in [(17, 4), (18, 5), (43, 10), (44, 11), (17, 14), (44, 15)] {
+            with_ledger(|mut n, f, db, log, id| {
+                for _ in 1..cut {
+                    n.record(f, event("observed", "ready", "grade")).unwrap();
+                }
+                drop(n);
+                let prefix = fs::read_to_string(log).unwrap();
+                // A refused inspection may fence the run without writing.
+                drop(Native::at(db, id, "endpoint", Some(&prefix)).unwrap());
+                let mut second = Native::at(db, id, "endpoint", Some(&prefix)).unwrap();
+                let tail = template_tail(cut);
+                for row in &tail[..delta] {
+                    second.record(f, row.clone()).unwrap();
+                }
+                drop(second);
+                let raw = fs::read_to_string(log).unwrap();
+                assert!(Native::at(db, id, "endpoint", Some(&raw)).is_err());
+                let resume = |v: &str, boundary| {
+                    Native::load(db, id, "endpoint", Some(v), Mode::TemplateCleanup(boundary))
+                };
+                assert!(resume(&raw, cut + 1).is_err());
+                assert!(resume(&raw.replace("grade_aborted", "partial"), cut).is_err());
+                let (mut third, missing) = resume(&raw, cut).unwrap();
+                assert!(missing.is_empty());
+                if delta % 2 == 0 {
+                    let mut receipt = tail[delta].clone();
+                    receipt["details"]["recovered"] = json!(true);
+                    receipt["details"]["absent_reads"] = json!(2);
+                    let bound = third.record(f, receipt).unwrap();
+                    assert_eq!(bound["details"]["operation"], cut + delta);
+                    let history = third.db.events_after(&third.run, 0).unwrap();
+                    let dispatched = &history[history.len() - 2];
+                    let completed = history.last().unwrap();
+                    assert_eq!(dispatched.generation, 3);
+                    assert_eq!(dispatched.operation, completed.operation);
+                    assert_eq!(completed.generation, third.run.generation());
+                    assert_eq!(completed.kind, "completed");
+                    drop(third);
+                    // Reopening as a two-writer prefix cannot absorb a third writer.
+                    assert!(resume(&fs::read_to_string(log).unwrap(), cut).is_err());
+                } else {
+                    assert!(third.settled());
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn template_cleanup_checks_sqlite_marker_and_generation_boundary() {
+        let cut = 18;
+        for case in ["marker", "generation", "open-stop", "retired"] {
+            with_ledger(|mut n, f, db, log, id| {
+                for _ in 1..cut {
+                    n.record(f, event("observed", "ready", "grade")).unwrap();
+                }
+                let mut rows = template_tail(cut);
+                if case == "marker" {
+                    rows[0]["details"]["extra"] = json!(true);
+                }
+                if case == "generation" {
+                    n.record(f, rows.remove(0)).unwrap();
+                }
+                drop(n);
+                let prefix = fs::read_to_string(log).unwrap();
+                let mut second = Native::at(db, id, "endpoint", Some(&prefix)).unwrap();
+                let count = match case {
+                    "generation" => 4,
+                    "open-stop" => 2,
+                    "retired" => 13,
+                    _ => 5,
+                };
+                for row in rows.into_iter().take(count) {
+                    second.record(f, row).unwrap();
+                }
+                drop(second);
+                let raw = fs::read_to_string(log).unwrap();
+                assert!(
+                    Native::load(db, id, "endpoint", Some(&raw), Mode::TemplateCleanup(cut))
+                        .is_err()
+                );
             });
         }
     }

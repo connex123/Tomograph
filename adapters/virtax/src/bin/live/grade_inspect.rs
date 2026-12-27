@@ -51,6 +51,22 @@ impl<'a> Expected<'a> {
         })
     }
 
+    pub fn after_removal(state: &'a template_recovery::State, delta: usize) -> Result<Self> {
+        let mut expected = Self::template(state)?;
+        let (machines, disks) = match delta {
+            4 | 5 => (1, 3),
+            10 | 11 => (0, 2),
+            14 | 15 => (0, 0),
+            _ => return Err(CONFLICT.into()),
+        };
+        expected.machines = &state.machines[..machines];
+        expected.disks = &state.disks[..disks];
+        if disks == 0 {
+            expected.boot_offset = 0;
+        }
+        Ok(expected)
+    }
+
     pub fn boots(&self) -> &[String] {
         &self.disks[self.boot_offset..][..self.machines.len()]
     }
@@ -225,6 +241,19 @@ mod tests {
                     continue;
                 }
             };
+            for (delta, machines, disks) in [
+                (4, 1, 3),
+                (5, 1, 3),
+                (10, 0, 2),
+                (11, 0, 2),
+                (14, 0, 0),
+                (15, 0, 0),
+            ] {
+                let reduced = Expected::after_removal(&state, delta).unwrap();
+                assert_eq!(reduced.machines, &state.machines[..machines]);
+                assert_eq!(reduced.disks, &state.disks[..disks]);
+                assert_eq!(reduced.boots(), &state.disks[1..1 + machines]);
+            }
             let live = Expected::template(&state).unwrap();
             assert_eq!(live.roles, roles);
             assert_eq!(live.boots(), ["boot1", "boot2"]);

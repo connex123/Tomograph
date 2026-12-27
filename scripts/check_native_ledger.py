@@ -87,7 +87,7 @@ def cross_check(db, lines, events, token):
     rows = db.execute("SELECT run,seq,generation,record FROM native_events ORDER BY seq")
     commands, outbox, pending = [], [], {}
     elapsed = generation = 0
-    restart = None
+    restart = again = None
     for seq, (line, event, row) in enumerate(zip(lines, events, rows, strict=True), 1):
         owner, index, gen, raw = row
         require((owner, index, raw) == (run, seq, line))
@@ -98,11 +98,16 @@ def cross_check(db, lines, events, token):
             elif restart is None:
                 # Refused recoveries may acquire a generation without writing.
                 restart = seq
+            elif events[1]["details"].get("role") == "gradetemplate":
+                # The first recovery begins with grade_aborted. The next
+                # writer can take over immediately before or after a removal
+                # receipt for the second boot's VM, its disk, or the template.
+                # Lifecycle checks the prefix, exact targets and receipt fields.
+                require(again is None and seq - restart in (4, 5, 10, 11, 14, 15))
+                again = seq
             else:
-                # A second crash may follow the recovered receipt, running
+                # Fork recovery can crash after the recovered receipt, running
                 # observation or confirmed child removal, never an open call.
-                # This exception is restricted to fork recovery. A grade
-                # may skip unused generations but has one writing restart.
                 require(events[1]["details"].get("role") == "parent")
                 require((restart, generation, gen) == (15, 2, 3) and seq in (16, 17, 21))
                 if seq == 21:
@@ -139,7 +144,7 @@ def cross_check(db, lines, events, token):
         rows = db.execute(f"SELECT {columns} FROM {table} ORDER BY {order}")
         for actual, wanted in zip(rows, expected, strict=True):
             require(actual == tuple(wanted))
-    return restart, len(commands), generations
+    return restart, again, len(commands), generations
 
 
 def check_attachment(report):
@@ -171,8 +176,8 @@ def check_attachment(report):
 class Lifecycle:
     """Consume the exact supported driver schedules, including reverse cleanup."""
 
-    def __init__(self, events, restart):
-        self.events, self.restart = events, restart
+    def __init__(self, events, restart, again=None):
+        self.events, self.restart, self.again = events, restart, again
         self.index = 0
         self.used = set()
         self.machines, self.disks, self.points = {}, {}, []
@@ -269,7 +274,7 @@ class Lifecycle:
 
     def remove(self, action, **fields):
         self.exact("intent", action, **fields)
-        if self.restart == self.index + 1:
+        if self.index + 1 in (self.restart, self.again):
             require(action in ("remove_machine", "remove_disk", "remove_point"))
             fields.update(recovered=True, absent_reads=2)
         self.exact("receipt", action, **fields)
@@ -618,8 +623,8 @@ def _verify(path):
         with closing(sqlite3.connect(uri, uri=True)) as db:
             db.execute("PRAGMA trusted_schema=OFF")
             require(db.execute("SELECT 1 FROM sqlite_schema WHERE type IN ('view','trigger')").fetchone() is None)
-            restart, operations, generations = cross_check(db, lines, protocol, token)
-        lifecycle = Lifecycle(protocol, restart)
+            restart, again, operations, generations = cross_check(db, lines, protocol, token)
+        lifecycle = Lifecycle(protocol, restart, again)
         lifecycle.check(inventory)
         counts = dict(events=len(events), operations=operations, generations=generations,
                       machines=len(lifecycle.machines), disks=len(lifecycle.disks), points=len(lifecycle.points))

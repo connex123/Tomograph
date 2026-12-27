@@ -211,7 +211,14 @@ async fn main() -> ExitCode {
     } else if args == ["--cancel-template-grade"] {
         grade::run(grade::Profile::Template, Some("between-pairs")).await
     } else if args == ["--recover-template-grade"] {
-        grade::recover_template().await
+        grade::recover_template(false, None).await
+    } else if args == ["--resume-template-cleanup"] {
+        grade::recover_template(true, None).await
+    } else if let [flag, delta] = args.as_slice()
+        && flag == "--interrupt-template-cleanup"
+        && matches!(delta.as_str(), "4" | "5" | "10" | "11" | "14" | "15")
+    {
+        grade::recover_template(false, delta.parse().ok()).await
     } else if let [flag, cut] = args.as_slice()
         && flag == "--interrupt-template-grade"
     {
