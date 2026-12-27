@@ -1,5 +1,15 @@
 # Engineering audit · release blocked
 
+**Current decision.** Keep the live lab limited to trusted fixtures. The proof and grading experiments do not share a branch identity. A reviewer cannot yet trace one fork through the candidate bytes to the final score. The next integration should reject mixed-run evidence before presenting a combined demonstration.
+
+[Original and revised plan review](plan-review.md) · [Ticket-by-ticket findings](ticket-review.md) · [Release gates](roadmap.md)
+
+The review at `379beae` found 6 local deliverables, 3 scoped live demonstrations, 21 partial implementations and 5 open tickets. These labels describe component evidence. Each release gate retains its dependencies.
+
+## Engineering evidence by revision
+
+**G5 removal transport loss at 2be71a6.** [Two dropped replies](../runs/grading/#lost-vm-removal-replies-and-torn-journals) left outstanding VM removals. Recovery used observed absence to complete each original dispatch. All eight damaged journal copies were rejected. Neither job produced a verdict. This narrows the recovery gap for one operation on the exclusive lab. Other ambiguous outcomes and damaged original journals still require separate reconciliation.
+
 **G5 interrupted stops at 6a3c8ec.** [Four double interruptions](../runs/grading/#interrupted-vm-stops) recovered two missing stop receipts without repeating the stop or issuing a verdict. Both VM positions were exercised. Local tests cover delayed removals and reject persistent or reappearing targets. A running VM with a pending stop, a permanently present removal target, torn journals and a fourth writer remain outside the supported recovery paths.
 
 **G5 interrupted disposal at f8ce943.** [Six double interruptions](../runs/grading/#interrupted-cleanup-after-a-grading-crash) recovered three missing receipts after confirmed removals. No job repeated a removal dispatch or produced a verdict. The verifier checks three writers, the exact remaining inventory and final cleanup. The later stop drills cover interruptions around the two VM stop receipts.
@@ -54,6 +64,8 @@
 
 **Follow-up at 7b17440.** The [dedicated Rust proof](../runs/proof/) now answers fresh questions on two live batches and detects an intentional reset on a third run. This addresses the protocol defect identified below. The older console remains on its original fixture. At that revision P06 still needed independent clean-client reproduction. G2 and the release hold remain open. The findings below describe the audited baseline.
 
+### Historical audit at bb67517
+
 Reviewed baseline `bb67517` against the [master design](../master-plan.md), [integration roadmap](roadmap.md), four work packages and [35-ticket backlog](backlog.csv). The uploaded first plan is provenance. Revision 2 supersedes its design choices. This audit covers both Rust workspaces, the worker, protocol and fixtures, Python tools, operator, infrastructure, CI, reports and public claims. It combines source review, regression tests, recorded evidence and live probes. It is an internal review. It provides no independent release sign-off, exhaustive proof or third-party dependency assessment.
 
 **Decision.** Keep the dedicated lab restricted to trusted workloads. The native fork proof is useful. The first missing link is an independent test of the actual live witness. The second is durable ownership of each remote effect. Do not expand the scheduler or public interface while these gaps remain.
@@ -73,35 +85,9 @@ Reviewed baseline `bb67517` against the [master design](../master-plan.md), [int
 
 ## Acceptance ledger
 
-Each row states the strongest evidence found and the remaining acceptance work. Local checks, live probes and release qualification are separate. No gate is closed solely by a green build.
+The [current ticket review](ticket-review.md) supersedes the original baseline matrix. The live worker now answers fresh questions and the isolated Inspector reads disposable copies. Both remain separate from the end-to-end release demonstration. See the [integration order](plan-review.md#recommended-integration-order) for the tests and evidence required next.
 
-| Gate and tickets | Evidence | What prevents acceptance |
-|---|---|---|
-| Foundation · F01 F02 | Pinned workspaces, CI, Rust event validation, protobuf decoding and positive/negative fixtures | Complete per-family cases, authenticated Unix RPC and durable event provenance. WatchRun is a declaration. |
-| G0 · P01 P04 | Dedicated nested Linux host, pinned SDK and OCI image, real boot, binary echo, inventory and native exec | Publish a release-matched capability matrix, ownership readbacks and pool headroom. The local doctor does not test the remote service. |
-| G1 · P02 P03 P05 P06 | [Native runs](../runs/native/), local Rust worker and independent synthetic transcript checker | [Live witness](../../adapters/virtax/src/bin/live/witness.rs) is a BusyBox loop hashing the same challenge. It never receives a fresh post-capture question. The separate Rust worker supports that stronger protocol. Connect it to the live matrix, export raw observations, independently replay and deliberately reset one live worker. |
-| G2 · R1 R2 R3 R4 | SQLite WAL, single writer, disk-full rollback test, local crash campaign, dry-run audit, bounded parent and fork recovery drills | Native experiments journal individual effects in SQLite and project receipts to JSONL. The operator database reserves requests and blocks after failure. It cannot resume arbitrary effects. Cover the remaining remote boundaries, including interruption during cleanup and between the recovered receipt and running observation. Storage tests cover one JSONL write and a page-limited SQLite completion. Protected VM and Point checks currently cover the paired receipt-loss drill. |
-| G3 · G3-01 G3-02 G3-03 G3-04 | Local socket, generation fencing and trusted process bounds | Native Configure/Hook/Call, guest cgroups, descendant verification, Prepared barrier, wake and fork rebind with stale-message tests. |
-| G4 · G4-01 G4-02 G4-03 | Bounded userspace ext4 comparison of trusted local fixtures | Disposable Inspector VM, attachment behavior, frozen-source integrity, metadata coverage, exact candidate transfer and E3 controls. |
-| G5 · G5-01 G5-02 G5-03 | Offline policy and numeric oracle, live comparisons of three fixed retry policies | Clean external grading with verified bytes, separated policy and infrastructure verdicts, tamper controls and E4 repeatability. A policy score is not a general code grade. |
-| G6 · H61 H62 H63 | Host snapshot, synthetic shadow policy and guest-wide counters | Map each VMM and prove sibling isolation, counter-loss handling, bounded pause/stop and E5 overshoot. No sub-100 ms containment claim. |
-| G7 · H71 H72 H73 | Trace simulator and [local capacity policy](../runs/admission/) for one or two children | Sustained pressure, cooldown, reversible wake, continuity and fair reentry. Measure E6 and E7 with matched load, throughput and failures. |
-| Evidence · V01 V02 | Synthetic bundle, local report replay, public summaries and pinned showcase | One governed live run with independent input, event, lineage, inspection, grading, inventory and sample checks. E1 crossover is unmeasured. E2 has a native control only. |
-| Research · L01 L02 | Design only | Exhaustive and adaptive reference harness, non-monotonic controls, paired live histories and independent confirmation. No bisection or learning claim. |
-| G8 · V03 V04 | Selected pilots and offline reproduction of recorded outputs | Freeze manifest, retain failures, rerun E1–E8 including the full E8 crash matrix, independently reproduce on a clean second host with outside egress blocked. |
-| G9 · V05 | Public source, provenance notes, demo and component limits | Owner license decision, dependency review, dated work record, rules and eligibility check, release tag, short recording and submission evidence. |
-
-## Original plan cross-check
-
-The first plan's six invariants remain useful review questions. The adapter compiles against a pinned SDK. Full installed descriptor parity is unproven. No competing TAP filters, global scheduler replacement, external memory write protection, host mount of guest disks or SSH command path was found. The live fixture uses native exec. It does not deploy the proposed static guest daemon or isolated Inspector. Universal lease-backed garbage collection and the complete offline demo, bisect and bench command suite are absent. The actual lab is a single m7i.xlarge. No C8i performance result follows from it.
-
-## Exit criteria for this hold
-
-1. Close the live witness gap with a new question after capture. Show a valid cold boot, an unchanged sibling, a fresh late restore and a reset that fails the independent verifier. Preserve private raw evidence and export a redacted bundle.
-2. Put normal creates, copies, captures and removals through the durable controller. Interrupt each boundary. Prove no duplicate effects, safe quarantine under uncertainty, a surviving foreign VM and retained Point, then independently compare inventories.
-3. Review those artifacts against P06 and R4 before enabling dependent live work. Continue to mark G3–G9 open until their own tests pass.
-
-## Verification record
+## Historical verification record
 
 Tested implementation [1d2b049](https://github.com/connex123/Tomograph/commit/1d2b0497e3c7b7ac7d5bfca7b30877d585831191). The [redacted live output](../runs/audit/results.json) contains the two operator suites and five recovery records. The older reports in other directories describe their original revisions.
 

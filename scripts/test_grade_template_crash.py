@@ -251,3 +251,21 @@ class TemplateCrash(unittest.TestCase):
                 self.assertEqual(result["recovered_receipts"], 1)
                 self.assertIsNone(result["verdict"])
                 self.assertFalse(list(self.work.glob("journal-control-*")))
+
+    def test_published_disconnects(self):
+        folder = Path(__file__).resolve().parents[1]/"docs/runs/grading"
+        evidence, prior = [json.loads((folder/name).read_bytes(), object_pairs_hook=live.unique)
+                           for name in ("template-disconnect-021.json", "active-template-021.json")]
+        self.assertEqual(evidence["schema"], "tomo.template-disconnect.v1")
+        for key in ("scanner_sha256", "grader_sha256"):
+            self.assertEqual(evidence[key], prior[key])
+        self.assertEqual(len({r["job"] for r in evidence["runs"]}), 2)
+        controls = {r["cut"]: r for r in prior["runs"]}
+        for run, cut in zip(evidence["runs"], (17, 44), strict=True):
+            self.assertRegex(run["job"], r"^[a-f0-9]{64}$")
+            expected = deepcopy(controls[cut])
+            expected["ledger"]["generations"] = 3
+            expected.update(job=run["job"], cleanup_events=4, response_data_dropped=True,
+                            recovered_receipts=1, retained_machines=1,
+                            refused=["partial_record", "missing_newline", "missing_record", "truncated_sqlite"])
+            self.assertEqual(live._encode(run), live._encode(expected))

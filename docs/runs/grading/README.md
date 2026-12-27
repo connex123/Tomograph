@@ -1,5 +1,20 @@
 # Can a changed test hide a duplicate retry?
 
+## Lost VM removal replies and torn journals
+
+[Two live runs](template-disconnect-021.json) · [Tested revision](https://github.com/connex123/Tomograph/commit/2be71a6cd289c200a2c11ae52666c1055b17b63d) · [Reproduction instructions](../../../adapters/virtax/README.md#lose-the-removal-reply-and-check-torn-journals)
+
+The earlier [cleanup tests](#interrupted-cleanup-after-a-grading-crash) killed a writer after Virtax acknowledged a removal. Here the driver sent a single Machine.Remove and discarded the reply on the pinned connection as soon as response data arrived. The RPC client saw a transport error. The controller left the original dispatch pending until fresh observations established that the stopped VM had disappeared.
+
+| Grading interruption | Trials recorded | Journal writers | Provider operations | Recovered receipts | Damaged copies rejected |
+|---|---:|---:|---:|---:|---:|
+| First pair, before recording repair | 1 | 3 | 12 | 1 | 4 |
+| Second pair, after recording original | 4 | 3 | 22 | 1 | 4 |
+
+Both jobs retained one VM and three disks at reconciliation. Two CLI reads and two matching SDK inventories established the remaining resource identities. The completed journals matched the [single-crash operation counts](#hard-crashes-with-two-active-grading-vms). No deletion was redispatched. No verdict was produced. Both jobs ended with two empty CLI inventories.
+
+For each pending job, the controller first validated an intact SQLite backup and JSONL copy. It then tested a partial last record, missing final newline, missing last record and a SQLite file truncated to half its size. All eight negative checks rejected the damaged evidence. Only the original journal could authorize cleanup. This tests refusal on disposable copies. It does not demonstrate power-loss durability, repair a damaged original or establish recovery when the target remains present.
+
 ## Interrupted VM stops
 
 [Live run summaries](template-stop-021.json) · [Tested revision](https://github.com/connex123/Tomograph/commit/6a3c8ec661ddaa4a766d58edd2b232daa9074e31) · [Operator instructions](../../../adapters/virtax/README.md#resume-interrupted-template-cleanup)

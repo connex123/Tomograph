@@ -1,0 +1,67 @@
+{
+  "revision": "2be71a6cd289c200a2c11ae52666c1055b17b63d",
+  "driver_sha256": "b9791f1c0b443da5463d52fe5c6c1f4872154e032b22314193f33fc02a4900d5",
+  "grader_sha256": "d20a2310f386338872a530154f5468692b74aa0362fbb531014905513a64d472",
+  "scanner_sha256": "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744",
+  "schema": "tomo.template-disconnect.v1",
+  "runs": [
+    {
+      "cleanup_events": 4,
+      "recovered_receipts": 1,
+      "cut": 17,
+      "job": "f8fb338621e6b51f7d2e0041348a4a3c8cccf9369393c7a41094f81ee12c0df8",
+      "seed": 2185029208,
+      "ledger": {
+        "events": 33,
+        "operations": 12,
+        "generations": 3,
+        "machines": 2,
+        "disks": 3,
+        "points": 0
+      },
+      "recorded_trials": 1,
+      "retained_machines": 1,
+      "retained_disks": 3,
+      "cli_empty_reads": 2,
+      "status": "aborted",
+      "verdict": null,
+      "response_data_dropped": true,
+      "refused": [
+        "partial_record",
+        "missing_newline",
+        "missing_record",
+        "truncated_sqlite"
+      ],
+      "sigkill": true
+    },
+    {
+      "cleanup_events": 4,
+      "recovered_receipts": 1,
+      "cut": 44,
+      "job": "71fc6fc0e9355be90c5a1d3ac51876d38f53c2e38f2dcf8408dc4db5dbaebc5c",
+      "seed": 2185029208,
+      "ledger": {
+        "events": 60,
+        "operations": 22,
+        "generations": 3,
+        "machines": 4,
+        "disks": 5,
+        "points": 0
+      },
+      "recorded_trials": 4,
+      "retained_machines": 1,
+      "retained_disks": 3,
+      "cli_empty_reads": 2,
+      "status": "aborted",
+      "verdict": null,
+      "response_data_dropped": true,
+      "refused": [
+        "partial_record",
+        "missing_newline",
+        "missing_record",
+        "truncated_sqlite"
+      ],
+      "sigkill": true
+    }
+  ]
+}

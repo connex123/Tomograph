@@ -2,11 +2,11 @@
 
 **[Open the offline judge walkthrough](docs/demo/index.html)** · [Demo guide](docs/demo/) · [Resource admission trials](docs/runs/admission/)
 
-[Virtax 0.1.21 qualification and storage comparison](docs/runs/virtax-021/) · [Live Inspector checkpoint comparison](docs/runs/inspection/) · [Isolated grading and tamper controls](docs/runs/grading/#isolated-grading-on-virtax-0121) · [Seeded benchmarks](docs/runs/grading/#seeded-workloads-and-timing) · [Two-VM grading results](docs/runs/grading/#two-vm-template-grading) · [Double-crash recovery](docs/runs/grading/#interrupted-vm-stops)
+[Virtax 0.1.21 qualification and storage comparison](docs/runs/virtax-021/) · [Live Inspector checkpoint comparison](docs/runs/inspection/) · [Isolated grading and tamper controls](docs/runs/grading/#isolated-grading-on-virtax-0121) · [Seeded benchmarks](docs/runs/grading/#seeded-workloads-and-timing) · [Two-VM grading results](docs/runs/grading/#two-vm-template-grading) · [Double-crash recovery](docs/runs/grading/#interrupted-vm-stops) · [Lost removal replies](docs/runs/grading/#lost-vm-removal-replies-and-torn-journals)
 
 [Rust worker results and reset control](docs/runs/proof/) · [Reproduce on Virtax](adapters/virtax/PROOF.md)
 
-**[Engineering audit and release blockers](docs/implementation/audit.md)**
+**[Engineering audit and release blockers](docs/implementation/audit.md)** · [Plan review](docs/implementation/plan-review.md) · [35-ticket assessment](docs/implementation/ticket-review.md)
 
 [Live operator console](scripts/operator.md) · [Live Rust proof and reset via HTTP](docs/runs/operator/) · [Earlier API experiments](docs/runs/operator/#earlier-four-experiment-run)
 
