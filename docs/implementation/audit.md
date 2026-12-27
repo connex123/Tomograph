@@ -1,5 +1,7 @@
 # Engineering audit · release blocked
 
+**G5 pair retirement at 1e6c3ca.** [Three timed comparisons and one cancellation](../runs/grading/#two-vm-template-grading) kept grading within two VMs and three disks. Time savings versus fresh imports ranged from 28.0% to 34.8%. Live cancellation ended with an empty inventory and no verdict. A local SIGKILL test covers controller recovery after all journals close. Seeded recovery with active resources remains open. Fresh grading remains the default.
+
 **G5 template comparison at df91c0f.** [Three paired jobs](../runs/grading/#grading-from-a-clean-template) saved 30.6–32.2% of measured grading time across two pairs. All answers matched and 12 marker checks passed. Peak allocation doubled to four VMs plus a fifth disk for the template. Keep fresh grading as the default while testing earlier cleanup. Template trials require uninterrupted journals.
 
 **G5 seeded trials at ccde97a.** [Three fresh jobs](../runs/grading/#seeded-workloads-and-timing) exercised two pinned solutions on 27 case executions each. The repair passed all 27. The original failed 24. Test edits were rejected before execution. The first grader disk took a median 6.981 seconds to prepare. This experiment used fixed ordering on one host. Seeded grading currently requires uninterrupted journals. The recovery results below apply to the fixed profile.

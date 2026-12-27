@@ -336,3 +336,14 @@ python3 infra/test_grade_startup.py --root "$LAB_ROOT" --live-disposable "$LIVE"
 The command first cancels a separate job after the first pair has been retired. It checks for a cancellation record, confirmed template removal, empty inventory and absence of a verdict. This exercises cooperative cancellation. A process kill or interrupted removal still requires manual reconciliation.
 
 The timed comparison repeats the three published seeds. Version 2 removes both VMs and writable copies before the third copy. It requires a template-only inventory between pairs. The verifier counts allocations from intent through removal receipt and checks both cleanup windows. The ledger checker still reads version 1 traces, but the benchmark rejects their higher peak. Each fresh handoff authorizes one comparison with two independent grading lifecycles and one template lifecycle. Each template guest must create a new marker on its writable root before the candidate runs. The second template pair runs in reverse order. All four pairs must agree on the answers and decisions. The wrapper writes one private `comparison.json` per successful job and emits the aggregate JSON on stdout. Keep the private journals for inspection. An interrupted campaign is incomplete and requires inventory reconciliation before a new run.
+
+#### Recover a closed comparison
+
+If the controller died after the three successful driver reports, use the private job name printed at reservation. Keep the same CLI binary, scanner pin and lab endpoint. This command takes the exclusive lock, checks the two inspection controls, replays all three SQLite journals and reports, and requires two empty inventory reads. It never launches a guest or removes resources.
+
+```sh
+python3 infra/recover_grade_startup.py --root "$LAB_ROOT" --job "$JOB" \
+  --scanner-sha256 "$SCANNER_SHA256" --grader "$PWD/target/debug/tomo"
+```
+
+A missing comparison is published once with `recovered=true` and the two new inventory reads. An identical existing receipt is preserved. Conflicts, cancellations, partial journals and active resources block publication. This recovers one comparison only. It cannot resume an interrupted VM operation or supply missing benchmark samples.

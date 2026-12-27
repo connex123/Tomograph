@@ -1,5 +1,25 @@
 # Can a changed test hide a duplicate retry?
 
+## Two-VM template grading
+
+[Live measurements](bounded-021.json) · [Tested revision](https://github.com/connex123/Tomograph/commit/1e6c3caa0ba91ae7e9c75bf9dcbf9e59ebf3035f) · [Run on a dedicated lab](../../../adapters/virtax/README.md#compare-fresh-imports-with-a-clean-template)
+
+**The template path used at most two grading VMs and three disks.** It saved a median 7.919 seconds per two pairs against fresh imports in the same campaign. Both paths ran four sequential guest trials per seed on one dedicated Linux host running Virtax 0.1.21.
+
+| Seed | Template ran | Two fresh lifecycles | One template lifecycle | Reduction |
+|---|---|---:|---:|---:|
+| 2185029208 | First | 22.782 s | 14.862 s | 34.8% |
+| 1096460911 | Second | 22.890 s | 14.958 s | 34.7% |
+| 2219781459 | Third | 21.888 s | 15.754 s | 28.0% |
+
+Each lifecycle spans initial to final inventory, including import, guest execution and cleanup. Reductions use unrounded timestamps. The comparisons exclude the inspection controls, controller work between lifecycles and a separate cancellation drill. The earlier [four-VM experiment](#grading-from-a-clean-template) ran at a different time. These samples support a smaller peak allocation and a speedup over fresh imports on this host. They do not establish a speedup over the four-VM experiment or a reduction in EC2 billing.
+
+The driver retired both VMs and their writable disks in reverse order. It checked that only the never-booted template remained before allocating the second pair. A separate verifier counted each allocation from creation intent through removal receipt. The second pair ran in reverse candidate order. All 12 timed copy guests passed the marker check. Every pair matched the original seeded answers and decisions. All three timed jobs rejected edited tests before execution.
+
+**Cancellation and recovery have different limits.** In a fourth live job the driver acknowledged cancellation after the first pair, removed the template and confirmed an empty inventory. Its 34 events contained 12 completed operations and produced no verdict. A separate local test killed the controller before publication with completed fixture journals. [Comparison recovery](../../../infra/recover_grade_startup.py) reconstructed the receipt without a guest launch. An abrupt driver crash with resources still present requires manual reconciliation.
+
+Run `python3 -m unittest discover -s scripts -p test_grade_startup.py` after building the CLI to check both campaigns against the earlier seeded controls and recompute timings. The public files contain summaries and timestamps. The full allocation and cleanup journals remain private.
+
 ## Seeded workloads and timing
 
 [Live measurements](seeded-021.json) · [Tested revision](https://github.com/connex123/Tomograph/commit/ccde97a30df6261c4e08223520b5762d99f6ecc3) · [Repeat on an exclusive lab](../../../adapters/virtax/README.md#seeded-evaluation-and-timing)
@@ -25,7 +45,7 @@ These intervals include driver work, journal writes and guest communication betw
 
 ## Grading from a clean template
 
-[Recorded timings and answers](startup-021.json) · [Tested revision](https://github.com/connex123/Tomograph/commit/df91c0f67ffccc98a7442fbe8ad568e5f3fc3eab) · [Repeat the comparison](../../../adapters/virtax/README.md#compare-fresh-imports-with-a-clean-template)
+[Recorded timings and answers](startup-021.json) · [Tested revision](https://github.com/connex123/Tomograph/commit/df91c0f67ffccc98a7442fbe8ad568e5f3fc3eab) · [Original comparison instructions](https://github.com/connex123/Tomograph/blob/2a28a68/adapters/virtax/README.md#compare-fresh-imports-with-a-clean-template)
 
 **One never-booted template saved a median 6.453 seconds across two grading pairs.** Each row compares four sequential guest trials on the same Linux host running Virtax 0.1.21. The fresh path sums two independent grading lifecycles. The template path includes the initial import, four writable copies, VM startup, execution and teardown in a single lifecycle. Both measure from initial to final inventory observation and exclude inspection, host-side evaluation and gaps between lifecycles.
 
@@ -39,7 +59,7 @@ Deltas use unrounded microseconds. The median first import for a fresh pair took
 
 Each seed used a new handoff. The two fresh pairs ran original then repair. The template ran original, repair, repair, original. Every pair matched the earlier seeded answers and verdicts. All three edited-test controls were rejected before grading. Each of the 12 copy guests exclusively created and read back a marker on its root before running the fixture as UID 65534. This checks for inherited marker files only. It cannot establish general isolation.
 
-**Capacity tradeoff.** Earlier VMs stay alive through the final trial. The template path peaks at four VMs and five disks versus two VMs and two disks. Keep this experiment opt-in. The next comparison should retire each pair before allocating its successor and measure peak resource use. These three jobs on one exclusive host do not establish production throughput.
+**Capacity tradeoff.** Earlier VMs stay alive through the final trial. The template path peaks at four VMs and five disks versus two VMs and two disks. Keep this experiment opt-in. The [two-VM follow-up](#two-vm-template-grading) measures earlier retirement. These three jobs on one exclusive host do not establish production throughput.
 
 The public file retains one matching pair per seed and the timestamps for all nine grading lifecycles. Run `python3 -m unittest discover -s scripts -p test_grade_startup.py` after building the CLI to recompute the summary and compare against the earlier seeded records. Full journals stay private.
 
