@@ -65,7 +65,7 @@ def protocol(rows, expected, restart=None):
                 pending[i] = key
                 operations += 1
             else:
-                require(row["stage"] == "receipt" and pending.pop(op) == key, "orphan receipt")
+                require(row["stage"] == "receipt" and pending.pop(op, None) == key, "orphan receipt")
     require(not pending and operations == expected["operations"], "unsettled operations")
     inventory = events[0]["details"]
     token = ledger.hex_value(inventory["run_token"])

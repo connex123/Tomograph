@@ -1,6 +1,6 @@
 # From a restored sibling to its grade
 
-[Verify all 16 challenge replies and replay a recovered publication](review.md) in the follow-up experiment.
+[Recover two live grading VMs after SIGKILL](active.md) · [Verify all 16 challenge replies and replay a recovered publication](review.md) in the follow-up experiment.
 
 Revision `35e9737` ran on the dedicated Linux lab with Virtax 0.1.21, build `8c7846ee18fee6db`, rules 10. The [redacted recording](run.json) contains all 306 ordered events across three journals. Each journal starts and ends with two empty inventory reads.
 
@@ -39,4 +39,4 @@ Clocks restart for each journal. These measurements exclude host startup, compil
 
 ## Trust boundary
 
-This is one uninterrupted run with controlled fixture edits, one seed and a trusted host. The public replay verifies consistency and scoring. Provider IDs are replaced with per-journal aliases and run tokens are hashed. The private challenge bytes, provider records and SQLite databases are excluded. Replay cannot authenticate the host, recompute the private challenge responses or prove that an entirely fabricated replacement recording is genuine. This original recording used ephemeral challenges. The follow-up covers reviewer inputs and publication recovery. Interruptions during live operations and arbitrary submissions remain open.
+This is one uninterrupted run with controlled fixture edits, one seed and a trusted host. The public replay verifies consistency and scoring. Provider IDs are replaced with per-journal aliases and run tokens are hashed. The private challenge bytes, provider records and SQLite databases are excluded. Replay cannot authenticate the host, recompute the private challenge responses or prove that an entirely fabricated replacement recording is genuine. This original recording used ephemeral challenges. The follow-up covers reviewer inputs and publication recovery. A subsequent drill covers live graders after both trials. In-flight provider calls and arbitrary submissions remain open.

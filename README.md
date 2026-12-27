@@ -1,6 +1,6 @@
 # Tomograph
 
-**[Replay the live fork-to-grade experiment](docs/runs/branch-grade/)** · [Verify reviewer challenges and recovery](docs/runs/branch-grade/review.md)
+**[Replay the live fork-to-grade experiment](docs/runs/branch-grade/)** · [Verify reviewer challenges](docs/runs/branch-grade/review.md) · [Recover two live graders after SIGKILL](docs/runs/branch-grade/active.md)
 
 Original 1/9, repair 9/9, test edit rejected before execution.
 

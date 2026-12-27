@@ -61,6 +61,25 @@ class BranchGrade(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "challenge"):
             branch.replay(bundle, CLI, pair[::-1], pins)
 
+    def test_live_seeded_cleanup(self):
+        directory = Path(__file__).resolve().parents[1]/"docs/runs/branch-grade"
+        raw = (directory/"active.json").read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),
+                         "77898a8e079573dc96e1e08e366a79f19f2e3a8fd55eba8da9d7056843f5f616")
+        bundle = json.loads(raw, object_pairs_hook=branch.live.unique)
+        self.assertEqual(bundle["grade_restart"], dict(first_event=16, generation=2))
+        data = bytes.fromhex((directory/"active.hex").read_text())
+        pins = ("21607ea668593fed464d241f083b74b2d8289337707aadf30c9fdf839d7f9e38",
+                "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744")
+        result = branch.replay(bundle, CLI, (data[:32], data[32:]), pins)
+        self.assertEqual(result["challenge_replies_verified"], 16)
+        self.assertEqual([row["action"] for row in bundle["grade"][15:] if row["stage"] == "intent"],
+                         ["stop", "remove_machine"]*2 + ["remove_disk"]*2)
+        bundle["grade"][15] = deepcopy(bundle["grade"][14])
+        bundle["grade"][15]["elapsed_us"] = 0
+        with self.assertRaisesRegex(RuntimeError, "orphan receipt"):
+            branch.replay(bundle, CLI)
+
     def test_replay(self):
         raw = json.dumps(self.bundle)
         for private in ("private-", "frozen-", "machine-", fixtures.TOKEN, '"run_token": "' + "1"*32):

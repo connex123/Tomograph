@@ -1,12 +1,14 @@
 # Engineering audit · release blocked
 
-**Current decision.** Keep the live lab limited to trusted fixtures. The [integrated recording](../runs/branch-grade/) now connects the restored siblings to the inspected bytes and grades. Reviewers can supply both challenges. Recovery after an interruption during live operations remains open.
+**Current decision.** Keep the live lab limited to trusted fixtures. The [integrated recording](../runs/branch-grade/) now connects the restored siblings to the inspected bytes and grades. Reviewers can supply both challenges. Recovery now covers two retained graders after both answers are durable. Unknown outcomes during provider calls remain open.
 
 [Original and revised plan review](plan-review.md) · [Ticket-by-ticket findings](ticket-review.md) · [Release gates](roadmap.md)
 
 The review at `379beae` found 6 local deliverables, 3 scoped live demonstrations, 21 partial implementations and 5 open tickets. These labels describe component evidence. Each release gate retains its dependencies.
 
 ## Engineering evidence by revision
+
+**Retained grading VMs at `59bc533`.** The [integrated SIGKILL drill](../runs/branch-grade/active.md) interrupted the grading driver after event 15. Generation 2 recorded only cleanup and final inventory. Offline reconstruction matched the recovered bundle. This result covers the settled two-trial boundary. It does not cover an interruption during a trial, a lost provider reply or a second crash during cleanup.
 
 **Reviewer challenges and publication recovery at `5648b67`.** The [second integrated run](../runs/branch-grade/review.md) verified 16 replies against externally supplied inputs. After an injected process exit before bundle publication, two offline reconstructions produced identical bytes. This requires three closed journals and the original challenges. It gives no authority to retry an uncertain VM operation.
 
