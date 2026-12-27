@@ -199,3 +199,21 @@ class TemplateCrash(unittest.TestCase):
                     driver.assert_not_called()
                     self.assertEqual(reads.call_count, 5)
                 self.assertEqual(active.native_rows(self.work), prefix)
+
+    def test_published_stop_interruptions(self):
+        folder = Path(__file__).resolve().parents[1]/"docs/runs/grading"
+        evidence, prior = [json.loads((folder/name).read_bytes(), object_pairs_hook=live.unique)
+                           for name in ("template-stop-021.json", "active-template-021.json")]
+        self.assertEqual(evidence["schema"], "tomo.template-stop.v1")
+        for key in ("scanner_sha256", "grader_sha256"):
+            self.assertEqual(evidence[key], prior[key])
+        self.assertEqual(len({r["job"] for r in evidence["runs"]}), 4)
+        controls = {r["cut"]: r for r in prior["runs"]}
+        cases = [(17, 2, 2), (44, 3, 2), (43, 6, 1), (18, 7, 1)]
+        for run, (cut, delta, machines) in zip(evidence["runs"], cases, strict=True):
+            self.assertRegex(run["job"], r"^[a-f0-9]{64}$")
+            expected = deepcopy(controls[cut])
+            expected["ledger"]["generations"] = 3
+            expected.update(job=run["job"], cleanup_events=delta, cleanup_sigkill=True,
+                            recovered_receipts=int(delta % 2 == 0), retained_machines=machines)
+            self.assertEqual(live._encode(run), live._encode(expected))

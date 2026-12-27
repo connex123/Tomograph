@@ -1,6 +1,8 @@
 # Engineering audit · release blocked
 
-**G5 interrupted disposal at f8ce943.** [Six double interruptions](../runs/grading/#interrupted-cleanup-after-a-grading-crash) recovered three missing receipts after confirmed removals. No job repeated a removal dispatch or produced a verdict. The verifier checks three writers, the exact remaining inventory and final cleanup. Still-present targets, interrupted stop operations, torn journals and further crashes remain open.
+**G5 interrupted stops at 6a3c8ec.** [Four double interruptions](../runs/grading/#interrupted-vm-stops) recovered two missing stop receipts without repeating the stop or issuing a verdict. Both VM positions were exercised. Local tests cover delayed removals and reject persistent or reappearing targets. A running VM with a pending stop, a permanently present removal target, torn journals and a fourth writer remain outside the supported recovery paths.
+
+**G5 interrupted disposal at f8ce943.** [Six double interruptions](../runs/grading/#interrupted-cleanup-after-a-grading-crash) recovered three missing receipts after confirmed removals. No job repeated a removal dispatch or produced a verdict. The verifier checks three writers, the exact remaining inventory and final cleanup. The later stop drills cover interruptions around the two VM stop receipts.
 
 **G5 active template recovery at f59f5c9.** [Four live SIGKILL drills](../runs/grading/#hard-crashes-with-two-active-grading-vms) left both guests active at the final answer of either pair. Each recovery verified the retained resources, recorded an abort and completed cleanup without replay or a verdict. The first pair stayed retired in both second-pair drills. The later disposal campaign extends this coverage to selected removal boundaries.
 

@@ -1,0 +1,101 @@
+{
+  "revision": "6a3c8ec661ddaa4a766d58edd2b232daa9074e31",
+  "driver_sha256": "1c2abdb8b2d55f5f7dcd87a538a72402e6eedb230a5e9b51fd08233f9ffe1e32",
+  "grader_sha256": "d20a2310f386338872a530154f5468692b74aa0362fbb531014905513a64d472",
+  "scanner_sha256": "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744",
+  "schema": "tomo.template-stop.v1",
+  "runs": [
+    {
+      "cleanup_events": 2,
+      "recovered_receipts": 1,
+      "cut": 17,
+      "job": "dc6fb7da3fbeb07d2f5d7ac82fbd9641dafc759174c1003866be2bb735c84306",
+      "seed": 2185029208,
+      "ledger": {
+        "events": 33,
+        "operations": 12,
+        "generations": 3,
+        "machines": 2,
+        "disks": 3,
+        "points": 0
+      },
+      "recorded_trials": 1,
+      "retained_machines": 2,
+      "retained_disks": 3,
+      "cli_empty_reads": 2,
+      "status": "aborted",
+      "verdict": null,
+      "sigkill": true,
+      "cleanup_sigkill": true
+    },
+    {
+      "cleanup_events": 3,
+      "recovered_receipts": 0,
+      "cut": 44,
+      "job": "7204de486434c208c983867e764723ab753a401e204e5162145eba4cbfad4948",
+      "seed": 2185029208,
+      "ledger": {
+        "events": 60,
+        "operations": 22,
+        "generations": 3,
+        "machines": 4,
+        "disks": 5,
+        "points": 0
+      },
+      "recorded_trials": 4,
+      "retained_machines": 2,
+      "retained_disks": 3,
+      "cli_empty_reads": 2,
+      "status": "aborted",
+      "verdict": null,
+      "sigkill": true,
+      "cleanup_sigkill": true
+    },
+    {
+      "cleanup_events": 6,
+      "recovered_receipts": 1,
+      "cut": 43,
+      "job": "33cbd6581899291fb82e02269816396501cce30a08301eda035fba44b0223bfa",
+      "seed": 2185029208,
+      "ledger": {
+        "events": 59,
+        "operations": 22,
+        "generations": 3,
+        "machines": 4,
+        "disks": 5,
+        "points": 0
+      },
+      "recorded_trials": 3,
+      "retained_machines": 1,
+      "retained_disks": 3,
+      "cli_empty_reads": 2,
+      "status": "aborted",
+      "verdict": null,
+      "sigkill": true,
+      "cleanup_sigkill": true
+    },
+    {
+      "cleanup_events": 7,
+      "recovered_receipts": 0,
+      "cut": 18,
+      "job": "526d9240d691da6e424740768bf7ca8d260f08b81ae6ddcd8e8e7f72cf9a1713",
+      "seed": 2185029208,
+      "ledger": {
+        "events": 34,
+        "operations": 12,
+        "generations": 3,
+        "machines": 2,
+        "disks": 3,
+        "points": 0
+      },
+      "recorded_trials": 2,
+      "retained_machines": 1,
+      "retained_disks": 3,
+      "cli_empty_reads": 2,
+      "status": "aborted",
+      "verdict": null,
+      "sigkill": true,
+      "cleanup_sigkill": true
+    }
+  ]
+}

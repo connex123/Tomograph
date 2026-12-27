@@ -1,5 +1,22 @@
 # Can a changed test hide a duplicate retry?
 
+## Interrupted VM stops
+
+[Live run summaries](template-stop-021.json) · [Tested revision](https://github.com/connex123/Tomograph/commit/6a3c8ec661ddaa4a766d58edd2b232daa9074e31) · [Operator instructions](../../../adapters/virtax/README.md#resume-interrupted-template-cleanup)
+
+Each of four jobs killed the grading driver with two guests active. The recovery process stopped a guest, waited for Virtax to acknowledge the stop, then died by SIGKILL immediately before or after journaling the receipt. The final writer found the stopped machine still present. Cleanup runs in reverse launch order, so the second VM stops first.
+
+| VM stopped | Receipt at second crash | Grading events | Cleanup events | Remaining VMs / disks | Stop receipts reconstructed |
+|---|---|---:|---:|---:|---:|
+| Second | Missing | 17 | 2 | 2 / 3 | 1 |
+| Second | Recorded | 44 | 3 | 2 / 3 | 0 |
+| First | Missing | 43 | 6 | 1 / 3 | 1 |
+| First | Recorded | 18 | 7 | 1 / 3 | 0 |
+
+The third writer required two matching SDK inventories. The VM identity, boot disk and labels had to match, both phase fields had to show stopped, and Virtax had to release the worker. The driver checked the VM again before removal. Each completed journal had the same operation count as the corresponding [single interruption](#hard-crashes-with-two-active-grading-vms). No stop was repeated. Two final CLI reads confirmed empty inventories for every job. All four verdicts were withheld.
+
+The live drills used one exclusive Virtax 0.1.21 lab and seed 2185029208. They exercised stops that had already succeeded. Separate [local tests](../../../scripts/test_grade_template_crash.py) simulated delayed removal, persistent targets and reappearance. A pending deletion may wait for the exact target to disappear. A persistent target leaves the journal open for reconciliation. These checks cannot resolve a permanently running VM or prove that a pending request never reached Virtax.
+
 ## Interrupted cleanup after a grading crash
 
 [Six live runs](template-disposal-021.json) · [Tested revision](https://github.com/connex123/Tomograph/commit/f8ce943c20798a55be8aef2ab95dcbea59d02f3e) · [Reproduction and recovery](../../../adapters/virtax/README.md#resume-interrupted-template-cleanup)
@@ -17,7 +34,7 @@ Each job killed the grading driver with two VMs active, then killed the cleanup 
 
 The third writer checked both earlier journal segments and the remaining resource identities. When a removal receipt was missing, two CLI checks and two SDK reads had to agree that the target was absent and the remaining inventory matched. Recovery closed the existing dispatch. The verified journals contained the same operation counts as [single interruptions](#hard-crashes-with-two-active-grading-vms) at the corresponding grading boundaries, with no repeated removal dispatch. Two final CLI reads per job confirmed empty inventories. No verdict was published.
 
-The live runs used one exclusive Virtax 0.1.21 host and seed 2185029208. The [summary test](../../../scripts/test_grade_template_crash.py) checks all six public records against the earlier campaign. The [ledger tests](../../../scripts/test_check_native_ledger.py) cover all 24 combinations locally. Raw journals stay private. These tests cover missing local receipts after successful removals. A still-present target, inconsistent snapshots, torn records or another crash during this final recovery require separate reconciliation.
+The live runs used one exclusive Virtax 0.1.21 host and seed 2185029208. The [summary test](../../../scripts/test_grade_template_crash.py) checks all six public records against the earlier campaign. The [ledger tests](../../../scripts/test_check_native_ledger.py) cover the 24 removal combinations and 16 stop combinations locally. Raw journals stay private. These tests cover missing local receipts after successful removals. A still-present target, inconsistent snapshots, torn records or another crash during this final recovery require separate reconciliation.
 
 ## Hard crashes with two active grading VMs
 
