@@ -287,6 +287,27 @@ def branch_inspection(tamper=False, secret=bytes(range(32))):
             + scans[65:69] + base[77:])
 
 
+def unfinished_branch(tamper=False, secret=bytes(range(32))):
+    """Abandon the first inspector before either file result is durable."""
+    rows = branch_inspection(tamper, secret)
+    guest = rows[67]["details"]
+    suffix = deepcopy(rows[56:])
+    # Preserve every reference into the original pair of sibling Points.
+    fresh = {guest[k]: "replacement-" + guest[k] for k in ("machine", "disk", "left", "right")}
+    for row in suffix:
+        for field, value in row["details"].items():
+            if isinstance(value, str) and value in fresh:
+                row["details"][field] = fresh[value]
+    retired = [dict(stage="observed", action="scan_abandoned", details=dict(machine=guest["machine"], round=1))]
+    for action in ("stop", "remove_machine"):
+        for stage in ("intent", "receipt"):
+            retired.append(dict(stage=stage, action=action, details=dict(machine=guest["machine"])))
+    for role in ("right", "left", "disk"):
+        for stage in ("intent", "receipt"):
+            retired.append(dict(stage=stage, action="remove_disk", details=dict(id=guest[role])))
+    return rows[:68] + retired + suffix
+
+
 def protected_pair(reverse=False):
     rows = trace("parallel", reverse)
     rows[19]["details"]["recovered"] = True
@@ -520,9 +541,9 @@ class Ledger(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_branch_prefix(self.path)
 
-    def test_first_inspector_prefix_requires_one_complete_original_scan(self):
+    def test_first_inspector_prefix_accepts_only_running_or_one_complete_scan(self):
         for n in range(60, 83):
-            if n != 69:
+            if n not in (68, 69):
                 with self.subTest(length=n):
                     self.write(branch_inspection()[:n])
                     with self.assertRaises(ValueError):
@@ -543,6 +564,79 @@ class Ledger(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify_branch_prefix(self.path)
                 self.write(rows, restart=70)
+                self.reject()
+
+    def test_unfinished_inspector_retired_before_replacement(self):
+        for tamper in (False, True):
+            rows = unfinished_branch(tamper)
+            self.write(rows[:68])
+            prefix = verify_branch_prefix(self.path)
+            self.assertEqual(prefix, rows[:68])
+            self.assertEqual(prefix[-1]["action"], "running")
+            self.reject()
+            self.write(rows, restart=69)
+            counts, verified, writers = verify_writers(self.path)
+            self.assertEqual(counts, dict(events=162, operations=58, generations=2,
+                                          machines=8, disks=14, points=3))
+            self.assertEqual(writers, [(1, 1), (69, 2)])
+            self.assertEqual(verified[:68], prefix)
+            self.assertEqual([i for i, row in enumerate(verified, 1) if row["action"] == "file_check"],
+                             [92, 105])
+            with self.assertRaises(ValueError):
+                verify_branch_prefix(self.path)
+
+    def test_unfinished_prefix_requires_original_writer_and_lineage(self):
+        self.write(unfinished_branch()[:68], restart=57)
+        with self.assertRaises(ValueError):
+            verify_branch_prefix(self.path)
+        for index, key, value in (
+            (59, "source", "private-f"), (62, "source", "frozen-0"),
+            (65, "left", "disk-right"), (67, "nics", False), (67, "machine", "private-m-a"),
+        ):
+            with self.subTest(index=index, key=key):
+                rows = unfinished_branch()[:68]
+                rows[index]["details"][key] = value
+                self.write(rows)
+                with self.assertRaises(ValueError):
+                    verify_branch_prefix(self.path)
+
+    def test_abandoned_inspector_requires_exact_retirement(self):
+        for restart in (None, 57, 68, 70, 80):
+            with self.subTest(restart=restart):
+                self.write(unfinished_branch(), restart=restart)
+                self.reject()
+        for start in (69, 71, 73, 75, 77):
+            with self.subTest(missing_action_at=start):
+                rows = unfinished_branch()
+                del rows[start:start+2]
+                self.write(rows, restart=69)
+                self.reject()
+        for index, key, value in (
+            (68, "round", True), (68, "machine", "private-m-a"), (68, "passed", False),
+            (69, "machine", "private-m-a"), (72, "machine", "private-m-b"),
+            (74, "id", "disk-left"), (76, "id", "disk-inspector"), (78, "id", "disk-right"),
+            (82, "source", "private-f"), (85, "source", "frozen-0"),
+        ):
+            with self.subTest(index=index, field=key):
+                rows = unfinished_branch()
+                rows[index]["details"][key] = value
+                self.write(rows, restart=69)
+                self.reject()
+        rows = unfinished_branch()
+        rows[104]["details"]["files"]["left"]["bytes_read"] += 1
+        self.write(rows, restart=69)
+        self.reject()
+
+    def test_reusing_any_abandoned_id_fails_even_with_consistent_receipts(self):
+        for key in ("machine", "disk", "left", "right"):
+            with self.subTest(key=key):
+                rows = unfinished_branch()
+                value = rows[67]["details"][key]
+                for row in rows[79:]:
+                    for field, token in row["details"].items():
+                        if token == "replacement-" + value:
+                            row["details"][field] = value
+                self.write(rows, restart=69)
                 self.reject()
 
     def test_resumed_second_scan_must_agree_with_original(self):

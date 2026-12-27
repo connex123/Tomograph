@@ -458,6 +458,17 @@ impl Native {
         Ok((ledger, missing))
     }
 
+    pub(super) fn admit_retirement(&self) -> Result<()> {
+        if !self.settled()
+            || self.next != 69
+            || self.run.generation() < 2
+            || self.restore_dispatches()? != 3
+        {
+            return Err("invalid unfinished scan ledger".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn admit_branch(&self, refuse: bool) -> Result<()> {
         // No pending platform mutation does not imply a completed scan.
         // Admit only after the captures or the first durable file check.
@@ -632,6 +643,34 @@ mod tests {
                     assert!(events.iter().all(|e| e.generation != 2));
                 });
             }
+        }
+    }
+
+    #[test]
+    fn only_a_new_writer_can_abandon_the_unfinished_scan() {
+        let bundle: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/branch-grade/inspection.json"
+        ))
+        .unwrap();
+        for arm in ["positive", "negative"] {
+            let rows = bundle[arm].as_array().unwrap();
+            with_ledger(|mut n, f, db, log, id| {
+                for row in &rows[1..68] {
+                    n.record(f, row.clone()).unwrap();
+                }
+                assert!(n.admit_retirement().is_err());
+                drop(n);
+                let raw = fs::read_to_string(log).unwrap();
+                let mut retry = Native::at(db, id, "endpoint", Some(&raw)).unwrap();
+                assert!(retry.admit_branch(false).is_err());
+                retry.admit_retirement().unwrap();
+                retry.record(f,json!({"stage":"observed","action":"scan_abandoned","details":{"machine":rows[67]["details"]["machine"],"round":1}})).unwrap();
+                assert!(retry.admit_retirement().is_err());
+                drop(retry);
+                let suffix = fs::read_to_string(log).unwrap();
+                assert!(suffix.starts_with(&raw));
+                assert!(Native::at(db, id, "endpoint", Some(&suffix)).is_err());
+            });
         }
     }
 

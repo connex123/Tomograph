@@ -26,6 +26,13 @@ RECOVERED = "tomo.branch-grade.v2"
 RECONCILED = "tomo.branch-grade.v3"
 RESUMED = "tomo.branch-grade.v4"
 INSPECTED = "tomo.branch-grade.v5"
+REPLACED = "tomo.branch-grade.v6"
+# A stopped and retired first inspector adds 12 launch events, one
+# abandonment, and five pairs of lifecycle intents and receipts.
+REPLACEMENT = dict(events=162, operations=58, generations=1, machines=8, disks=14, points=3)
+BOUNDARIES = {56: ("branch", "tomo.capture-interrupted.v1"),
+              68: ("scan", "tomo.scan-interrupted.v1"),
+              69: ("inspection", "tomo.inspection-interrupted.v1")}
 BRANCH = dict(events=139, operations=49, generations=1, machines=7, disks=11, points=3)
 GRADE = dict(events=28, operations=10, generations=1, machines=2, disks=2, points=0)
 
@@ -146,7 +153,9 @@ def collect_arm(work, secret, expected, snapshot=None):
         require(bench.compact(rows[:len(prefix)]) == bench.compact(prefix)
                 and writers == [(1, 1), (len(prefix) + 1, fence + 1)],
                 "capture evidence changed or unexpected writer generation")
-    require([i for i, _ in writers] in ([1], [1, 57], [1, 70]) and writers[-1][1] == counts["generations"],
+    transitions = [i for i, _ in writers]
+    require((transitions == [1, 69] if len(rows) == REPLACEMENT["events"]
+             else transitions in ([1], [1, 57], [1, 70])) and writers[-1][1] == counts["generations"],
             "invalid inspection restart")
     public = checked_report(work, counts, rows, secret)
     check_pins(public, expected)
@@ -163,7 +172,8 @@ def collect(work, secret=None):
 
 
 def checked_report(work, counts, rows, secret):
-    expected = GRADE if secret is None else dict(BRANCH, generations=counts["generations"])
+    schedule = REPLACEMENT if len(rows) == REPLACEMENT["events"] else BRANCH
+    expected = GRADE if secret is None else dict(schedule, generations=counts["generations"])
     require(counts == expected, "wrong private lifecycle")
     if secret is None:
         wanted = dict(schema="tomo.grade.v2", trials=details(rows, "grade_trial"), inventory_empty=True)
@@ -186,9 +196,10 @@ def public_rows(rows):
 
 
 def restart_index(rows):
-    require(len(rows) == BRANCH["events"], "invalid arm length")
+    require(len(rows) in (BRANCH["events"], REPLACEMENT["events"]), "invalid arm length")
     markers = [i for i, row in enumerate(rows) if "writer_generation" in row]
-    require(markers in ([], [56], [69]), "invalid branch restart")
+    require(markers == [68] if len(rows) == REPLACEMENT["events"] else markers in ([], [56], [69]),
+            "invalid branch restart")
     return markers[0] if markers else None
 
 
@@ -200,11 +211,13 @@ def arm_protocol(rows):
     events[index] = dict(rows[index])
     generation = events[index].pop("writer_generation")
     require(type(generation) is int and 2 <= generation < 2**63, "invalid inspection writer")
-    return protocol(events, BRANCH, restart=index+1)
+    return protocol(events, REPLACEMENT if index == 68 else BRANCH, restart=index+1)
 
 
 def resumed_schema(arms):
     starts = {restart_index(rows) for rows in arms}
+    if 68 in starts:
+        return REPLACED
     if 69 in starts:
         return INSPECTED
     return RESUMED if 56 in starts else None
@@ -227,7 +240,10 @@ def admit(positive, negative, grader):
         report = dict(schema="tomo.files.v2", rounds=details(rows, "file_check"))
         # Only the final sibling Points feed the two inspectors.
         ancestor = next(i for i, row in enumerate(rows) if row["action"] == "point_ready")
-        bindings.append(live._handoff(dict(report=report), rows[ancestor+1:]))
+        # Drop the abandoned inspector from file selection only. The digest
+        # below still commits to every dispatch, receipt and writer change.
+        sources = rows[ancestor+1:56] + rows[79:] if restart_index(rows) == 68 else rows[ancestor+1:]
+        bindings.append(live._handoff(dict(report=report), sources))
     handoff, control = bindings
     handoff.update(schema="tomo.branch-handoff.v1",
                    history_sha256=live._digest(bench.compact([positive, negative])))
@@ -350,10 +366,15 @@ def verified_prefix(path, secret, expected, name):
 def run(args, challenges):
     check_only = getattr(args, "check_only", False)
     refuse = getattr(args, "refuse_inspection", False)
+    retire = getattr(args, "retire_inspector", False)
+    cuts = [n for n, requested in ((56, args.interrupt_capture), (68, getattr(args, "interrupt_scan", False)),
+                                   (69, args.interrupt_inspection)) if requested]
+    require(len(cuts) <= 1, "choose one interruption boundary")
+    if retire:
+        require(args.resume_capture and not (check_only or refuse), "retirement requires an explicit resume")
     if check_only or refuse:
         require(not (check_only and refuse), "cannot inject during a read-only check")
-        require(args.resume_capture and not (args.interrupt_inspection or args.interrupt_capture
-                                             or args.interrupt_grade), "check requires a pending capture")
+        require(args.resume_capture and not (cuts or args.interrupt_grade), "check requires a pending capture")
     root = args.root.resolve(strict=True)
     live.private(root, directory=True)
     env = live.cli_env()
@@ -387,6 +408,9 @@ def run(args, challenges):
                 prefix, fence = snapshot
                 if refuse:
                     require(len(prefix) == 69 and fence == 1, "refusal requires first inspection restart")
+                if not check_only:
+                    require(retire == (len(prefix) == 68),
+                            "--retire-inspector required exclusively for an unfinished scan")
 
                 def recheck(generation):
                     require(os.path.samestat(os.fstat(lock.fileno()), lock_path.lstat())
@@ -408,18 +432,18 @@ def run(args, challenges):
                     return dict(schema="tomo.capture-check.v1", arm=name, events=len(prefix),
                                 generation=fence, next_generation=fence+1, inventory_reads=2,
                                 challenge_replies_verified=8, published=False)
-                flag = "--resume-inspection-" if len(prefix) == 69 else "--resume-branch-"
+                flag = "--resume-" + BOUNDARIES[len(prefix)][0] + "-"
                 branch_capture.drive(path, lock, env, [binary, flag+side, *artifacts],
                                      secret, prior)
                 pending = None
             elif pending is None:
                 path.mkdir(mode=0o700)
-                if args.interrupt_capture or args.interrupt_inspection:
-                    flag = "--interrupt-inspection-" if args.interrupt_inspection else "--interrupt-branch-"
+                if cuts:
+                    stage, schema = BOUNDARIES[cuts[0]]
+                    flag = "--interrupt-" + stage + "-"
                     branch_capture.drive(path, lock, env, [binary, flag+side, *artifacts], secret)
                     prefix, _ = verified_prefix(path, secret, expected, name)
-                    require(len(prefix) == (69 if args.interrupt_inspection else 56), "wrong interruption")
-                    schema = "tomo.inspection-interrupted.v1" if args.interrupt_inspection else "tomo.capture-interrupted.v1"
+                    require(len(prefix) == cuts[0], "wrong interruption")
                     return dict(schema=schema, arm=name, published=False)
                 live.execute(root, lock, env, [binary, "--live-branch-"+side, *artifacts],
                              secret, work=path)
@@ -454,7 +478,10 @@ def main():
                         help="verify pending capture evidence and CLI inventory without starting a driver")
     parser.add_argument("--refuse-inspection", action="store_true",
                         help="fault drill refusing the first inspection restart, leaving resources running")
+    parser.add_argument("--retire-inspector", action="store_true",
+                        help="retire the interrupted inspector and its disks, then run two fresh inspections")
     cut = parser.add_mutually_exclusive_group()
+    cut.add_argument("--interrupt-scan", action="store_true", help="kill during the first inspection")
     cut.add_argument("--interrupt-inspection", action="store_true", help="kill after the next first scan")
     cut.add_argument("--interrupt-capture", action="store_true", help="kill after the next sibling pair")
     parser.add_argument("--driver", type=Path, help="same live driver for --resume-grade")
@@ -470,12 +497,14 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     args.grader = args.grader.resolve(strict=True)
-    if args.refuse_inspection and (not args.resume_capture or args.check_only
-                                    or args.interrupt_capture or args.interrupt_inspection):
+    interrupt = args.interrupt_capture or args.interrupt_inspection or args.interrupt_scan
+    if args.retire_inspector and (not args.resume_capture or args.check_only or args.refuse_inspection):
+        parser.error("--retire-inspector requires --resume-capture without --check-only or --refuse-inspection")
+    if args.refuse_inspection and (not args.resume_capture or args.check_only or interrupt):
         parser.error("--refuse-inspection requires --resume-capture without check or interruption flags")
-    if args.check_only and (not args.resume_capture or args.interrupt_capture or args.interrupt_inspection):
+    if args.check_only and (not args.resume_capture or interrupt):
         parser.error("--check-only requires --resume-capture without interruption flags")
-    if args.resume_capture is not None or args.interrupt_capture or args.interrupt_inspection:
+    if args.resume_capture is not None or interrupt:
         if not args.live_disposable or not args.review_stdin or args.interrupt_grade:
             parser.error("capture recovery requires --live-disposable and --review-stdin without --interrupt-grade")
     if args.disconnect_removal and args.resume_grade is None:

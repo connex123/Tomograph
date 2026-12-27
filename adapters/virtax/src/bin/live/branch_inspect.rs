@@ -27,13 +27,58 @@ pub(super) struct FirstInspector<'a> {
     // Provider disk order for cleanup must be boot, left, right, irrespective
     // of the device names assigned inside the guest or the API list order.
     pub disks: [&'a str; 3],
-    pub copy_sizes: [u64; 2],
-    boot_size: u64,
+    // Event 68 records only the running machine. Sizes from the guest
+    // exist only if event 69 was committed.
+    sampled: Option<[u64; 3]>,
 }
 
 impl FirstInspector<'_> {
-    fn sizes(&self) -> [u64; 3] {
-        [self.boot_size, self.copy_sizes[0], self.copy_sizes[1]]
+    pub fn copy_sizes(&self) -> Option<[u64; 2]> {
+        self.sampled.map(|[_, left, right]| [left, right])
+    }
+
+    fn sample(check: &Value) -> Result<[u64; 3]> {
+        if check["stage"] != "observed"
+            || check["action"] != "file_check"
+            || check["details"]["round"] != 1
+        {
+            return Err(INVALID.into());
+        }
+        let attachment = &check["details"]["attachment"];
+        let [before, after] = attachment["readings"]
+            .as_array()
+            .map(Vec::as_slice)
+            .ok_or(INVALID)?
+        else {
+            return Err(INVALID.into());
+        };
+        let [left, right]: [u64; 2] =
+            serde_json::from_value(attachment["expected_copy_bytes"].clone())
+                .map_err(|_| INVALID)?;
+        let sizes = [
+            before["boot"]["bytes"].as_u64().ok_or(INVALID)?,
+            left,
+            right,
+        ];
+        if before != after
+            || sizes.contains(&0)
+            || before["left"]["bytes"] != left
+            || before["right"]["bytes"] != right
+        {
+            return Err(INVALID.into());
+        }
+        Ok(sizes)
+    }
+
+    fn sizes_match(&self, sources: [&str; 2], actual: &BTreeMap<&str, u64>) -> bool {
+        let [Some(boot), Some(left), Some(right)] = self.disks.map(|id| actual.get(id).copied())
+        else {
+            return false;
+        };
+        let sizes = [boot, left, right];
+        !sizes.contains(&0)
+            && sources.map(|id| actual.get(id).copied()) == [Some(left), Some(right)]
+            && self.sampled.is_none_or(|saved| saved == sizes)
     }
 }
 
@@ -77,7 +122,7 @@ fn slots<'a>(expected: &[&str], actual: impl Iterator<Item = &'a str>) -> Result
 
 impl<'a> Expected<'a> {
     pub fn from_trace(trace: &'a [Value]) -> Result<Self> {
-        if !matches!(trace.len(), 56 | 69) {
+        if !matches!(trace.len(), 56 | 68 | 69) {
             return Err(INVALID.into());
         }
         let token = trace[0]["details"]["run_token"].as_str().ok_or(INVALID)?;
@@ -120,39 +165,21 @@ impl<'a> Expected<'a> {
             }
             points[slot] = (id(index, "point")?, id(index, "frozen_boot")?);
         }
-        let inspector = if trace.len() == 69 {
+        let inspector = if trace.len() >= 68 {
             let running = &trace[67];
-            let check = &trace[68];
             if running["stage"] != "observed"
                 || running["action"] != "running"
                 || running["details"]["role"] != "inspector"
                 || running["details"]["nics"] != 0
-                || check["stage"] != "observed"
-                || check["action"] != "file_check"
-                || check["details"]["round"] != 1
             {
                 return Err(INVALID.into());
             }
-            let attachment = &check["details"]["attachment"];
-            let [before, after] = attachment["readings"]
-                .as_array()
-                .map(Vec::as_slice)
-                .ok_or(INVALID)?
-            else {
-                return Err(INVALID.into());
-            };
             let first = FirstInspector {
                 id: id(67, "machine")?,
                 disks: [id(67, "disk")?, id(67, "left")?, id(67, "right")?],
-                copy_sizes: serde_json::from_value(attachment["expected_copy_bytes"].clone())
-                    .map_err(|_| INVALID)?,
-                boot_size: before["boot"]["bytes"].as_u64().ok_or(INVALID)?,
+                sampled: trace.get(68).map(FirstInspector::sample).transpose()?,
             };
-            if before != after
-                || first.sizes().contains(&0)
-                || before["left"]["bytes"] != first.copy_sizes[0]
-                || before["right"]["bytes"] != first.copy_sizes[1]
-                || trace[59]["details"]["source"] != points[1].1
+            if trace[59]["details"]["source"] != points[1].1
                 || trace[62]["details"]["source"] != points[2].1
                 || [58, 61, 64]
                     .into_iter()
@@ -215,40 +242,28 @@ impl<'a> Expected<'a> {
     fn disks_match(&self, disks: &[Disk]) -> bool {
         let mut expected = BTreeMap::new();
         for ((_, boot), role) in self.machines.into_iter().zip(PROOF_ROLES) {
-            expected.insert(boot, (Some(role), None));
+            expected.insert(boot, Some(role));
         }
         // Frozen disks are identified by the boot entry of an owned Point.
-        // The left and right frozen boots and their respective copies must
-        // still have the exact sizes measured by the first Inspector.
-        let [origin, left, right] = self.points;
-        expected.insert(origin.1, (None, None));
-        expected.insert(
-            left.1,
-            (None, self.inspector.as_ref().map(|i| i.copy_sizes[0])),
-        );
-        expected.insert(
-            right.1,
-            (None, self.inspector.as_ref().map(|i| i.copy_sizes[1])),
-        );
+        for (_, frozen) in self.points {
+            expected.insert(frozen, None);
+        }
         if let Some(first) = &self.inspector {
-            for ((id, size), role) in
-                first
-                    .disks
-                    .into_iter()
-                    .zip(first.sizes())
-                    .zip(["inspector", "left", "right"])
-            {
-                expected.insert(id, (Some(role), Some(size)));
+            for (id, role) in first.disks.into_iter().zip(["inspector", "left", "right"]) {
+                expected.insert(id, Some(role));
             }
         }
+        let mut sizes = BTreeMap::new();
         for disk in disks {
-            let Some((role, size)) = expected.remove(disk.id.as_str()) else {
+            let Some(role) = expected.remove(disk.id.as_str()) else {
+                return false;
+            };
+            let Ok(size) = u64::try_from(disk.size.whole()) else {
                 return false;
             };
             if disk.doubtful.is_some()
                 || !matches!(disk.state, DiskState::Ready)
-                || disk.size.whole() == 0
-                || size.is_some_and(|n| disk.size.whole() != u128::from(n))
+                || size == 0
                 || disk.frozen != role.is_none()
                 || role.is_some_and(|r| {
                     disk.name != format!("tomo-{r}") || !owns(&disk.labels, self.token, r)
@@ -256,8 +271,13 @@ impl<'a> Expected<'a> {
             {
                 return false;
             }
+            sizes.insert(disk.id.as_str(), size);
         }
         expected.is_empty()
+            && self
+                .inspector
+                .as_ref()
+                .is_none_or(|first| first.sizes_match([self.points[1].1, self.points[2].1], &sizes))
     }
 
     async fn read(&self, client: &Client) -> Result<Snapshot> {
@@ -373,8 +393,15 @@ mod tests {
             let first = graph.inspector.unwrap();
             assert_eq!(first.id, "r20");
             assert_eq!(first.disks, ["r17", "r18", "r19"]);
-            assert_eq!(first.sizes(), [10 * 1024 * 1024 * 1024; 3]);
-            assert!(Expected::from_trace(&rows[..68]).is_err());
+            assert_eq!(first.sampled, Some([10 * 1024 * 1024 * 1024; 3]));
+            let running = Expected::from_trace(&rows[..68])
+                .unwrap()
+                .inspector
+                .unwrap();
+            assert_eq!(running.id, first.id);
+            assert_eq!(running.disks, first.disks);
+            assert_eq!(running.copy_sizes(), None);
+            assert!(Expected::from_trace(&rows[..67]).is_err());
             assert!(Expected::from_trace(&rows[..70]).is_err());
             for (index, key, value) in [
                 (59, "source", json!("r04")),
@@ -390,10 +417,54 @@ mod tests {
                 let mut bad = prefix.to_vec();
                 bad[index]["details"][key] = value;
                 assert!(Expected::from_trace(&bad).is_err());
+                if index < 68 {
+                    assert!(Expected::from_trace(&bad[..68]).is_err());
+                }
             }
             let mut bad = prefix.to_vec();
             bad[68]["details"]["attachment"]["expected_copy_bytes"][1] = json!(4096);
             assert!(Expected::from_trace(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn retained_copies_match_their_own_frozen_sources_even_without_a_scan() {
+        let first = FirstInspector {
+            id: "inspector",
+            disks: ["boot", "left", "right"],
+            sampled: None,
+        };
+        let sources = ["a", "b"];
+        let sizes = BTreeMap::from([
+            ("boot", 4096),
+            ("left", 8192),
+            ("right", 16384),
+            ("a", 8192),
+            ("b", 16384),
+        ]);
+        assert!(first.sizes_match(sources, &sizes));
+        assert!(!first.sizes_match(["b", "a"], &sizes));
+        for disk in sizes.keys() {
+            let mut changed = sizes.clone();
+            changed.remove(disk);
+            assert!(!first.sizes_match(sources, &changed));
+            changed.insert(*disk, 0);
+            assert!(!first.sizes_match(sources, &changed));
+        }
+        let scanned = FirstInspector {
+            sampled: Some([4096, 8192, 16384]),
+            ..first
+        };
+        assert!(scanned.sizes_match(sources, &sizes));
+        for disk in ["boot", "left", "right"] {
+            let mut changed = sizes.clone();
+            changed.insert(disk, 32768);
+            if disk == "left" {
+                changed.insert("a", 32768);
+            } else if disk == "right" {
+                changed.insert("b", 32768);
+            }
+            assert!(!scanned.sizes_match(sources, &changed));
         }
     }
 

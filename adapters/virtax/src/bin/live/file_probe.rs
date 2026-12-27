@@ -140,8 +140,19 @@ fn check_lineage(trace: &[Value], id: &str, round: u8, branch: bool) -> Result<(
         2 => ("inspector2", ["left2", "right2"]),
         _ => return Err(bad.into()),
     };
+    // Retired attempts stay in the journal. Only select the new inspector
+    // receipts after the verified retirement, retaining the original Points.
+    let attempts = if branch
+        && trace
+            .get(68)
+            .is_some_and(|r| r["action"] == "scan_abandoned")
+    {
+        trace.get(79..).ok_or(bad)?
+    } else {
+        trace
+    };
     let one = |stage: &str, action: &str, label: &str| -> Result<&Value> {
-        let mut matches = trace.iter().filter(|e| {
+        let mut matches = attempts.iter().filter(|e| {
             e["stage"] == stage && e["action"] == action && e["details"]["role"] == label
         });
         let row = matches.next().ok_or(bad)?;
@@ -194,6 +205,45 @@ fn check_lineage(trace: &[Value], id: &str, round: u8, branch: bool) -> Result<(
         return Err(bad.into());
     }
     Ok(())
+}
+
+pub(super) async fn interrupt_scan<T>(lab: &Lab, id: &str, scanner: &[u8]) -> Result<T> {
+    use tokio_stream::StreamExt;
+    use virtax::{Typed, Written};
+    if !cfg!(feature = "fault-drills") || lab.trace.len() != 68 {
+        return Err("unexpected scan interruption".into());
+    }
+    check_lineage(&lab.trace, id, 1, true)?;
+    worker::install(lab, id, scanner.to_vec()).await?;
+    let sample = attachment::sample(lab, id).await?;
+    let disk = &sample["left"];
+    let path = format!("/dev/{}", disk["device"].as_str().ok_or("missing slot")?);
+    let size = disk["bytes"]
+        .as_u64()
+        .ok_or("missing disk size")?
+        .to_string();
+    let command = Exec::new([
+        "sh",
+        "-ec",
+        "ulimit -c 0; export TOMO_PAUSE_SCAN=after-superblock; exec /tomo-worker \"$@\"",
+        "scan",
+        &path,
+        "left",
+        &size,
+    ]);
+    let mut events = lab
+        .client
+        .machine(id)
+        .exec(
+            command.timeout(Duration::from_secs(75)),
+            tokio_stream::iter([Typed::End]),
+        )
+        .await
+        .map_err(|_| "guest scan rejected")?;
+    match events.next().await {
+        Some(Ok(Written::Output(bytes))) if bytes.as_slice() == b"!" => super::unsealed::kill(),
+        _ => Err("missing mid-scan pause signal".into()),
+    }
 }
 
 async fn inspect(

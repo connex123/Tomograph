@@ -396,10 +396,33 @@ class Lifecycle:
         for side, (source, test) in expected.items():
             entry = files[side]
             require(entry["scope"] == "task-v1" and entry["source"] == source and entry["test"] == test)
-        require(self.index == 69)
+        require(self.index == (92 if self.restart == 69 else 69))
         return first
 
+    def abandon_inspector(self, first_frozen):
+        # A running observation cannot establish whether a scanner is still
+        # active. Require the entire retirement before the next image import.
+        self.inspector(first_frozen, "")
+        require(self.index == 68)
+        machine = self.machines["inspector"]
+        self.exact("observed", "scan_abandoned", machine=machine, round=1)
+        self.remove("stop", machine=machine)
+        self.remove("remove_machine", machine=machine)
+        # Keep the original IDs in the lifetime counts and freshness set,
+        # freeing only their role names for the replacement inspector.
+        self.machines["abandoned"] = self.machines.pop("inspector")
+        self.retired_machines.add("abandoned")
+        for role in ("right", "left", "inspector"):
+            disk = self.disks.pop(role)
+            self.remove("remove_disk", id=disk)
+            name = "abandoned_" + role
+            self.disks[name] = disk
+            self.retired_disks.add(name)
+        require(self.index == 79)
+
     def branch_inspection(self, first_frozen, scanner, expected):
+        if self.restart == 69:
+            self.abandon_inspector(first_frozen)
         first = self.first_branch_scan(first_frozen, scanner, expected)
         self.inspector(first_frozen, "2")
         require(self.file_check(2) == first)
@@ -541,9 +564,8 @@ class Lifecycle:
         role = self.events[self.index]["details"].get("role")
         if role in ("gradeleft", "gradetemplate"):
             self.grade(inventory, template=role == "gradetemplate")
-        elif self.restart in (57, 70):
-            # Restart only before importing the first or second Inspector.
-            # Validate both scans together even across the writer transition.
+        elif self.restart in (57, 69, 70):
+            # Event 69 starts abandonment. Events 57 and 70 start imports.
             require(self.again is None)
             self.branch_inspection(*self.branch_prefix())
         elif self.restart:
@@ -709,10 +731,12 @@ def _verify(path, *, branch_prefix=False):
                 db, lines, protocol, token, branch_prefix=branch_prefix)
         lifecycle = Lifecycle(protocol, restart, again)
         if branch_prefix:
-            require(len(protocol) in (56, 69) and writers == [(1, 1)])
+            require(len(protocol) in (56, 68, 69) and writers == [(1, 1)])
             lifecycle.exact("observed", "inventory", **inventory)
             points = lifecycle.branch_prefix()
-            if len(protocol) == 69:
+            if len(protocol) == 68:
+                lifecycle.inspector(points[0], "")
+            elif len(protocol) == 69:
                 lifecycle.first_branch_scan(*points)
             require(lifecycle.index == len(protocol))
         else:
@@ -723,7 +747,7 @@ def _verify(path, *, branch_prefix=False):
 
 
 def verify_branch_prefix(path: Path) -> list:
-    """Check the settled 56- or 69-event prefix under the caller's exclusive lab lock."""
+    """Check the settled 56-, 68- or 69-event prefix under the caller's exclusive lab lock."""
     return branch_snapshot(path)[0]
 
 

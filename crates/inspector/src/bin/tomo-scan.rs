@@ -331,6 +331,20 @@ fn scan(file: File, size: u64) -> Result<Report> {
     {
         return Err("geometry");
     }
+    // Only the opt-in drill binary can pause inside an actual scan. The
+    // one-byte signal is never an inspection result, even on timeout.
+    #[cfg(feature = "fault-drills")]
+    if std::env::var_os("TOMO_PAUSE_SCAN").as_deref()
+        == Some(std::ffi::OsStr::new("after-superblock"))
+    {
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        out.write_all(b"!")
+            .and_then(|_| out.flush())
+            .map_err(|_| "signal")?;
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        return Err("interrupted");
+    }
     let block = 1024u64 << log;
     let descriptor = if flags & 0x80 != 0 {
         u64::from(le16(&sb, 254))

@@ -1,4 +1,4 @@
-"""Resume after sibling capture or the first verified inspection."""
+"""Resume after capture, an unfinished scan or the first verified inspection."""
 import os
 import signal
 import stat
@@ -53,7 +53,7 @@ def retained(rows, env):
     disks = sorted(r["details"]["disk"] for r in rows if r["action"] == "disk_ready")
     points = [r["details"] for r in rows if r["action"] == "point_ready"]
     frozen = [p["frozen_boot"] for p in points]
-    expected = {56: (5, 5, 3), 69: (6, 8, 3)}
+    expected = {56: (5, 5, 3), 68: (6, 8, 3), 69: (6, 8, 3)}
     require((len(machines), len(disks), len(points)) == expected.get(len(rows)), "wrong capture inventory")
     wanted = dict(machine=machines, point=sorted(p["point"] for p in points), disk=disks, network=[])
     # Some CLI versions hide Point-owned disks. The adapter checks each frozen boot.
@@ -122,9 +122,11 @@ def drive(work, lock, env, command, secret, prior_report=None):
         require(not any(live.inventory(env).values()), "lab is not empty")
     log = work/("resume.log" if resuming else "driver.log")
     mode = "ab" if resuming else "xb"
+    # Retirement adds a separate reconciliation deadline before fresh scans.
+    timeout = 1300 if command[1].startswith("--resume-scan-") else 980
     with private_open(report, mode, prior_report=prior_report) as out, private_open(log, mode) as err:
         done = subprocess.run(command, cwd=work, input=secret, stdout=out, stderr=err,
-                              pass_fds=(lock.fileno(),), timeout=980)
+                              pass_fds=(lock.fileno(),), timeout=timeout)
     if not resuming:
         require(done.returncode == -signal.SIGKILL and report.stat().st_size == 0,
                 "missed capture interruption")

@@ -68,6 +68,7 @@ enum StopPolicy {
     #[cfg(feature = "fault-drills")]
     Disconnect,
     Normal,
+    RequireRunning,
     AlreadyStopped,
     Drill(usize),
 }
@@ -624,7 +625,11 @@ impl Lab {
         trace: Vec<Value>,
         receipts: super::receipts::Receipts,
         refuse: bool,
+        retire: bool,
     ) -> R<Self> {
+        if retire != (trace.len() == 68) || (retire && refuse) {
+            return Err("wrong inspector recovery mode".into());
+        }
         let expected = super::branch_inspect::Expected::from_trace(&trace)?;
         if !receipts.text.ends_with('\n')
             || !trace
@@ -640,10 +645,10 @@ impl Lab {
             .map(|(id, boot)| OwnedMachine::new(id, boot))
             .collect::<Vec<_>>();
         let mut disks = expected.machines.map(|(_, boot)| boot.to_owned()).to_vec();
-        let inspector_sizes = expected.inspector.as_ref().map(|prior| {
+        let inspector_sizes = expected.inspector.as_ref().and_then(|prior| {
             machines.push(OwnedMachine::first_inspector(prior.id, prior.disks));
             disks.extend(prior.disks.map(str::to_owned));
-            prior.copy_sizes
+            prior.copy_sizes()
         });
         if !proof_lineage(&machines, &disks, &trace, &expected.points) {
             return Err("wrong branch capture lineage".into());
@@ -657,21 +662,27 @@ impl Lab {
         expected.inspect(&client).await?;
         // A missing or changed guest observation must leave the retained graph
         // intact. Only admit the lab to the normal cleanup path after this read.
-        if let Some(first) = &expected.inspector {
+        if let Some(first) = &expected.inspector
+            && let Some(sizes) = first.copy_sizes()
+        {
             super::file_probe::verify_retained(
                 &trace,
                 first.id,
-                super::attachment::sample_devices(&client, first.id, first.copy_sizes),
+                super::attachment::sample_devices(&client, first.id, sizes),
             )
             .await?;
         }
         // Refuse only after real graph and device checks. Never construct a
         // cleanup-capable Lab or re-run a scan on this path.
         let journal = receipts.into_journal()?;
-        native.admit_branch(refuse)?;
+        if retire {
+            native.admit_retirement()?;
+        } else {
+            native.admit_branch(refuse)?;
+        }
         let [origin, left, (point, frozen)] =
             expected.points.map(|(p, d)| (p.to_owned(), d.to_owned()));
-        Ok(Self {
+        let mut lab = Self {
             client,
             journal,
             native,
@@ -683,10 +694,61 @@ impl Lab {
             earlier_points: vec![origin, left],
             inspector_sizes,
             frozen: Some(frozen),
-            closed: false,
+            closed: retire,
             drop_boot_receipt: false,
             token,
-        })
+        };
+        // Keep normal cleanup disarmed until the old scanner and its private
+        // disks are gone and two fresh reads confirm the original graph.
+        if retire {
+            lab.retire_inspector().await?;
+            lab.closed = false;
+        }
+        Ok(lab)
+    }
+
+    async fn retire_inspector(&mut self) -> R<()> {
+        let machine = self.machines.last().cloned().ok_or("missing inspector")?;
+        let Some((Inspector::First, [left, right])) = &machine.attachments else {
+            return Err("wrong retirement target".into());
+        };
+        if !self.closed
+            || self.inspector_sizes.is_some()
+            || self.trace.len() != 68
+            || self.machines.len() != 6
+            || self.disks.len() != 8
+            || self.disks[5..] != [machine.boot.as_str(), left.as_str(), right.as_str()]
+        {
+            return Err("invalid inspector retirement".into());
+        }
+        self.record(
+            "observed",
+            "scan_abandoned",
+            json!({"machine":machine.id,"round":1}),
+        )?;
+        self.submit_removal(&machine, StopPolicy::RequireRunning)
+            .await?;
+        self.record("receipt", "remove_machine", json!({"machine":machine.id}))?;
+        self.machines.pop();
+        for id in [right, left, &machine.boot] {
+            self.remove_storage(id, false).await?;
+            self.disks.pop();
+        }
+        if self.trace.len() != 79 || !self.native.settled() {
+            return Err("incomplete inspector retirement".into());
+        }
+        super::branch_inspect::Expected::from_trace(&self.trace[..56])?
+            .inspect(&self.client)
+            .await
+    }
+
+    fn retired_identity(&self, id: &str) -> bool {
+        self.trace
+            .get(68)
+            .is_some_and(|row| row["action"] == "scan_abandoned")
+            && ["machine", "disk", "left", "right"]
+                .iter()
+                .any(|key| self.trace[67]["details"][*key] == id)
     }
 
     pub async fn connect() -> R<Self> {
@@ -1704,6 +1766,7 @@ impl Lab {
         };
         let boot = disk.id.to_string();
         if boot.is_empty()
+            || self.retired_identity(&boot)
             || self.machines.iter().any(|m| m.id == boot)
             || self.point.as_ref() == Some(&boot)
             || self.earlier_points.iter().any(|(point, _)| point == &boot)
@@ -1818,6 +1881,7 @@ impl Lab {
         .await?;
         let id = machine.id.to_string();
         if id.is_empty()
+            || self.retired_identity(&id)
             || self.machines.iter().any(|m| m.id == id)
             || self.disks.contains(&id)
             || self.point.as_ref() == Some(&id)
@@ -2168,6 +2232,11 @@ impl Lab {
         let now = sdk("inspect machine", handle.get()).await?;
         if !owned.confirms(&now, &self.token) {
             return Err("machine identity or boot receipt changed".into());
+        }
+        if matches!(policy, StopPolicy::RequireRunning)
+            && (now.phase != Phase::Running || now.wanted != Phase::Running || now.on.is_none())
+        {
+            return Err("inspector no longer running".into());
         }
         if now.phase != Phase::Stopped || now.wanted != Phase::Stopped {
             if matches!(policy, StopPolicy::AlreadyStopped) {

@@ -57,11 +57,15 @@ pub(super) enum Mode {
     InterruptInspection,
     ResumeInspection,
     RefuseInspection,
+    InterruptScan,
+    ResumeScan,
 }
 
 pub(super) fn mode(flag: &str) -> Option<(Mode, bool)> {
     let (prefix, side) = flag.rsplit_once('-')?;
     let mode = match prefix {
+        "--interrupt-scan" => Mode::InterruptScan,
+        "--resume-scan" => Mode::ResumeScan,
         "--live-branch" => Mode::Run,
         "--interrupt-branch" => Mode::Interrupt,
         "--resume-branch" => Mode::Resume,
@@ -90,7 +94,7 @@ pub(super) async fn run(
     }
     if matches!(
         mode,
-        Mode::Interrupt | Mode::InterruptInspection | Mode::RefuseInspection
+        Mode::Interrupt | Mode::InterruptScan | Mode::InterruptInspection | Mode::RefuseInspection
     ) && !cfg!(feature = "fault-drills")
     {
         return Err("branch interruption requires fault-drills".into());
@@ -99,27 +103,31 @@ pub(super) async fn run(
     let scanner = worker::load(scanner, scan_pin)?;
     let secret = proof::challenge(std::io::stdin().lock())?;
     let refuse = mode == Mode::RefuseInspection;
-    let (mut lab, prior) = if mode == Mode::Resume || mode == Mode::ResumeInspection || refuse {
-        let receipts = super::receipts::Receipts::open(32768)?;
-        let parse = if mode == Mode::ResumeInspection || refuse {
-            super::branch_recovery::parse_inspected
-        } else {
-            super::branch_recovery::parse
-        };
-        let (trace, proof) = parse(&receipts.text, pin, scan_pin, tamper, &secret)?;
-        let lab = timeout(
-            Duration::from_secs(90),
-            Lab::resume_branch(trace, receipts, refuse),
-        )
-        .await
-        .map_err(|_| "branch reconciliation deadline")??;
-        (lab, Some(proof))
-    } else {
-        let lab = timeout(Duration::from_secs(30), Lab::connect())
+    let retire = mode == Mode::ResumeScan;
+    let (mut lab, prior) =
+        if retire || mode == Mode::Resume || mode == Mode::ResumeInspection || refuse {
+            let receipts = super::receipts::Receipts::open(32768)?;
+            let parse = if retire {
+                super::branch_recovery::parse_unfinished
+            } else if mode == Mode::ResumeInspection || refuse {
+                super::branch_recovery::parse_inspected
+            } else {
+                super::branch_recovery::parse
+            };
+            let (trace, proof) = parse(&receipts.text, pin, scan_pin, tamper, &secret)?;
+            let lab = timeout(
+                Duration::from_secs(if retire { 420 } else { 90 }),
+                Lab::resume_branch(trace, receipts, refuse, retire),
+            )
             .await
-            .map_err(|_| "connection deadline")??;
-        (lab, None)
-    };
+            .map_err(|_| "branch reconciliation deadline")??;
+            (lab, Some(proof))
+        } else {
+            let lab = timeout(Duration::from_secs(30), Lab::connect())
+                .await
+                .map_err(|_| "connection deadline")??;
+            (lab, None)
+        };
     let outcome = timeout(Duration::from_secs(540), async {
         let proof = match prior {
             Some(proof) => proof,
@@ -132,6 +140,9 @@ pub(super) async fn run(
             file_probe::resume_pair(&mut lab, &scanner, tamper).await?
         } else {
             let inspector = lab.inspector().await?;
+            if mode == Mode::InterruptScan {
+                return file_probe::interrupt_scan(&lab, &inspector, &scanner).await;
+            }
             if mode == Mode::InterruptInspection {
                 file_probe::first_scan(&mut lab, &inspector, &scanner, tamper, true).await?;
                 return super::unsealed::kill();
@@ -153,6 +164,18 @@ pub(super) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_recovery_requires_an_explicit_mode_and_arm() {
+        for (side, tamper) in [("grade", false), ("tamper", true)] {
+            assert!(
+                mode(&format!("--interrupt-scan-{side}")) == Some((Mode::InterruptScan, tamper))
+            );
+            assert!(mode(&format!("--resume-scan-{side}")) == Some((Mode::ResumeScan, tamper)));
+        }
+        assert!(mode("--resume-scan").is_none());
+        assert!(mode("--resume-scan-other").is_none());
+    }
 
     #[tokio::test]
     async fn refusal_requires_the_drill_build_and_an_explicit_arm() {

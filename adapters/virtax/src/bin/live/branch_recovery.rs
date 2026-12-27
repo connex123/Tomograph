@@ -100,7 +100,7 @@ impl<'a> Prefix<'a> {
         Ok(machine)
     }
 
-    fn first_inspection(&mut self, sources: [&str; 2], scan_pin: &str, tamper: bool) -> Result<()> {
+    fn launch_inspector(&mut self, sources: [&str; 2]) -> Result<()> {
         // One identity set covers both the proof and the inspector. The
         // attachment names must refer to copies of A and B in that order.
         let role = "inspector";
@@ -117,7 +117,10 @@ impl<'a> Prefix<'a> {
             "observed",
             "running",
             json!({"role":role,"disk":boot,"left":left,"right":right,"machine":machine,"nics":0}),
-        )?;
+        )
+    }
+
+    fn file_check(&mut self, scan_pin: &str, tamper: bool) -> Result<()> {
         let row = self.rows.get(self.next).ok_or(INVALID)?;
         if row["stage"] != "observed" || row["action"] != "file_check" {
             return Err(INVALID.into());
@@ -219,7 +222,19 @@ pub(super) fn parse(
     tamper: bool,
     secret: &[u8; 32],
 ) -> Result<(Vec<Value>, Value)> {
-    parse_prefix(raw, worker_pin, scan_pin, tamper, secret, false)
+    parse_prefix(raw, worker_pin, scan_pin, tamper, secret, 56)
+}
+
+/// The running observation proves neither scanner liveness nor completion.
+/// This prefix can only identify the inspector that must be retired.
+pub(super) fn parse_unfinished(
+    raw: &str,
+    worker_pin: &str,
+    scan_pin: &str,
+    tamper: bool,
+    secret: &[u8; 32],
+) -> Result<(Vec<Value>, Value)> {
+    parse_prefix(raw, worker_pin, scan_pin, tamper, secret, 68)
 }
 
 pub(super) fn parse_inspected(
@@ -229,7 +244,7 @@ pub(super) fn parse_inspected(
     tamper: bool,
     secret: &[u8; 32],
 ) -> Result<(Vec<Value>, Value)> {
-    parse_prefix(raw, worker_pin, scan_pin, tamper, secret, true)
+    parse_prefix(raw, worker_pin, scan_pin, tamper, secret, 69)
 }
 
 fn parse_prefix(
@@ -238,9 +253,8 @@ fn parse_prefix(
     scan_pin: &str,
     tamper: bool,
     secret: &[u8; 32],
-    inspected: bool,
+    count: usize,
 ) -> Result<(Vec<Value>, Value)> {
-    let count = if inspected { 69 } else { 56 };
     if raw.len() > 32768
         || !raw.ends_with('\n')
         || raw.lines().count() != count
@@ -299,8 +313,11 @@ fn parse_prefix(
         )?;
         *source_disk = prefix.capture(machine)?.1;
     }
-    if inspected {
-        prefix.first_inspection(sources, scan_pin, tamper)?;
+    if count >= 68 {
+        prefix.launch_inspector(sources)?;
+    }
+    if count == 69 {
+        prefix.file_check(scan_pin, tamper)?;
     }
     if prefix.next != rows.len() {
         return Err(INVALID.into());
@@ -367,6 +384,25 @@ mod tests {
     }
 
     #[test]
+    fn unfinished_inspection_requires_exact_launch_and_no_result() {
+        for tamper in [false, true] {
+            let (trace, secret) = recording(tamper);
+            let raw = log(&trace[..68]);
+            let parse = |raw: &str| parse_unfinished(raw, WORKER, SCANNER, tamper, &secret);
+            let (rows, header) = parse(&raw).unwrap();
+            assert_eq!(rows, trace[..68]);
+            super::super::proof::verify_branch(header, &trace).unwrap();
+            for count in [56, 67, 69, 70] {
+                assert!(parse(&log(&trace[..count])).is_err());
+            }
+            assert!(parse(raw.trim_end()).is_err());
+            assert!(parse_unfinished(&raw, WORKER, SCANNER, tamper, &[0; 32]).is_err());
+            assert!(parse_unfinished(&raw, WORKER, SCANNER, !tamper, &secret).is_err());
+            assert!(parse_unfinished(&raw, SCANNER, WORKER, tamper, &secret).is_err());
+        }
+    }
+
+    #[test]
     fn require_exact_inspector_identity_and_ordered_scan() {
         let (rows, secret) = recording(false);
         let refused =
@@ -396,6 +432,12 @@ mod tests {
             let mut changed = rows[..69].to_vec();
             changed[seq - 1]["details"][key] = bad;
             refused(&log(&changed));
+            if seq <= 68 {
+                assert!(
+                    parse_unfinished(&log(&changed[..68]), WORKER, SCANNER, false, &secret)
+                        .is_err()
+                );
+            }
         }
         let mut changed = rows[..69].to_vec();
         changed[56]["elapsed_us"] = json!(0);
