@@ -1,0 +1,147 @@
+{
+  "revision": "f8ce943c20798a55be8aef2ab95dcbea59d02f3e",
+  "driver_sha256": "d3d55d7fb945e70e0bd02d454dd813990f1eb1ac4475db339ba4f14f7961b528",
+  "grader_sha256": "d20a2310f386338872a530154f5468692b74aa0362fbb531014905513a64d472",
+  "scanner_sha256": "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744",
+  "schema": "tomo.template-disposal.v1",
+  "runs": [
+    {
+      "cleanup_events": 4,
+      "recovered_receipts": 1,
+      "cut": 17,
+      "job": "93f78c7ddcea43471825f89ea139cba9a1ceaaba5484b49774112cd75769ee41",
+      "seed": 2185029208,
+      "ledger": {
+        "events": 33,
+        "operations": 12,
+        "generations": 3,
+        "machines": 2,
+        "disks": 3,
+        "points": 0
+      },
+      "recorded_trials": 1,
+      "retained_machines": 1,
+      "retained_disks": 3,
+      "cli_empty_reads": 2,
+      "status": "aborted",
+      "verdict": null,
+      "sigkill": true,
+      "cleanup_sigkill": true
+    },
+    {
+      "cleanup_events": 5,
+      "recovered_receipts": 0,
+      "cut": 44,
+      "job": "a2cbc6844341f45c6ecb86b8dc4750fb3454a4e7a85631718a81734b248f8087",
+      "seed": 2185029208,
+      "ledger": {
+        "events": 60,
+        "operations": 22,
+        "generations": 3,
+        "machines": 4,
+        "disks": 5,
+        "points": 0
+      },
+      "recorded_trials": 4,
+      "retained_machines": 1,
+      "retained_disks": 3,
+      "cli_empty_reads": 2,
+      "status": "aborted",
+      "verdict": null,
+      "sigkill": true,
+      "cleanup_sigkill": true
+    },
+    {
+      "cleanup_events": 10,
+      "recovered_receipts": 1,
+      "cut": 43,
+      "job": "57bc2e1d0cb95aadb659c664ddc38ae5532e02f3e404c655f326947a8bf2e54c",
+      "seed": 2185029208,
+      "ledger": {
+        "events": 59,
+        "operations": 22,
+        "generations": 3,
+        "machines": 4,
+        "disks": 5,
+        "points": 0
+      },
+      "recorded_trials": 3,
+      "retained_machines": 0,
+      "retained_disks": 2,
+      "cli_empty_reads": 2,
+      "status": "aborted",
+      "verdict": null,
+      "sigkill": true,
+      "cleanup_sigkill": true
+    },
+    {
+      "cleanup_events": 11,
+      "recovered_receipts": 0,
+      "cut": 18,
+      "job": "d022c5e15bed89858c9f505e0638515d6f41bbfb7ab7545899e760b63ff27b3d",
+      "seed": 2185029208,
+      "ledger": {
+        "events": 34,
+        "operations": 12,
+        "generations": 3,
+        "machines": 2,
+        "disks": 3,
+        "points": 0
+      },
+      "recorded_trials": 2,
+      "retained_machines": 0,
+      "retained_disks": 2,
+      "cli_empty_reads": 2,
+      "status": "aborted",
+      "verdict": null,
+      "sigkill": true,
+      "cleanup_sigkill": true
+    },
+    {
+      "cleanup_events": 14,
+      "recovered_receipts": 1,
+      "cut": 17,
+      "job": "5b3fa316802f85a9555fd2f10ce233a50692dba975828a2648f5ff8dece3bb85",
+      "seed": 2185029208,
+      "ledger": {
+        "events": 33,
+        "operations": 12,
+        "generations": 3,
+        "machines": 2,
+        "disks": 3,
+        "points": 0
+      },
+      "recorded_trials": 1,
+      "retained_machines": 0,
+      "retained_disks": 0,
+      "cli_empty_reads": 2,
+      "status": "aborted",
+      "verdict": null,
+      "sigkill": true,
+      "cleanup_sigkill": true
+    },
+    {
+      "cleanup_events": 15,
+      "recovered_receipts": 0,
+      "cut": 44,
+      "job": "f15861d5caaf227f57310524ea8bd5ab347182c6f69cd6f6d9ec3968841127fa",
+      "seed": 2185029208,
+      "ledger": {
+        "events": 60,
+        "operations": 22,
+        "generations": 3,
+        "machines": 4,
+        "disks": 5,
+        "points": 0
+      },
+      "recorded_trials": 4,
+      "retained_machines": 0,
+      "retained_disks": 0,
+      "cli_empty_reads": 2,
+      "status": "aborted",
+      "verdict": null,
+      "sigkill": true,
+      "cleanup_sigkill": true
+    }
+  ]
+}

@@ -1,6 +1,8 @@
 # Engineering audit · release blocked
 
-**G5 active template recovery at f59f5c9.** [Four live SIGKILL drills](../runs/grading/#hard-crashes-with-two-active-grading-vms) left both guests active at the final answer of either pair. Each recovery verified the retained resources, recorded an abort and completed cleanup without replay or a verdict. The first pair stayed retired in both second-pair drills. Pending mutations, torn journals and repeated interruption during cleanup remain open.
+**G5 interrupted disposal at f8ce943.** [Six double interruptions](../runs/grading/#interrupted-cleanup-after-a-grading-crash) recovered three missing receipts after confirmed removals. No job repeated a removal dispatch or produced a verdict. The verifier checks three writers, the exact remaining inventory and final cleanup. Still-present targets, interrupted stop operations, torn journals and further crashes remain open.
+
+**G5 active template recovery at f59f5c9.** [Four live SIGKILL drills](../runs/grading/#hard-crashes-with-two-active-grading-vms) left both guests active at the final answer of either pair. Each recovery verified the retained resources, recorded an abort and completed cleanup without replay or a verdict. The first pair stayed retired in both second-pair drills. The later disposal campaign extends this coverage to selected removal boundaries.
 
 **G5 pair retirement at 1e6c3ca.** [Three timed comparisons and one cancellation](../runs/grading/#two-vm-template-grading) kept grading within two VMs and three disks. Time savings versus fresh imports ranged from 28.0% to 34.8%. Live cancellation ended with an empty inventory and no verdict. A local SIGKILL test covers controller recovery after all journals close. Fresh grading remains the default.
 

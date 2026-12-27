@@ -131,3 +131,46 @@ class TemplateCrash(unittest.TestCase):
                     self.assertIsNone(result["verdict"])
                     with self.assertRaisesRegex(RuntimeError, "generation"):
                         active.reconcile(job, lock, ENV, "driver", PIN, CLI)
+
+    def test_reappearing_removal_target_blocks_third_writer(self):
+        for delta in (4, 10, 14):
+            with self.subTest(delta=delta), tempfile.TemporaryDirectory() as tmp:
+                cut = 44
+                job = self.job(Path(tmp), cut)
+                expected = active.retained(active.verify_native(self.work), delta)
+                stale = deepcopy(expected)
+                intent = self.rows[cut+delta-1]["details"]
+                if delta == 4:
+                    stale["machine"].append(intent["machine"])
+                else:
+                    stale["disk"].append(intent["id"])
+                write_fixture(self.work, deepcopy(self.rows[:cut+delta]), restart=cut+1)
+                prefix = active.native_rows(self.work)
+                with (patch.object(live, "inventory", side_effect=[expected, stale]),
+                      patch.object(active, "read_plan", return_value=active.read_plan(job, ENV, PIN, CLI)),
+                      patch.object(subprocess, "run") as driver):
+                    with self.assertRaisesRegex(RuntimeError, "inventory mismatch"):
+                        active.reconcile(job, None, ENV, "driver", PIN, CLI)
+                    driver.assert_not_called()
+                self.assertEqual(active.native_rows(self.work), prefix)
+                self.assertFalse((job/"comparison.json").exists())
+
+    def test_published_cleanup_interruptions(self):
+        folder = Path(__file__).resolve().parents[1]/"docs/runs/grading"
+        evidence, prior = [json.loads((folder/name).read_bytes(), object_pairs_hook=live.unique)
+                           for name in ("template-disposal-021.json", "active-template-021.json")]
+        self.assertEqual(evidence["schema"], "tomo.template-disposal.v1")
+        for key in ("scanner_sha256", "grader_sha256"):
+            self.assertEqual(evidence[key], prior[key])
+        self.assertEqual(len({r["job"] for r in evidence["runs"]}), 6)
+        cases = [(17, 4, 1, 3), (44, 5, 1, 3), (43, 10, 0, 2),
+                 (18, 11, 0, 2), (17, 14, 0, 0), (44, 15, 0, 0)]
+        controls = {r["cut"]: r for r in prior["runs"]}
+        for run, (cut, delta, machines, disks) in zip(evidence["runs"], cases, strict=True):
+            self.assertRegex(run["job"], r"^[0-9a-f]{64}$")
+            expected = deepcopy(controls[cut])
+            expected["ledger"]["generations"] = 3
+            expected.update(job=run["job"], cleanup_events=delta, cleanup_sigkill=True,
+                            recovered_receipts=int(delta % 2 == 0),
+                            retained_machines=machines, retained_disks=disks)
+            self.assertEqual(live._encode(run), live._encode(expected))

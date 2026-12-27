@@ -1,5 +1,24 @@
 # Can a changed test hide a duplicate retry?
 
+## Interrupted cleanup after a grading crash
+
+[Six live runs](template-disposal-021.json) · [Tested revision](https://github.com/connex123/Tomograph/commit/f8ce943c20798a55be8aef2ab95dcbea59d02f3e) · [Reproduction and recovery](../../../adapters/virtax/README.md#resume-interrupted-template-cleanup)
+
+Each job killed the grading driver with two VMs active, then killed the cleanup process after Virtax acknowledged a removal. In three cases the cleanup process died before it recorded the receipt. In the other three it died just after recording it. The controller observed both SIGKILL exits in each job.
+
+| Removal | Receipt at crash | Grading events | Cleanup events | Remaining VMs / disks | Receipts reconstructed |
+|---|---|---:|---:|---:|---:|
+| Second VM | Missing | 17 | 4 | 1 / 3 | 1 |
+| Second VM | Recorded | 44 | 5 | 1 / 3 | 0 |
+| Second writable disk | Missing | 43 | 10 | 0 / 2 | 1 |
+| Second writable disk | Recorded | 18 | 11 | 0 / 2 | 0 |
+| Template | Missing | 17 | 14 | 0 / 0 | 1 |
+| Template | Recorded | 44 | 15 | 0 / 0 | 0 |
+
+The third writer checked both earlier journal segments and the remaining resource identities. When a removal receipt was missing, two CLI checks and two SDK reads had to agree that the target was absent and the remaining inventory matched. Recovery closed the existing dispatch. The verified journals contained the same operation counts as [single interruptions](#hard-crashes-with-two-active-grading-vms) at the corresponding grading boundaries, with no repeated removal dispatch. Two final CLI reads per job confirmed empty inventories. No verdict was published.
+
+The live runs used one exclusive Virtax 0.1.21 host and seed 2185029208. The [summary test](../../../scripts/test_grade_template_crash.py) checks all six public records against the earlier campaign. The [ledger tests](../../../scripts/test_check_native_ledger.py) cover all 24 combinations locally. Raw journals stay private. These tests cover missing local receipts after successful removals. A still-present target, inconsistent snapshots, torn records or another crash during this final recovery require separate reconciliation.
+
 ## Hard crashes with two active grading VMs
 
 [Four live drills](active-template-021.json) · [Tested revision](https://github.com/connex123/Tomograph/commit/f59f5c9fa15476ca0002fc77df72bb99feb8a43e) · [Operator instructions](../../../adapters/virtax/README.md#clean-up-a-template-crash-with-both-vms-active)
@@ -17,7 +36,7 @@ The controller matched the comparison plan to the original handoff and compared 
 
 **Even four recorded trials cannot complete an interrupted comparison.** The recovery journal admits only cleanup after the abort. No candidate was rerun and no timing sample or verdict was published. The 59-event abort also shows why counting rows alone cannot distinguish recovery from an uninterrupted run.
 
-The [summary test](../../../scripts/test_grade_template_crash.py) checks the public counts and binary pins against the previous campaign. The raw ownership journals stay private. These drills cover settled boundaries on one host. Torn records, unknown outcomes of pending operations and a second crash during cleanup require separate reconciliation.
+The [summary test](../../../scripts/test_grade_template_crash.py) checks the public counts and binary pins against the previous campaign. The raw ownership journals stay private. These drills cover settled boundaries on one host. The [cleanup drills](#interrupted-cleanup-after-a-grading-crash) cover a second crash at six removal boundaries.
 
 ## Two-VM template grading
 
