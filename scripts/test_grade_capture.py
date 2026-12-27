@@ -2,6 +2,7 @@
 from argparse import Namespace
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import signal
 import tempfile
@@ -33,10 +34,16 @@ class CaptureRecovery(unittest.TestCase):
                       patch.object(branch.branch_capture, "subprocess", Namespace(run=self.driver))):
             guard.start()
             self.addCleanup(guard.stop)
-        result = branch.run(self.args, self.secrets)
+        previous = os.umask(0o022)
+        try:
+            result = branch.run(self.args, self.secrets)
+        finally:
+            os.umask(previous)
         self.assertEqual(result["arm"], "positive")
         self.job = next(self.root.glob("branch-*"))
         self.args.resume_capture = self.job.name
+        for path in (self.root/"native.lock", self.job/"positive/report.json", self.job/"positive/driver.log"):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def driver(self, command, *, cwd, input, stdout, **kwargs):
         flag = command[1]

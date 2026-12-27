@@ -12,6 +12,10 @@ live = branch_cleanup.live
 require = live.require
 
 
+def private_open(path, mode):
+    return open(path, mode, opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW, 0o600))
+
+
 def identity(job, pins, challenges, driver, grader, env):
     payload = live._encode(dict(schema="tomo.capture.v1", pins=pins,
                                 challenges=[live._digest(s) for s in challenges]))
@@ -52,7 +56,8 @@ def drive(work, lock, env, command, secret, prefix=None):
     log = work/("resume.log" if resuming else "driver.log")
     if resuming and os.path.lexists(log):
         live.private(log)
-    with report.open("ab" if resuming else "xb") as out, log.open("ab" if resuming else "xb") as err:
+    mode = "ab" if resuming else "xb"
+    with private_open(report, mode) as out, private_open(log, mode) as err:
         done = subprocess.run(command, cwd=work, input=secret, stdout=out, stderr=err,
                               pass_fds=(lock.fileno(),), timeout=980)
     if not resuming:

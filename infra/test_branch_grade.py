@@ -332,7 +332,7 @@ def run(args, challenges):
     if args.resume_capture is not None:
         require(re.fullmatch(r"branch-[a-z0-9_]{8}", args.resume_capture), "invalid capture job")
         live.private(lock_path)
-    with lock_path.open("rb" if args.resume_capture else "a") as lock:
+    with branch_capture.private_open(lock_path, "rb" if args.resume_capture else "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         pending = None
         if args.resume_capture:

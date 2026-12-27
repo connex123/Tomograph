@@ -66,6 +66,22 @@ class BranchGrade(unittest.TestCase):
         self.recorded_review("review", "c050ce5a59af768df8073a4e7e4304c27aed059ca0c2b0e790455f31f675c987",
                              "challenges")
 
+    def test_capture_restarts_live_review(self):
+        bundle = self.recorded_review("capture",
+                                      "035e42cf644dda7d185d83b8156fbc8fbd1c1764ad0272502ec3330f4d86a7ad")
+        self.assertEqual(bundle["schema"], branch.RESUMED)
+        for name in ("positive", "negative"):
+            rows = bundle[name]
+            self.assertEqual(rows[55]["action"], "point_ready")
+            self.assertEqual(rows[56]["writer_generation"], 2)
+            self.assertEqual(rows[56]["details"]["role"], "inspector")
+            self.assertEqual(len(branch.details(rows, "file_check")), 2)
+            self.assertFalse(any(row["action"] in ("capture", "restore") for row in rows[56:]))
+            changed = deepcopy(bundle)
+            changed[name][56]["writer_generation"] = 3
+            with self.assertRaisesRegex(RuntimeError, "identity mismatch"):
+                branch.replay(changed, CLI)
+
     def test_lost_removal_live_review(self):
         bundle = self.recorded_review("removal",
                                       "1a4ac99419696bf48e511a4e2fd75709e512560e957807440c60f7460f7ee588")
