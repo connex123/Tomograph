@@ -246,8 +246,8 @@ def proof(reset, *, probe=False, cold_final=False):
     return rows + base[34:]
 
 
-def branch_inspection(tamper=False):
-    """Continuity fixture for the private challenge bytes(range(32))."""
+def branch_inspection(tamper=False, secret=bytes(range(32))):
+    """Continuity fixture for a supplied private challenge."""
     base = proof(False, cold_final=True)
     rows = base[:47]  # through cold_final
     rows[7]["details"]["n"] = 317
@@ -263,7 +263,7 @@ def branch_inspection(tamper=False):
             response["n"] = 317
             if response["status"] == "ready":
                 total = 50403 + response["marker"].endswith("-A")
-                challenge = bytes(range(32)) + bytes.fromhex(details["nonce"])
+                challenge = secret + bytes.fromhex(details["nonce"])
                 response["sum"] = total
                 response["digest"] = hashlib.sha256(
                     b"tomograph/worker/v1"+challenge+total.to_bytes(8, "big")).hexdigest()

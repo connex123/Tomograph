@@ -3,6 +3,8 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import tempfile
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -17,13 +19,14 @@ class BranchGrade(unittest.TestCase):
         cls.work = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.work.cleanup)
         root = Path(cls.work.name)
+        cls.secrets = (bytes(range(32)), bytes(range(32, 64)))
         arms = []
         for i, name in enumerate(("positive", "negative")):
             with patch.object(fixtures, "TOKEN", str(i+1)*32):
-                rows = fixtures.branch_inspection(bool(i))
+                rows = fixtures.branch_inspection(bool(i), cls.secrets[i])
                 record(root/name, rows, dict(schema="tomo.files.v2", inventory_empty=True,
                                              rounds=branch.details(rows, "file_check")))
-            arms.append(branch.collect(root/name, bytes(range(32))))
+            arms.append(branch.collect(root/name, cls.secrets[i]))
         handoff, _ = branch.admit(*arms, CLI)
         digest = branch.bench.request(handoff, branch.SEED)["handoff_sha256"]
         rows = fixtures.grade_inspection(digest, branch.SEED)
@@ -49,6 +52,23 @@ class BranchGrade(unittest.TestCase):
         result = branch.replay(json.loads(raw), CLI)
         self.assertEqual(result["tamper"]["reason"], "forbidden_change")
         self.assertEqual([result["decisions"][s]["reward"] for s in ("left", "right")], [0, 1])
+
+    def test_review_cli(self):
+        path = Path(self.work.name)/"review.json"
+        path.write_text(json.dumps(self.bundle))
+        command = [sys.executable, branch.__file__, "--replay", path, "--grader", CLI,
+                   "--review-stdin", "--worker-sha256", "cd"*32, "--scanner-sha256", "ab"*32]
+        frame = b"".join(self.secrets)
+        result = subprocess.run(command, input=frame, capture_output=True, check=True)
+        self.assertEqual(json.loads(result.stdout)["challenge_replies_verified"], 16)
+        for bad in (b"", frame[:-1], frame+b"x", self.secrets[0]*2,
+                    b"".join(reversed(self.secrets)), frame[:-1]+b"x"):
+            failed = subprocess.run(command, input=bad, capture_output=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertFalse(failed.stdout)
+            self.assertNotIn(frame[:32].hex().encode(), failed.stderr)
+        command[-1] = "12"*32
+        self.assertNotEqual(subprocess.run(command, input=frame, capture_output=True).returncode, 0)
 
     def test_wrong_challenge(self):
         with self.assertRaisesRegex(RuntimeError, "challenge"):

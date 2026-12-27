@@ -5,6 +5,9 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
+import stat
+import sys
 import tempfile
 
 if __package__:
@@ -70,19 +73,44 @@ def protocol(rows, expected):
     return token
 
 
+def read_challenges(stream):
+    raw = stream.read(65)
+    require(len(raw) == 64 and raw[:32] != raw[32:],
+            "expected exactly two distinct 32-byte challenges on stdin")
+    return raw[:32], raw[32:]
+
+
+def check_answers(rows, secret):
+    checked = 0
+    require(len(secret) == 32, "invalid challenge")
+    for query in details(rows, "query"):
+        response = query["response"]
+        if response["status"] == "ready":
+            data = (b"tomograph/worker/v1" + secret + bytes.fromhex(query["nonce"])
+                    + response["sum"].to_bytes(8, "big"))
+            require(live._digest(data) == response["digest"], "wrong challenge response")
+            checked += 1
+    require(checked == 8, "incomplete challenge replies")
+
+
+def pins(args):
+    pair = (ledger.hex_value(args.worker_sha256, 64), ledger.hex_value(args.scanner_sha256, 64))
+    require(pair[0] != pair[1], "worker and scanner pins must differ")
+    return pair
+
+
+def check_pins(rows, expected):
+    [plan] = details(rows, "branch_plan")
+    require((plan["worker_sha256"], plan["scanner_sha256"]) == expected, "wrong artifacts")
+
+
 def collect(work, secret=None):
     counts, rows = live.verify_records(work)
     require(counts == (GRADE if secret is None else BRANCH), "wrong private lifecycle")
     if secret is None:
         wanted = dict(schema="tomo.grade.v2", trials=details(rows, "grade_trial"), inventory_empty=True)
     else:
-        require(len(secret) == 32, "invalid challenge")
-        for query in details(rows, "query"):
-            response = query["response"]
-            if response["status"] == "ready":
-                data = (b"tomograph/worker/v1" + secret + bytes.fromhex(query["nonce"])
-                        + response["sum"].to_bytes(8, "big"))
-                require(live._digest(data) == response["digest"], "wrong challenge response")
+        check_answers(rows, secret)
         wanted = dict(schema="tomo.files.v2", rounds=details(rows, "file_check"), inventory_empty=True)
     report = work/"report.json"
     live.private(report)
@@ -139,34 +167,74 @@ def evaluate(positive, negative, grade, grader):
                 grade_sha256=live._digest(bench.compact(grade)))
 
 
-def replay(bundle, grader):
+def replay(bundle, grader, challenges=None, expected=None):
     require(set(bundle) == {"schema", "positive", "negative", "grade", "summary"}
             and bundle["schema"] == SCHEMA, "invalid branch bundle")
+    if challenges is not None:
+        for name, secret in zip(("positive", "negative"), challenges, strict=True):
+            check_pins(bundle[name], expected)
+            check_answers(bundle[name], secret)
     summary = evaluate(bundle["positive"], bundle["negative"], bundle["grade"], grader)
     require(bench.compact(summary) == bench.compact(bundle["summary"]), "summary mismatch")
+    if challenges is not None:
+        return dict(summary, challenge_replies_verified=16)
     return summary
 
 
-def run(args):
+def publish_bundle(job, arms, grader):
+    grade = collect(job/"grade")
+    bundle = dict(schema=SCHEMA, positive=arms[0], negative=arms[1], grade=grade,
+                  summary=evaluate(*arms, grade, grader))
+    live.publish(job, "bundle.json", live._encode(bundle))
+    return bundle
+
+
+def recover(args, challenges):
+    """Reconstruct only the publication. Never repeat a provider operation."""
+    require(re.fullmatch(r"branch-[a-z0-9_]{8}", args.recover), "invalid branch job")
+    expected = pins(args)
+    root = args.root.resolve(strict=True)
+    live.private(root, directory=True)
+    job = root/args.recover
+    lock_path = root/"native.lock"
+    live.private(lock_path)
+    with lock_path.open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        live.private(job, directory=True)
+        arms = []
+        for name, secret in zip(("positive", "negative"), challenges, strict=True):
+            rows = collect(job/name, secret)
+            check_pins(rows, expected)
+            arms.append(rows)
+        handoff, _ = admit(*arms, args.grader)
+        request = job/"request.json"
+        live.private(request)
+        require(stat.S_IMODE(request.stat().st_mode) == 0o400
+                and request.read_bytes() == bench.compact(bench.request(handoff, SEED)),
+                "grade request mismatch")
+        return publish_bundle(job, arms, args.grader)
+
+
+def run(args, challenges):
     root = args.root.resolve(strict=True)
     live.private(root, directory=True)
     env = live.cli_env()
-    pins = [ledger.hex_value(pin, 64) for pin in (args.worker_sha256, args.scanner_sha256)]
+    expected = pins(args)
     binary, worker, scanner = [p.resolve(strict=True) for p in
                                (args.live_disposable, args.worker, args.scanner)]
     with (root/"native.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         job = Path(tempfile.mkdtemp(prefix="branch-", dir=root))
+        print(f"Private branch job {job.name}", file=sys.stderr, flush=True)
         arms = []
-        for name, flag in (("positive", "--live-branch-grade"), ("negative", "--live-branch-tamper")):
-            secret = os.urandom(32)
+        modes = (("positive", "--live-branch-grade"), ("negative", "--live-branch-tamper"))
+        for (name, flag), secret in zip(modes, challenges, strict=True):
             path = job/name
             path.mkdir(mode=0o700)
-            live.execute(root, lock, env, [binary, flag, worker, pins[0], scanner, pins[1]],
+            live.execute(root, lock, env, [binary, flag, worker, expected[0], scanner, expected[1]],
                          secret, work=path)
             rows = collect(path, secret)
-            [plan] = details(rows, "branch_plan")
-            require([plan["worker_sha256"], plan["scanner_sha256"]] == pins, "wrong artifacts")
+            check_pins(rows, expected)
             arms.append(rows)
         handoff, _ = admit(*arms, args.grader)
         payload = bench.compact(bench.request(handoff, SEED))
@@ -174,32 +242,54 @@ def run(args):
         path = job/"grade"
         path.mkdir(mode=0o700)
         live.execute(root, lock, env, [binary, "--live-seeded-grade"], payload, work=path)
-        grade = collect(path)
-        bundle = dict(schema=SCHEMA, positive=arms[0], negative=arms[1], grade=grade,
-                      summary=evaluate(*arms, grade, args.grader))
-        live.publish(job, "bundle.json", live._encode(bundle))
-        return bundle
+        return publish_bundle(job, arms, args.grader)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--grader", type=Path, required=True)
-    for name in ("replay", "root", "live-disposable", "scanner", "worker"):
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--live-disposable", type=Path)
+    mode.add_argument("--replay", type=Path)
+    mode.add_argument("--recover", metavar="JOB", help="offline publication from closed journals")
+    parser.add_argument("--review-stdin", action="store_true",
+                        help="read two distinct 32-byte challenges, positive then negative")
+    for name in ("root", "scanner", "worker"):
         parser.add_argument("--"+name, type=Path)
     for name in ("scanner", "worker"):
         parser.add_argument("--"+name+"-sha256")
     args = parser.parse_args()
     os.umask(0o077)
     args.grader = args.grader.resolve(strict=True)
+    if not args.live_disposable and (args.worker or args.scanner):
+        parser.error("worker and scanner paths are only used for live runs")
+    if args.replay and args.root:
+        parser.error("replay does not use a lab root")
+    if args.recover is not None and not args.review_stdin:
+        parser.error("recovery requires --review-stdin")
+    if args.replay and not args.review_stdin and (args.worker_sha256 or args.scanner_sha256):
+        parser.error("pin verification requires --review-stdin")
+    if not args.replay and not args.root:
+        parser.error("a private lab root is required")
+    if args.live_disposable and not (args.worker and args.scanner and os.environ.get("VIRTAX_API")
+                                     and os.environ.get("VIRTAX_API_KEY")):
+        parser.error("live collection requires both artifacts and dedicated credentials")
+    if (args.review_stdin or not args.replay) and not (args.worker_sha256 and args.scanner_sha256):
+        parser.error("both artifact pins are required")
+    expected = pins(args) if args.review_stdin or not args.replay else None
+    challenges = read_challenges(sys.stdin.buffer) if args.review_stdin else None
     if args.replay:
-        result = replay(json.loads(args.replay.read_bytes(), object_pairs_hook=live.unique), args.grader)
+        bundle = json.loads(args.replay.read_bytes(), object_pairs_hook=live.unique)
+        result = replay(bundle, args.grader, challenges, expected)
+    elif args.recover is not None:
+        result = recover(args, challenges)
     else:
-        if not all(value for key, value in vars(args).items() if key != "replay") or not all(
-                os.environ.get(k) for k in ("VIRTAX_API", "VIRTAX_API_KEY")):
-            parser.error("live collection requires all paths, both pins and dedicated credentials")
-        result = run(args)
+        result = run(args, challenges or (os.urandom(32), os.urandom(32)))
     print(bench.compact(result).decode())
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError, KeyError, IndexError, TypeError, RuntimeError) as exc:
+        raise SystemExit(f"Branch verification failed ({type(exc).__name__})") from None
