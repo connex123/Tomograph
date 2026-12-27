@@ -64,6 +64,12 @@ struct OwnedMachine {
     attachments: Option<(Inspector, [String; 2])>,
 }
 
+enum StopPolicy {
+    Normal,
+    AlreadyStopped,
+    Drill(usize),
+}
+
 impl OwnedMachine {
     fn new(id: &str, boot: &str) -> Self {
         Self {
@@ -750,6 +756,8 @@ impl Lab {
             original.cut,
         )?;
         let pending = match delta {
+            2 => Some(("stop", "machine", &original.machines[1])),
+            6 => Some(("stop", "machine", &original.machines[0])),
             4 => Some(("remove_machine", "machine", &original.machines[1])),
             10 => Some(("remove_disk", "id", &original.disks[2])),
             14 => Some(("remove_disk", "id", &original.disks[0])),
@@ -761,15 +769,20 @@ impl Lab {
                 None => native.settled(),
             }
         {
-            return Err("unexpected outstanding removal".into());
+            return Err("unexpected outstanding cleanup operation".into());
         }
         // The reduced graph must match twice, including when no disks remain.
         let mut lab = Self::verified_cleanup(state, receipts, native).await?;
         if let Some((action, field, id)) = pending {
+            let proof = if action == "stop" {
+                "stopped_reads"
+            } else {
+                "absent_reads"
+            };
             lab.record(
                 "receipt",
                 action,
-                json!({(field):id,"recovered":true,"absent_reads":2}),
+                json!({(field):id,"recovered":true,(proof):2}),
             )?;
         }
         Ok(lab)
@@ -813,14 +826,15 @@ impl Lab {
             || self.disks.len() != 3
             || self.trace.len() != 1
             || self.trace[0]["action"] != "grade_aborted"
-            || !matches!(delta, 4 | 5 | 10 | 11 | 14 | 15)
+            || !matches!(delta, 2..=7 | 10 | 11 | 14 | 15)
         {
             return Err("unexpected template drill state".into());
         }
         tomo_inventory::require_runtime(&sdk("pre-cleanup version", self.client.version()).await?)?;
         self.closed = true;
         for machine in self.machines.clone().iter().rev() {
-            self.submit_machine_removal(machine).await?;
+            self.submit_removal(machine, StopPolicy::Drill(delta))
+                .await?;
             if self.trace.len() == delta {
                 return super::unsealed::kill();
             }
@@ -1806,7 +1820,30 @@ impl Lab {
         self.record("receipt", "remove_machine", json!({"machine":owned.id}))
     }
 
+    pub(super) async fn finish_stopped_cleanup(&mut self) -> R<()> {
+        if self.closed || !self.native.settled() {
+            return Err("unsettled stop".into());
+        }
+        let machine = self
+            .machines
+            .last()
+            .cloned()
+            .ok_or("missing stopped guest")?;
+        self.closed = true;
+        tomo_inventory::require_runtime(&sdk("pre-cleanup version", self.client.version()).await?)?;
+        self.submit_removal(&machine, StopPolicy::AlreadyStopped)
+            .await?;
+        self.record("receipt", "remove_machine", json!({"machine":machine.id}))?;
+        self.machines.pop();
+        self.closed = false;
+        self.cleanup().await
+    }
+
     async fn submit_machine_removal(&mut self, owned: &OwnedMachine) -> R<()> {
+        self.submit_removal(owned, StopPolicy::Normal).await
+    }
+
+    async fn submit_removal(&mut self, owned: &OwnedMachine, policy: StopPolicy) -> R<()> {
         let id = owned.id.as_str();
         let handle = self.client.machine(id);
         let now = sdk("inspect machine", handle.get()).await?;
@@ -1814,13 +1851,24 @@ impl Lab {
             return Err("machine identity or boot receipt changed".into());
         }
         if now.phase != Phase::Stopped || now.wanted != Phase::Stopped {
+            if matches!(policy, StopPolicy::AlreadyStopped) {
+                return Err("confirmed stop changed before removal".into());
+            }
             self.record("intent", "stop", json!({"machine":id}))?;
             let arrival = sdk("stop", handle.stop().force().wait()).await?;
             if !matches!(arrival,Arrival::Arrived(ref m) if owned.confirms(m,&self.token) && m.phase==Phase::Stopped && m.wanted==Phase::Stopped)
             {
                 return Err("stop unconfirmed".into());
             }
+            if matches!(policy, StopPolicy::Drill(at) if self.trace.len() == at) {
+                return super::unsealed::kill();
+            }
             self.record("receipt", "stop", json!({"machine":id}))?;
+            if matches!(policy, StopPolicy::Drill(at) if self.trace.len() == at) {
+                return super::unsealed::kill();
+            }
+        } else if matches!(policy, StopPolicy::Drill(_)) {
+            return Err("drill guest stopped prematurely".into());
         }
         self.record("intent", "remove_machine", json!({"machine":id}))?;
         let receipt = sdk("remove machine", handle.remove()).await?;

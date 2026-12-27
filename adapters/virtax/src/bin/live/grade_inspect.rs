@@ -21,6 +21,8 @@ pub(super) struct Expected<'a> {
     pub disks: &'a [String],
     roles: &'static [&'static str],
     boot_offset: usize,
+    // Slot in launch order, independent of inventory listing order.
+    stopped_slot: Option<usize>,
 }
 
 impl<'a> Expected<'a> {
@@ -31,6 +33,7 @@ impl<'a> Expected<'a> {
             disks: &state.disks,
             roles: &ROLES,
             boot_offset: 0,
+            stopped_slot: None,
         })
     }
 
@@ -48,23 +51,37 @@ impl<'a> Expected<'a> {
             disks: &state.disks,
             roles,
             boot_offset: 1,
+            stopped_slot: None,
         })
     }
 
     pub fn after_removal(state: &'a template_recovery::State, delta: usize) -> Result<Self> {
         let mut expected = Self::template(state)?;
-        let (machines, disks) = match delta {
-            4 | 5 => (1, 3),
-            10 | 11 => (0, 2),
-            14 | 15 => (0, 0),
+        let (machines, disks, stopped_slot) = match delta {
+            2 | 3 => (2, 3, Some(1)),
+            4 | 5 => (1, 3, None),
+            6 | 7 => (1, 3, Some(0)),
+            10 | 11 => (0, 2, None),
+            14 | 15 => (0, 0, None),
             _ => return Err(CONFLICT.into()),
         };
+        expected.stopped_slot = stopped_slot;
         expected.machines = &state.machines[..machines];
         expected.disks = &state.disks[..disks];
         if disks == 0 {
             expected.boot_offset = 0;
         }
         Ok(expected)
+    }
+
+    fn matches_phase(&self, slot: usize, phase: Phase, wanted: Phase, assigned: bool) -> bool {
+        // Virtax releases the worker on stop. Reject a still assigned machine
+        // even if both phase fields already report the requested stop.
+        if self.stopped_slot == Some(slot) {
+            phase == Phase::Stopped && wanted == Phase::Stopped && !assigned
+        } else {
+            phase == Phase::Running && wanted == Phase::Running && assigned
+        }
     }
 
     pub fn boots(&self) -> &[String] {
@@ -153,9 +170,7 @@ async fn read(client: &Client, state: &Expected<'_>) -> Result<(Vec<Machine>, Ve
                 .shape
                 .blocks()
                 .any(|b| b.is_boot() && b.disk.as_str() == state.boots()[i])
-            || m.phase != Phase::Running
-            || m.wanted != Phase::Running
-            || m.on.is_none()
+            || !state.matches_phase(i, m.phase, m.wanted, m.on.is_some())
             || m.from.is_some()
             || m.moving.is_some()
             || m.arriving.is_some()
@@ -268,6 +283,42 @@ mod tests {
                 &["base", "boot1", "boot2", "retired"],
             ] {
                 assert!(slots(live.disks, seen.iter().copied()).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn stop_requires_the_exact_vm_to_be_stopped_and_unassigned() {
+        use Phase::{Running, Stopped};
+        for cut in [17, 18, 43, 44] {
+            let state = template_recovery::State {
+                token: "test".to_owned(),
+                machines: ["first".to_owned(), "second".to_owned()],
+                disks: ["base".to_owned(), "boot1".to_owned(), "boot2".to_owned()],
+                cut,
+            };
+            for (delta, stopped) in [(2, 1), (3, 1), (6, 0), (7, 0)] {
+                let live = Expected::after_removal(&state, delta).unwrap();
+                assert_eq!(live.machines, &state.machines[..=stopped]);
+                assert_eq!(live.disks, state.disks);
+                assert_eq!(live.boots(), &state.disks[1..=1 + stopped]);
+                assert!(live.matches_phase(stopped, Stopped, Stopped, false));
+                assert!(!live.matches_phase(stopped, Stopped, Stopped, true));
+                assert!(!live.matches_phase(stopped, Running, Stopped, true));
+                assert!(!live.matches_phase(stopped, Stopped, Running, false));
+                assert!(!live.matches_phase(stopped, Running, Running, true));
+                if stopped == 1 {
+                    let order = slots(live.machines, ["second", "first"].into_iter()).unwrap();
+                    assert_eq!(order, [1, 0]);
+                    assert!(live.matches_phase(order[1], Running, Running, true));
+                    assert!(!live.matches_phase(order[1], Stopped, Stopped, false));
+                    assert!(!live.matches_phase(order[1], Running, Running, false));
+                } else {
+                    assert!(slots(live.machines, ["second"].into_iter()).is_err());
+                }
+            }
+            for delta in [0, 1, 8, 9, 12, 13, 16] {
+                assert!(Expected::after_removal(&state, delta).is_err());
             }
         }
     }

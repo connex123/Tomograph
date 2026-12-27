@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import signal
 import subprocess
+import time
 
 if __package__:
     from . import test_grade_startup as startup
@@ -22,6 +23,7 @@ CUTS = {"first-before": 17, "first-after": 18, "second-before": 43, "second-afte
 
 
 # Alternate active pairs. Exercise missing and committed receipts separately.
+STOP_DRILLS = ((2, "first-before"), (3, "second-after"), (6, "second-before"), (7, "first-after"))
 DRILLS = ((4, "first-before"), (5, "second-after"), (10, "second-before"),
           (11, "first-after"), (14, "first-before"), (15, "second-after"))
 
@@ -30,7 +32,7 @@ def interrupted(work):
     rows = native_rows(work)
     cut = next((i for i, row in enumerate(rows) if row[2] != 1), len(rows))
     delta = len(rows)-cut
-    require(cut in CUTS.values() and delta in (0, 4, 5, 10, 11, 14, 15),
+    require(cut in CUTS.values() and delta in (0, 2, 3, 4, 5, 6, 7, 10, 11, 14, 15),
             "unsupported template generation boundary")
     verified = verify_native(work, rows[:cut] if delta else None)
     require(verified == rows, "journal changed")
@@ -47,10 +49,36 @@ def retained(rows, delta=0):
     disks = [details[i+1]["disk"] for i in starts]
     template = details[2]["disk"]
     require(len(set(machines + disks + [template])) == 2*len(starts)+1, "reused identity")
-    nm, nd = {0: (2, 3), 4: (1, 3), 5: (1, 3), 10: (0, 2), 11: (0, 2),
+    nm, nd = {0: (2, 3), 2: (2, 3), 3: (2, 3), 6: (1, 3), 7: (1, 3),
+              4: (1, 3), 5: (1, 3), 10: (0, 2), 11: (0, 2),
               14: (0, 0), 15: (0, 0)}[delta]
     return dict(machine=sorted(machines[-2:][:nm]), disk=sorted(([template]+disks[-2:])[:nd]),
                 point=[], network=[])
+
+
+class StillPresent(RuntimeError):
+    """An earlier dispatch may still be taking effect. Never resubmit it."""
+
+
+def check_inventory(env, wanted, prior=None):
+    # Only tolerate a delay for the exact pending target, and only before
+    # its first absence. A reappearance or any unrelated drift is a conflict.
+    for delay in (0, 0.25, 0.5, 1, 2):
+        if delay:
+            time.sleep(delay)
+        observed = live.inventory(env)
+        if observed == wanted:
+            require(live.inventory(env) == wanted, "retained inventory mismatch")
+            return
+        require(prior is not None and observed == prior, "retained inventory mismatch")
+    raise StillPresent("removal unresolved, target still present, preserve journal")
+
+
+def before_removal(wanted, intent):
+    key, field = ("machine", "machine") if intent["action"] == "remove_machine" else ("disk", "id")
+    require(intent["stage"] == "intent" and intent["action"] == "remove_"+key,
+            "unexpected removal intent")
+    return dict(wanted, **{key: sorted(wanted[key]+[intent["details"][field]])})
 
 
 def unpublished(job, work):
@@ -80,11 +108,13 @@ def reconcile(job, lock, env, binary, pin, grader, expected=None, interrupt=None
                     "unrelated grading job")
     payload = live._encode(dict(token=details[0]["run_token"], seed=seed, cut=cut,
                                 handoff_sha256=digest))
-    for _ in range(2):
-        require(live.inventory(env) == wanted, "retained inventory mismatch")
+    prior = None
+    if delta in (4, 10, 14):
+        prior = before_removal(wanted, json.loads(rows[-1][3], object_pairs_hook=unique))
+    check_inventory(env, wanted, prior)
     require(live._read_job(job/"startup.json") == raw, "changed plan")
     if interrupt is not None:
-        require(delta == 0 and interrupt in dict(DRILLS), "invalid interruption")
+        require(delta == 0 and interrupt in dict(DRILLS+STOP_DRILLS), "invalid interruption")
         done = subprocess.run([binary, "--interrupt-template-cleanup", str(interrupt)], cwd=work,
                               input=payload, pass_fds=(lock.fileno(),), stdout=subprocess.PIPE, timeout=360)
         require(done.returncode == -signal.SIGKILL and not done.stdout, "cleanup interruption failed")
@@ -110,7 +140,7 @@ def reconcile(job, lock, env, binary, pin, grader, expected=None, interrupt=None
     extra = {}
     if delta:
         recovered = [i for i, row in enumerate(events) if row["details"].get("recovered")]
-        require(recovered == ([] if delta % 2 else [cut+delta]), "unexpected removal reconciliation")
+        require(recovered == ([] if delta % 2 else [cut+delta]), "unexpected cleanup reconciliation")
         extra = dict(cleanup_events=delta, recovered_receipts=len(recovered))
     return dict(**extra, cut=cut, job=live._digest(raw), seed=seed, ledger=counts, recorded_trials=recorded,
                 retained_machines=len(wanted["machine"]), retained_disks=len(wanted["disk"]),
@@ -142,6 +172,7 @@ def main():
     mode.add_argument("--recover", help="private grade job to reconcile and dispose")
     mode.add_argument("--drill", type=Path, metavar="SCANNER", help="run all four fresh interruptions")
     mode.add_argument("--double-drill", type=Path, metavar="SCANNER", help="interrupt cleanup in six fresh jobs")
+    mode.add_argument("--stop-drill", type=Path, metavar="SCANNER", help="interrupt each stop before and after its receipt")
     args = parser.parse_args()
     if not re.fullmatch("[a-f0-9]{64}", args.pin) or not all(os.environ.get(k) for k in
                                                             ("VIRTAX_API", "VIRTAX_API_KEY")):
@@ -154,6 +185,11 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.recover is not None:
             return reconcile(live._job(root, args.recover), lock, env, binary, args.pin, grader)
+        if args.stop_drill:
+            scanner = args.stop_drill.resolve(strict=True)
+            return dict(schema="tomo.template-stop.v1", runs=[
+                dict(drill(root, lock, env, binary, scanner, args.pin, grader, boundary, delta),
+                     cleanup_sigkill=True) for delta, boundary in STOP_DRILLS])
         if args.double_drill:
             scanner = args.double_drill.resolve(strict=True)
             return dict(schema="tomo.template-disposal.v1", runs=[

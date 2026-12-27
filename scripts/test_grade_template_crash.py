@@ -98,7 +98,7 @@ class TemplateCrash(unittest.TestCase):
             self.assertEqual(live._encode(run), live._encode(expected))
 
     def test_second_interruption(self):
-        for delta, boundary in active.DRILLS:
+        for delta, boundary in active.DRILLS+active.STOP_DRILLS:
             cut = active.CUTS[boundary]
             with self.subTest(delta=delta), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -106,7 +106,7 @@ class TemplateCrash(unittest.TestCase):
                 actual = subprocess.run
                 remaining = active.retained(active.verify_native(self.work), delta)
                 self.assertEqual((len(remaining["machine"]), len(remaining["disk"])),
-                                 (1, 3) if delta < 10 else (0, 2) if delta < 14 else (0, 0))
+                                 (2, 3) if delta < 4 else (1, 3) if delta < 10 else (0, 2) if delta < 14 else (0, 0))
 
                 def driver(cmd, **kw):
                     if cmd[0] != "driver":
@@ -117,7 +117,8 @@ class TemplateCrash(unittest.TestCase):
                         return subprocess.CompletedProcess(cmd, -9, stdout=b"")
                     self.assertEqual(cmd, ["driver", "--resume-template-cleanup"])
                     if delta % 2 == 0:
-                        self.rows[cut+delta]["details"].update(recovered=True, absent_reads=2)
+                        proof = "stopped_reads" if delta in (2, 6) else "absent_reads"
+                        self.rows[cut+delta]["details"].update(recovered=True, **{proof: 2})
                     write_fixture(self.work, self.rows, restart=cut+1, again=cut+delta+1)
                     reply = dict(schema="tomo.template-cleanup.v1", cut=cut, inventory_empty=True)
                     return subprocess.CompletedProcess(cmd, 0, stdout=live._encode(reply))
@@ -174,3 +175,27 @@ class TemplateCrash(unittest.TestCase):
                             recovered_receipts=int(delta % 2 == 0),
                             retained_machines=machines, retained_disks=disks)
             self.assertEqual(live._encode(run), live._encode(expected))
+
+    def test_delayed_removal_needs_two_absences(self):
+        for delta in (4, 10, 14):
+            with self.subTest(delta=delta), tempfile.TemporaryDirectory() as tmp:
+                cut = 44
+                job = self.job(Path(tmp), cut)
+                expected = active.retained(active.verify_native(self.work), delta)
+                prior = active.before_removal(expected, self.rows[cut+delta-1])
+                self.assertNotEqual(expected, prior)
+                with (patch.object(active.time, "sleep"),
+                      patch.object(live, "inventory", side_effect=[prior, prior, expected, expected]) as reads):
+                    active.check_inventory(ENV, expected, prior)
+                    self.assertEqual(reads.call_count, 4)
+                write_fixture(self.work, deepcopy(self.rows[:cut+delta]), restart=cut+1)
+                prefix = active.native_rows(self.work)
+                with (patch.object(active.time, "sleep"),
+                      patch.object(live, "inventory", return_value=prior) as reads,
+                      patch.object(active, "read_plan", return_value=active.read_plan(job, ENV, PIN, CLI)),
+                      patch.object(subprocess, "run") as driver):
+                    with self.assertRaises(active.StillPresent):
+                        active.reconcile(job, None, ENV, "driver", PIN, CLI)
+                    driver.assert_not_called()
+                    self.assertEqual(reads.call_count, 5)
+                self.assertEqual(active.native_rows(self.work), prefix)

@@ -100,10 +100,10 @@ def cross_check(db, lines, events, token):
                 restart = seq
             elif events[1]["details"].get("role") == "gradetemplate":
                 # The first recovery begins with grade_aborted. The next
-                # writer can take over immediately before or after a removal
-                # receipt for the second boot's VM, its disk, or the template.
+                # writer can take over just before or after either stop
+                # receipt or a supported machine or disk removal receipt.
                 # Lifecycle checks the prefix, exact targets and receipt fields.
-                require(again is None and seq - restart in (4, 5, 10, 11, 14, 15))
+                require(again is None and seq - restart in (2, 3, 4, 5, 6, 7, 10, 11, 14, 15))
                 again = seq
             else:
                 # Fork recovery can crash after the recovered receipt, running
@@ -274,7 +274,10 @@ class Lifecycle:
 
     def remove(self, action, **fields):
         self.exact("intent", action, **fields)
-        if self.index + 1 in (self.restart, self.again):
+        if action == "stop" and self.index + 1 == self.again:
+            # The retained VM must be confirmed stopped, never absent.
+            fields.update(recovered=True, stopped_reads=2)
+        elif self.index + 1 in (self.restart, self.again):
             require(action in ("remove_machine", "remove_disk", "remove_point"))
             fields.update(recovered=True, absent_reads=2)
         self.exact("receipt", action, **fields)

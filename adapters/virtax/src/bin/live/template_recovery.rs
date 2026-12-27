@@ -203,7 +203,7 @@ pub(super) fn parse(raw: &str, token: &str, handoff: &str, seed: u32) -> Result<
 }
 
 /// Return the original active pair. A missing receipt authorizes inspection
-/// only. The caller must independently establish absence before recording it.
+/// only. The caller must independently verify the stopped VM or absent target.
 pub(super) fn parse_cleanup(
     raw: &str,
     token: &str,
@@ -219,7 +219,7 @@ pub(super) fn parse_cleanup(
     // Elapsed time restarts in the new process. Operation numbers continue
     // from the original journal and always point to the intent, not receipt.
     let mut suffix = Prefix::read(&raw[end..])?;
-    if !matches!(suffix.rows.len(), 4 | 5 | 10 | 11 | 14 | 15) {
+    if !matches!(suffix.rows.len(), 2..=7 | 10 | 11 | 14 | 15) {
         return Err(INVALID.into());
     }
     suffix.take("observed", "grade_aborted", json!({"cut":cut}))?;
@@ -392,7 +392,7 @@ mod tests {
             for delta in 0..=15 {
                 let raw = encode(&rows[..cut + delta]);
                 let parsed = parse_cleanup(&raw, TOKEN, HANDOFF, 42, cut);
-                if matches!(delta, 4 | 5 | 10 | 11 | 14 | 15) {
+                if matches!(delta, 2..=7 | 10 | 11 | 14 | 15) {
                     let state = parsed.unwrap();
                     assert_eq!(state.cut, cut);
                     assert_eq!(state.machines, original.machines);
@@ -400,6 +400,26 @@ mod tests {
                     assert_eq!(state.token, original.token);
                 } else {
                     assert!(parsed.is_err(), "{cut} + {delta}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stop_must_match_the_active_machine_and_original_operation() {
+        for cut in [17, 18, 43, 44] {
+            let rows = interrupted_cleanup(cut);
+            for delta in [2, 3, 6, 7] {
+                let mut altered = rows[..cut + delta].to_vec();
+                let tail = cut + delta - 1;
+                for (field, value) in [
+                    ("machine", json!("foreign")),
+                    ("operation", json!(1)),
+                    ("stopped_reads", json!(2)),
+                ] {
+                    altered[tail] = rows[tail].clone();
+                    altered[tail]["details"][field] = value;
+                    assert!(parse_cleanup(&encode(&altered), TOKEN, HANDOFF, 42, cut).is_err());
                 }
             }
         }

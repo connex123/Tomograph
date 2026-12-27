@@ -368,13 +368,31 @@ python3 infra/test_active_template.py --root "$LAB_ROOT" --drill "$SCANNER" \
 
 #### Resume interrupted template cleanup
 
-Use the same `--recover "$JOB"` command above. It detects the second writer from SQLite and checks the complete journal prefix. The only supported second interruptions occur immediately before or after recording the removal receipt for the second VM, its writable disk or the template. Count from the abort record as event one. The supported cleanup lengths are 4, 5, 10, 11, 14 and 15.
+Use the same `--recover "$JOB"` command above. It detects the second writer from SQLite and checks the complete journal prefix. Count the abort record as event one. A second crash is recoverable immediately before or after the following receipts.
 
-When a receipt is missing, both CLI inventory reads and both SDK snapshots must show the expected remaining resources and the target must be absent. The driver then records a recovered receipt against the original dispatch. A target still present, a torn record, an unsupported boundary or a further interruption requires separate reconciliation. Never repeat a mutation to discover whether it succeeded.
+| Action within the active pair | Before receipt | After receipt |
+|---|---:|---:|
+| Stop second VM | 2 | 3 |
+| Remove second VM | 4 | 5 |
+| Stop first VM | 6 | 7 |
+| Remove second writable disk | 10 | 11 |
+| Remove template | 14 | 15 |
 
-To exercise the six cleanup interruptions, use the fault-drill build on the empty exclusive lab. Each job interrupts grading and then interrupts its recovery. The parent controller checks both SIGKILL exit statuses, the three writers' journal records and final inventory.
+For a stop, the exact guest must still exist. Two matching SDK reads must show both phase fields stopped and the worker released. If the receipt was lost, recovery records the observation against the pending command. The driver checks the stopped state again before removal and will never repeat the stop.
+
+When a removal receipt is missing, the controller allows up to five inventory checks for the target to disappear. It waits only while that exact target is the sole difference and has never disappeared. Any reappearance blocks cleanup. Two consecutive CLI inventory reads and both SDK snapshots must show the expected remaining resources and the target must be absent. The driver then records a recovered receipt against the original dispatch. A target still present, a torn record, an unsupported boundary or a further interruption requires separate reconciliation. Never repeat a mutation to discover whether it succeeded.
+
+To exercise the six removal interruptions, use the fault-drill build on the empty exclusive lab. Each job interrupts grading and then interrupts its recovery. The parent controller checks both SIGKILL exit statuses, the three writers' journal records and final inventory.
 
 ```sh
 python3 infra/test_active_template.py --root "$LAB_ROOT" --double-drill "$SCANNER" \
+  --live-disposable "$LIVE" --scanner-sha256 "$SCANNER_SHA256" --grader "$PWD/target/debug/tomo"
+```
+
+
+To exercise both stop operations with and without their receipts, use the same exclusive setup and run four jobs.
+
+```sh
+python3 infra/test_active_template.py --root "$LAB_ROOT" --stop-drill "$SCANNER" \
   --live-disposable "$LIVE" --scanner-sha256 "$SCANNER_SHA256" --grader "$PWD/target/debug/tomo"
 ```

@@ -746,10 +746,12 @@ class Ledger(unittest.TestCase):
                     second = cut+delta
                     # Include plausible absence evidence at the two unsupported
                     # removal boundaries. The writer position must still fail.
-                    if delta in (4, 8, 10, 12, 14):
+                    if delta in (2, 6):
+                        rows[second]["details"].update(recovered=True, stopped_reads=2)
+                    elif delta in (4, 8, 10, 12, 14):
                         rows[second]["details"].update(recovered=True, absent_reads=2)
                     self.write(rows, restart=cut+1, again=second+1)
-                    if delta not in (4, 5, 10, 11, 14, 15):
+                    if delta not in (2, 3, 4, 5, 6, 7, 10, 11, 14, 15):
                         self.reject()
                         continue
                     counts, events = verify_records(self.path)
@@ -757,6 +759,32 @@ class Ledger(unittest.TestCase):
                     self.assertEqual(counts["events"], cut+16)
                     self.assertEqual(counts["operations"], 12 if cut <= 18 else 22)
                     self.assertEqual(events, rows)
+
+    def test_template_stop_restart_requires_exact_stopped_evidence(self):
+        for cut in (17, 18, 43, 44):
+            for delta in (2, 6):
+                index = cut+delta
+                rows = aborted_inspection(cut)
+                self.assertEqual(rows[index]["action"], "stop")
+                machine = rows[index]["details"]["machine"]
+                for proof in ({}, dict(recovered=True, absent_reads=2),
+                              dict(recovered=1, stopped_reads=2), dict(recovered=False, stopped_reads=2),
+                              dict(recovered=True, stopped_reads=1), dict(recovered=True, stopped_reads=2.0),
+                              dict(recovered=True, stopped_reads=2, extra=1),
+                              dict(recovered=True, stopped_reads=2, machine="foreign")):
+                    with self.subTest(cut=cut, delta=delta, proof=proof):
+                        altered = deepcopy(rows)
+                        altered[index]["details"] = {"machine": machine, **proof}
+                        self.write(altered, restart=cut+1, again=index+1)
+                        self.reject()
+                rows[index]["details"].update(recovered=True, stopped_reads=2)
+                for again in (None, index+2):
+                    self.write(deepcopy(rows), restart=cut+1, again=again)
+                    self.reject()  # A receipt committed before restart must be ordinary.
+                repeated = rows[:index+1]+deepcopy(rows[index-1:index+1])+rows[index+1:]
+                repeated[index+2]["details"] = dict(machine=machine)
+                self.write(repeated, restart=cut+1, again=index+1)
+                self.reject()
 
     def test_template_cleanup_lost_receipt_requires_ownership_and_absence(self):
         cut = 44

@@ -316,9 +316,15 @@ pub async fn recover_template(resume: bool, drill: Option<usize>) -> Result<Valu
             .map_err(|_| "template interruption deadline")??;
         return Err("missed template interruption".into());
     }
-    timeout(Duration::from_secs(240), lab.cleanup())
-        .await
-        .map_err(|_| "template disposal deadline")??;
+    timeout(Duration::from_secs(240), async {
+        if matches!(delta, 2 | 3 | 6 | 7) {
+            lab.finish_stopped_cleanup().await
+        } else {
+            lab.cleanup().await
+        }
+    })
+    .await
+    .map_err(|_| "template disposal deadline")??;
     Ok(json!({"schema":"tomo.template-cleanup.v1","cut":state.cut,"inventory_empty":true}))
 }
 

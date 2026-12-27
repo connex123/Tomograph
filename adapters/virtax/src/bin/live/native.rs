@@ -257,7 +257,7 @@ impl Native {
                         if matches!(cut, 17 | 18 | 43 | 44)
                             && matches!(
                                 count.checked_sub(cut),
-                                Some(4 | 5 | 10 | 11 | 14 | 15)
+                                Some(2..=7 | 10 | 11 | 14 | 15)
                             ) =>
                     {
                         // Refused attempts may advance the fence without writing.
@@ -380,6 +380,7 @@ impl Native {
                     let supported = matches!(k.as_str(), "boot/parent" | "restore/a" | "restore/b")
                         || k.split_once('/').is_some_and(|(action, _)| {
                             matches!(action, "remove_machine" | "remove_disk" | "remove_point")
+                                || (action == "stop" && matches!(mode, Mode::TemplateCleanup(_)))
                         });
                     !supported || c.state != "dispatching"
                 })
@@ -392,9 +393,10 @@ impl Native {
             Mode::TemplateCleanup(cut) => {
                 let delta = ledger.next - 1 - cut as i64;
                 let expected = match delta {
+                    2 | 6 => Some("stop/"),
                     4 => Some("remove_machine/"),
                     10 | 14 => Some("remove_disk/"),
-                    5 | 11 | 15 => None,
+                    3 | 5 | 7 | 11 | 15 => None,
                     _ => return Err(ERROR.into()),
                 };
                 let actual = ledger.pending.first_key_value();
@@ -577,6 +579,20 @@ mod tests {
         })
     }
     #[test]
+    fn ordinary_recovery_cannot_adopt_an_unconfirmed_stop() {
+        with_ledger(|mut n, f, db, log, id| {
+            n.record(
+                f,
+                json!({"stage":"intent","action":"stop","details":{"machine":"right"}}),
+            )
+            .unwrap();
+            drop(n);
+            let raw = fs::read_to_string(log).unwrap();
+            assert!(Native::at(db, id, "endpoint", Some(&raw)).is_err());
+        });
+    }
+
+    #[test]
     fn missing_deletion_receipts_complete_the_original_command() {
         for (action, field) in [
             ("remove_machine", "machine"),
@@ -633,7 +649,18 @@ mod tests {
 
     #[test]
     fn template_cleanup_keeps_the_original_operation_across_fence_gaps() {
-        for (cut, delta) in [(17, 4), (18, 5), (43, 10), (44, 11), (17, 14), (44, 15)] {
+        for (cut, delta) in [
+            (17, 2),
+            (18, 3),
+            (17, 4),
+            (18, 5),
+            (43, 6),
+            (44, 7),
+            (43, 10),
+            (44, 11),
+            (17, 14),
+            (44, 15),
+        ] {
             with_ledger(|mut n, f, db, log, id| {
                 for _ in 1..cut {
                     n.record(f, event("observed", "ready", "grade")).unwrap();
@@ -660,7 +687,15 @@ mod tests {
                 if delta % 2 == 0 {
                     let mut receipt = tail[delta].clone();
                     receipt["details"]["recovered"] = json!(true);
-                    receipt["details"]["absent_reads"] = json!(2);
+                    if matches!(delta, 2 | 6) {
+                        let target = if delta == 2 { "right" } else { "left" };
+                        assert!(third.pending_target("stop", target));
+                        assert!(!third.pending_target("stop", "other"));
+                        assert!(!third.pending_target("remove_machine", target));
+                        receipt["details"]["stopped_reads"] = json!(2);
+                    } else {
+                        receipt["details"]["absent_reads"] = json!(2);
+                    }
                     let bound = third.record(f, receipt).unwrap();
                     assert_eq!(bound["details"]["operation"], cut + delta);
                     let history = third.db.events_after(&third.run, 0).unwrap();
@@ -683,7 +718,13 @@ mod tests {
     #[test]
     fn template_cleanup_checks_sqlite_marker_and_generation_boundary() {
         let cut = 18;
-        for case in ["marker", "generation", "open-stop", "retired"] {
+        for case in [
+            "marker",
+            "generation",
+            "wrong-action",
+            "misplaced-stop",
+            "retired",
+        ] {
             with_ledger(|mut n, f, db, log, id| {
                 for _ in 1..cut {
                     n.record(f, event("observed", "ready", "grade")).unwrap();
@@ -691,6 +732,12 @@ mod tests {
                 let mut rows = template_tail(cut);
                 if case == "marker" {
                     rows[0]["details"]["extra"] = json!(true);
+                }
+                if case == "wrong-action" {
+                    rows[1]["action"] = json!("remove_machine");
+                }
+                if case == "misplaced-stop" {
+                    rows[3]["action"] = json!("stop");
                 }
                 if case == "generation" {
                     n.record(f, rows.remove(0)).unwrap();
@@ -700,7 +747,8 @@ mod tests {
                 let mut second = Native::at(db, id, "endpoint", Some(&prefix)).unwrap();
                 let count = match case {
                     "generation" => 4,
-                    "open-stop" => 2,
+                    "wrong-action" => 2,
+                    "misplaced-stop" => 4,
                     "retired" => 13,
                     _ => 5,
                 };
