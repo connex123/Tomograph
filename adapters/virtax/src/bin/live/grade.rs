@@ -276,7 +276,12 @@ struct TemplateRecovery {
     cut: usize,
 }
 
-pub async fn recover_template(resume: bool, drill: Option<usize>) -> Result<Value> {
+pub(super) enum CleanupDrill {
+    Kill(usize),
+    Disconnect,
+}
+
+pub async fn recover_template(resume: bool, drill: Option<CleanupDrill>) -> Result<Value> {
     if drill.is_some() && (resume || !cfg!(feature = "fault-drills")) {
         return Err(INVALID.into());
     }
@@ -310,7 +315,15 @@ pub async fn recover_template(resume: bool, drill: Option<usize>) -> Result<Valu
     if !resume {
         lab.record("observed", "grade_aborted", json!({"cut":cut}))?;
     }
-    if let Some(at) = drill {
+    if let Some(CleanupDrill::Disconnect) = drill {
+        timeout(Duration::from_secs(240), lab.disconnect_template_removal())
+            .await
+            .map_err(|_| "template disconnect deadline")??;
+        return Ok(
+            json!({"schema":"tomo.removal-unresolved.v1","cut":cut,"response_data_dropped":true}),
+        );
+    }
+    if let Some(CleanupDrill::Kill(at)) = drill {
         timeout(Duration::from_secs(240), lab.interrupt_template_cleanup(at))
             .await
             .map_err(|_| "template interruption deadline")??;

@@ -1,11 +1,14 @@
 """Clean up a settled two-VM template crash without replaying a single trial."""
 import argparse
+from contextlib import closing
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import signal
+import sqlite3
+import tempfile
 import subprocess
 import time
 
@@ -37,6 +40,43 @@ def interrupted(work):
     verified = verify_native(work, rows[:cut] if delta else None)
     require(verified == rows, "journal changed")
     return rows, cut, delta
+
+
+def torn_controls(work, rows):
+    """Damage disposable snapshots only. Never pass a damaged job to a driver."""
+    projection = (work/"lab.jsonl").read_bytes()
+    last = rows[-1][3]
+    require(projection.endswith(last+b"\n") and len(last) > 2, "unexpected journal tail")
+    refused = []
+    with tempfile.TemporaryDirectory(prefix="journal-control-", dir=work) as tmp:
+        clone = Path(tmp)
+        db, log = clone/"native.sqlite", clone/"lab.jsonl"
+        uri = (work/"native.sqlite").resolve().as_uri()+"?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as src, closing(sqlite3.connect(db)) as dst:
+            src.backup(dst)
+        log.write_bytes(projection)
+        require(interrupted(clone)[0] == rows, "control snapshot changed")
+        prefix = projection[:-len(last)-1]
+        for name, data in (("partial_record", prefix+last[:len(last)//2]),
+                           ("missing_newline", projection[:-1]), ("missing_record", prefix)):
+            log.write_bytes(data)
+            try:
+                interrupted(clone)
+            except RuntimeError:
+                refused.append(name)
+            else:
+                raise RuntimeError("damaged projection accepted")
+        log.write_bytes(projection)
+        with db.open("r+b") as stream:
+            stream.truncate(db.stat().st_size//2)
+        try:
+            interrupted(clone)
+        except (sqlite3.DatabaseError, RuntimeError):
+            refused.append("truncated_sqlite")
+        else:
+            raise RuntimeError("truncated database accepted")
+    require(interrupted(work)[0] == rows, "source journal changed")
+    return refused
 
 
 def retained(rows, delta=0):
@@ -113,6 +153,27 @@ def reconcile(job, lock, env, binary, pin, grader, expected=None, interrupt=None
         prior = before_removal(wanted, json.loads(rows[-1][3], object_pairs_hook=unique))
     check_inventory(env, wanted, prior)
     require(live._read_job(job/"startup.json") == raw, "changed plan")
+    if interrupt == "disconnect":
+        require(delta == 0, "unexpected disconnect boundary")
+        done = subprocess.run([binary, "--disconnect-template-removal"], cwd=work,
+                              input=payload, pass_fds=(lock.fileno(),), stdout=subprocess.PIPE,
+                              timeout=360, check=True)
+        reply = json.loads(done.stdout, object_pairs_hook=unique)
+        require(live._encode(reply) == live._encode(dict(schema="tomo.removal-unresolved.v1",
+                                                        cut=cut, response_data_dropped=True)),
+                "unverified disconnect")
+        pending = verify_native(work, rows)
+        require(len(pending) == cut+4, "unexpected pending removal")
+        intent = json.loads(pending[-1][3], object_pairs_hook=unique)
+        require(intent["stage"] == "intent" and intent["action"] == "remove_machine",
+                "expected unresolved VM removal")
+        # Always attempt the normal reconciliation even if a diagnostic fails.
+        try:
+            refused = torn_controls(work, pending)
+        finally:
+            result = reconcile(job, lock, env, binary, pin, grader, cut)
+        require(result["recovered_receipts"] == 1, "missing removal evidence")
+        return dict(result, response_data_dropped=True, refused=refused)
     if interrupt is not None:
         require(delta == 0 and interrupt in dict(DRILLS+STOP_DRILLS), "invalid interruption")
         done = subprocess.run([binary, "--interrupt-template-cleanup", str(interrupt)], cwd=work,
@@ -173,6 +234,8 @@ def main():
     mode.add_argument("--drill", type=Path, metavar="SCANNER", help="run all four fresh interruptions")
     mode.add_argument("--double-drill", type=Path, metavar="SCANNER", help="interrupt cleanup in six fresh jobs")
     mode.add_argument("--stop-drill", type=Path, metavar="SCANNER", help="interrupt each stop before and after its receipt")
+    mode.add_argument("--disconnect-drill", type=Path, metavar="SCANNER",
+                      help="drop a removal response in each pair and test torn journal copies")
     args = parser.parse_args()
     if not re.fullmatch("[a-f0-9]{64}", args.pin) or not all(os.environ.get(k) for k in
                                                             ("VIRTAX_API", "VIRTAX_API_KEY")):
@@ -185,6 +248,11 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.recover is not None:
             return reconcile(live._job(root, args.recover), lock, env, binary, args.pin, grader)
+        if args.disconnect_drill:
+            scanner = args.disconnect_drill.resolve(strict=True)
+            return dict(schema="tomo.template-disconnect.v1", runs=[
+                drill(root, lock, env, binary, scanner, args.pin, grader, boundary, "disconnect")
+                for boundary in ("first-before", "second-after")])
         if args.stop_drill:
             scanner = args.stop_drill.resolve(strict=True)
             return dict(schema="tomo.template-stop.v1", runs=[

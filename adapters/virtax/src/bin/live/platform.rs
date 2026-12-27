@@ -65,6 +65,8 @@ struct OwnedMachine {
 }
 
 enum StopPolicy {
+    #[cfg(feature = "fault-drills")]
+    Disconnect,
     Normal,
     AlreadyStopped,
     Drill(usize),
@@ -818,7 +820,7 @@ impl Lab {
         })
     }
 
-    pub(super) async fn interrupt_template_cleanup(&mut self, delta: usize) -> R<()> {
+    fn check_template_drill(&self) -> R<()> {
         if !cfg!(feature = "fault-drills")
             || self.closed
             || !self.native.settled()
@@ -826,9 +828,34 @@ impl Lab {
             || self.disks.len() != 3
             || self.trace.len() != 1
             || self.trace[0]["action"] != "grade_aborted"
-            || !matches!(delta, 2..=7 | 10 | 11 | 14 | 15)
         {
             return Err("unexpected template drill state".into());
+        }
+        Ok(())
+    }
+
+    pub(super) async fn disconnect_template_removal(&mut self) -> R<()> {
+        self.check_template_drill()?;
+        #[cfg(feature = "fault-drills")]
+        {
+            tomo_inventory::require_runtime(
+                &sdk("pre-cleanup version", self.client.version()).await?,
+            )?;
+            self.closed = true;
+            let machine = self.machines[1].clone();
+            self.submit_removal(&machine, StopPolicy::Disconnect)
+                .await?;
+            if self.trace.len() == 4 && self.native.pending_target("remove_machine", &machine.id) {
+                return Ok(());
+            }
+        }
+        Err("unverified removal disconnect".into())
+    }
+
+    pub(super) async fn interrupt_template_cleanup(&mut self, delta: usize) -> R<()> {
+        self.check_template_drill()?;
+        if !matches!(delta, 2..=7 | 10 | 11 | 14 | 15) {
+            return Err("invalid cleanup interruption".into());
         }
         tomo_inventory::require_runtime(&sdk("pre-cleanup version", self.client.version()).await?)?;
         self.closed = true;
@@ -1867,10 +1894,14 @@ impl Lab {
             if matches!(policy, StopPolicy::Drill(at) if self.trace.len() == at) {
                 return super::unsealed::kill();
             }
-        } else if matches!(policy, StopPolicy::Drill(_)) {
+        } else if !matches!(policy, StopPolicy::Normal | StopPolicy::AlreadyStopped) {
             return Err("drill guest stopped prematurely".into());
         }
         self.record("intent", "remove_machine", json!({"machine":id}))?;
+        #[cfg(feature = "fault-drills")]
+        if matches!(policy, StopPolicy::Disconnect) {
+            return super::transport_fault::disconnect_remove(id).await;
+        }
         let receipt = sdk("remove machine", handle.remove()).await?;
         if receipt.removed.as_str() != id {
             return Err("removed machine ID mismatch".into());

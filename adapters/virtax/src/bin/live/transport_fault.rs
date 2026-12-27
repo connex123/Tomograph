@@ -1,4 +1,4 @@
-//! One generated Machine.Create call. Disconnect the pinned socket on the
+//! One generated Machine.Create or Machine.Remove call. Disconnect the pinned socket on the
 //! first reply DATA frame without a listener or changes to host routing.
 use super::{Result, platform};
 use hyper_util::rt::TokioIo;
@@ -10,12 +10,26 @@ use tokio::{
 };
 use tonic::transport::Endpoint;
 use virtax_control_api::{
-    machine::{CreateRequest, machine_client::MachineClient},
+    machine::{CreateRequest, RemoveRequest, machine_client::MachineClient},
     proof::Proof,
 };
 use virtax_machine::proto::{Described, FromPoint, Labels, Start, start};
 
-const INVALID: &str = "restore connection did not reach response data";
+const INVALID: &str = "connection did not reach response data";
+
+enum Request {
+    Create(Box<CreateRequest>),
+    Remove(RemoveRequest),
+}
+
+impl Request {
+    fn action(&self) -> &'static str {
+        match self {
+            Self::Create(_) => "restore",
+            Self::Remove(_) => "remove",
+        }
+    }
+}
 
 // Forward HTTP/2 connection control only. Require HEADERS followed by a
 // nonempty DATA frame on stream 1. Never forward application responses.
@@ -57,15 +71,6 @@ async fn response(
 }
 
 pub async fn disconnect(token: &str, point: String, disk: String) -> Result<()> {
-    let supplied = env::var("VIRTAX_API").map_err(|_| "missing endpoint")?;
-    let pin = option_env!("TOMO_LAB_IPV4");
-    platform::endpoint(pin, &supplied)?;
-    let ip: Ipv4Addr = pin
-        .ok_or("missing pin")?
-        .parse()
-        .map_err(|_| "invalid pin")?;
-    let secret = env::var("VIRTAX_API_KEY").map_err(|_| "missing key")?;
-    let proof = Proof::new(&secret).map_err(|_| "invalid key")?;
     let request = CreateRequest {
         start: Some(Start {
             from: Some(start::From::Point(FromPoint { point, disk })),
@@ -83,22 +88,45 @@ pub async fn disconnect(token: &str, point: String, disk: String) -> Result<()> 
         }),
         ..Default::default()
     };
+    pinned(Request::Create(Box::new(request))).await
+}
+
+/// Only the caller can verify ownership and later reconcile an absent VM.
+/// Success means the client lost a response, never that removal succeeded.
+pub(super) async fn disconnect_remove(id: &str) -> Result<()> {
+    if id.is_empty() || id.len() > 256 || !id.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("invalid removal target".into());
+    }
+    pinned(Request::Remove(RemoveRequest { machine: id.into() })).await
+}
+
+async fn pinned(request: Request) -> Result<()> {
+    let action = request.action();
+    let supplied = env::var("VIRTAX_API").map_err(|_| "missing endpoint")?;
+    let pin = option_env!("TOMO_LAB_IPV4");
+    platform::endpoint(pin, &supplied)?;
+    let ip: Ipv4Addr = pin
+        .ok_or("missing pin")?
+        .parse()
+        .map_err(|_| "invalid pin")?;
+    let secret = env::var("VIRTAX_API_KEY").map_err(|_| "missing key")?;
+    let proof = Proof::new(&secret).map_err(|_| "invalid key")?;
     let endpoint = Endpoint::from_shared(supplied).map_err(|_| "invalid endpoint")?;
     timeout(Duration::from_secs(120), async {
         let socket = TcpStream::connect((ip, 7400))
             .await
-            .map_err(|_| "restore connect failed")?;
+            .map_err(|_| format!("{action} connect failed"))?;
         call(socket, endpoint, proof, request).await
     })
     .await
-    .map_err(|_| "restore transport deadline, inspect inventory")?
+    .map_err(|_| format!("{action} transport deadline, inspect inventory"))?
 }
 
 async fn call(
     socket: impl AsyncRead + AsyncWrite + Unpin,
     endpoint: Endpoint,
     proof: Proof,
-    request: CreateRequest,
+    request: Request,
 ) -> Result<()> {
     let (mut read, mut write) = tokio::io::split(socket);
     let (client, pipe) = tokio::io::duplex(65536);
@@ -111,16 +139,19 @@ async fn call(
                 .ok_or(io::Error::from(io::ErrorKind::NotConnected)),
         )
     });
+    let action = request.action();
+    let removing = matches!(request, Request::Remove(_));
     let rpc = async {
         let channel = endpoint
             .connect_with_connector(connector)
             .await
-            .map_err(|_| "restore handshake failed")?;
-        MachineClient::with_interceptor(channel, proof)
-            .create(request)
-            .await
-            .err()
-            .ok_or("restore reply unexpectedly delivered")
+            .map_err(|_| format!("{action} handshake failed"))?;
+        let mut client = MachineClient::with_interceptor(channel, proof);
+        match request {
+            Request::Create(req) => client.create(*req).await.err(),
+            Request::Remove(req) => client.remove(req).await.err(),
+        }
+        .ok_or_else(|| format!("{action} reply unexpectedly delivered"))
     };
     let link = async move {
         tokio::select! {
@@ -137,7 +168,11 @@ async fn call(
     ) {
         return Err("unexpected disconnect status".to_string());
     }
-    Err("restore response transport disconnected".into())
+    if removing {
+        Ok(())
+    } else {
+        Err("restore response transport disconnected".into())
+    }
 }
 
 #[cfg(test)]
@@ -169,40 +204,82 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn generated_client_loses_response_after_single_request() {
+    async fn simulate_call(request: Request, reply: &[u8]) -> Result<()> {
+        let removing = matches!(request, Request::Remove(_));
         let (client, mut server) = tokio::io::duplex(65536);
         let simulate = async {
             let mut preface = [0; 24];
             server.read_exact(&mut preface).await.unwrap();
             assert_eq!(&preface, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
             server.write_all(SETTINGS).await.unwrap();
+            let mut body = Vec::new();
             loop {
                 let mut header = [0; 9];
                 server.read_exact(&mut header).await.unwrap();
                 let n = u32::from_be_bytes([0, header[0], header[1], header[2]]) as usize;
-                server.read_exact(&mut vec![0; n]).await.unwrap();
-                if header[3] == 0 && header[4] & 1 != 0 {
+                let mut frame = vec![0; n];
+                server.read_exact(&mut frame).await.unwrap();
+                if header[3] == 0 {
                     assert_eq!(&header[5..], &[0, 0, 0, 1]);
-                    break;
+                    body.extend(frame);
+                    if header[4] & 1 != 0 {
+                        break;
+                    }
                 }
             }
-            server.write_all(&[HEADERS, DATA].concat()).await.unwrap();
+            if removing {
+                // Exactly one uncompressed request, protobuf field 1 = "vm-42".
+                assert_eq!(body, b"\0\0\0\0\x07\x0a\x05vm-42");
+            }
+            server.write_all(reply).await.unwrap();
+            server.shutdown().await.unwrap();
         };
         let rpc = call(
             client,
             Endpoint::from_static("http://localhost"),
             Proof::new("test").unwrap(),
-            CreateRequest::default(),
+            request,
         );
         let (status, ()) = timeout(Duration::from_secs(3), async {
             tokio::join!(rpc, simulate)
         })
         .await
         .unwrap();
+        status
+    }
+
+    #[tokio::test]
+    async fn generated_client_loses_response_after_single_request() {
+        let request = Request::Create(Box::default());
+        let status = simulate_call(request, &[HEADERS, DATA].concat()).await;
         assert_eq!(
             status.unwrap_err(),
             "restore response transport disconnected"
         );
+    }
+
+    #[tokio::test]
+    async fn removal_requires_response_data_for_the_single_request() {
+        let request = || {
+            Request::Remove(RemoveRequest {
+                machine: "vm-42".into(),
+            })
+        };
+        simulate_call(request(), &[HEADERS, DATA].concat())
+            .await
+            .unwrap();
+        for invalid in [vec![], HEADERS.to_vec(), [HEADERS, &DATA[..9]].concat()] {
+            assert!(simulate_call(request(), &invalid).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_targets_are_rejected_before_connecting() {
+        for id in ["", "vm id", "vm\n", &"x".repeat(257)] {
+            assert_eq!(
+                disconnect_remove(id).await.unwrap_err(),
+                "invalid removal target"
+            );
+        }
     }
 }

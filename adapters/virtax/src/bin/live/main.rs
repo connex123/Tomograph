@@ -212,6 +212,8 @@ async fn main() -> ExitCode {
         grade::run(grade::Profile::Template, Some("between-pairs")).await
     } else if args == ["--recover-template-grade"] {
         grade::recover_template(false, None).await
+    } else if args == ["--disconnect-template-removal"] {
+        grade::recover_template(false, Some(grade::CleanupDrill::Disconnect)).await
     } else if args == ["--resume-template-cleanup"] {
         grade::recover_template(true, None).await
     } else if let [flag, delta] = args.as_slice()
@@ -221,7 +223,7 @@ async fn main() -> ExitCode {
             "2" | "3" | "4" | "5" | "6" | "7" | "10" | "11" | "14" | "15"
         )
     {
-        grade::recover_template(false, delta.parse().ok()).await
+        grade::recover_template(false, delta.parse().ok().map(grade::CleanupDrill::Kill)).await
     } else if let [flag, cut] = args.as_slice()
         && flag == "--interrupt-template-grade"
     {

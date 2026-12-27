@@ -396,3 +396,16 @@ To exercise both stop operations with and without their receipts, use the same e
 python3 infra/test_active_template.py --root "$LAB_ROOT" --stop-drill "$SCANNER" \
   --live-disposable "$LIVE" --scanner-sha256 "$SCANNER_SHA256" --grader "$PWD/target/debug/tomo"
 ```
+
+#### Lose the removal reply and check torn journals
+
+Use the same pinned fault-drill build and empty dedicated lab. This command runs two independent jobs, one per active pair.
+
+```sh
+python3 infra/test_active_template.py --root "$LAB_ROOT" --disconnect-drill "$SCANNER" \
+  --live-disposable "$LIVE" --scanner-sha256 "$SCANNER_SHA256" --grader "$PWD/target/debug/tomo"
+```
+
+After a grading interruption the recovery driver confirms ownership, stops the second VM and records a removal intent. It sends a single Machine.Remove through the pinned connection and drops the response before the client can decode it. The drill requires response data and a transport error. Neither tells the controller whether removal succeeded. It must reconcile the outstanding dispatch from the journal and independent inventory checks.
+
+The harness also backs up the open job's SQLite database and copies its JSONL projection into a private temporary directory. It checks an intact copy before testing partial and missing records, a missing newline and a truncated SQLite file. Only the intact original can drive cleanup. Preserve any damaged original for separate review. Never synthesize a missing command or retry a pending removal.

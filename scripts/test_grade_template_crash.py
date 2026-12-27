@@ -217,3 +217,37 @@ class TemplateCrash(unittest.TestCase):
             expected.update(job=run["job"], cleanup_events=delta, cleanup_sigkill=True,
                             recovered_receipts=int(delta % 2 == 0), retained_machines=machines)
             self.assertEqual(live._encode(run), live._encode(expected))
+
+    def test_transport_loss_with_torn_copies(self):
+        for cut in (17, 44):
+            with self.subTest(cut=cut), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                job = self.job(root, cut)
+                remaining = active.retained(active.verify_native(self.work), 4)
+                actual = subprocess.run
+                calls = []
+
+                def driver(cmd, **kw):
+                    if cmd[0] != "driver":
+                        return actual(cmd, **kw)
+                    calls.append(cmd[1])
+                    if cmd[1] == "--disconnect-template-removal":
+                        write_fixture(self.work, deepcopy(self.rows[:cut+4]), restart=cut+1)
+                        reply = dict(schema="tomo.removal-unresolved.v1", cut=cut, response_data_dropped=True)
+                    else:
+                        self.assertEqual(cmd[1], "--resume-template-cleanup")
+                        self.rows[cut+4]["details"].update(recovered=True, absent_reads=2)
+                        write_fixture(self.work, self.rows, restart=cut+1, again=cut+5)
+                        reply = dict(schema="tomo.template-cleanup.v1", cut=cut, inventory_empty=True)
+                    return subprocess.CompletedProcess(cmd, 0, stdout=live._encode(reply))
+
+                reads = [self.wanted]*2 + [remaining]*2 + [{}, {}]
+                with (patch.object(live, "inventory", side_effect=reads), patch.object(subprocess, "run", driver),
+                      (root/"native.lock").open("a") as lock):
+                    result = active.reconcile(job, lock, ENV, "driver", PIN, CLI, cut, "disconnect")
+                self.assertEqual(calls, ["--disconnect-template-removal", "--resume-template-cleanup"])
+                self.assertEqual(result["refused"], ["partial_record", "missing_newline",
+                                                      "missing_record", "truncated_sqlite"])
+                self.assertEqual(result["recovered_receipts"], 1)
+                self.assertIsNone(result["verdict"])
+                self.assertFalse(list(self.work.glob("journal-control-*")))
