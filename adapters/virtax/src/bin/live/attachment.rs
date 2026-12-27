@@ -75,8 +75,16 @@ fn decode(raw: &[u8], sizes: [u64; 2]) -> Result<Value> {
 }
 
 pub(super) async fn sample(lab: &Lab, id: &str) -> Result<Value> {
-    let raw = exec(&lab.client, id, Exec::new(["sh", "-c", PROBE]), vec![]).await?;
-    decode(&raw, lab.inspector_sizes()?)
+    sample_devices(&lab.client, id, lab.inspector_sizes()?).await
+}
+
+pub(super) async fn sample_devices(
+    client: &virtax::Client,
+    id: &str,
+    sizes: [u64; 2],
+) -> Result<Value> {
+    let raw = exec(client, id, Exec::new(["sh", "-c", PROBE]), vec![]).await?;
+    decode(&raw, sizes)
 }
 
 pub(super) fn report(lab: &Lab, readings: [Value; 2]) -> Result<Value> {

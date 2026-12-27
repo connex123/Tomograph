@@ -638,6 +638,16 @@ impl Lab {
         }
         let (client, _) = Self::session().await?;
         expected.inspect(&client).await?;
+        // A missing or changed guest observation must leave the retained graph
+        // intact. Only admit the lab to the normal cleanup path after this read.
+        if let Some(first) = &expected.inspector {
+            super::file_probe::verify_retained(
+                &trace,
+                first.id,
+                super::attachment::sample_devices(&client, first.id, first.copy_sizes),
+            )
+            .await?;
+        }
         let [origin, left, (point, frozen)] =
             expected.points.map(|(p, d)| (p.to_owned(), d.to_owned()));
         Ok(Self {

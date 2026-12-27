@@ -285,18 +285,21 @@ pub(super) async fn first_scan(
     inspect(lab, first, scanner, &digest, 1, tamper, branch).await
 }
 
-pub(super) async fn resume_pair(lab: &mut Lab, scanner: &[u8], tamper: bool) -> Result<Value> {
-    let original = lab.trace.last().ok_or("missing recorded scan")?["details"].clone();
-    let id = lab
-        .trace
-        .get(67)
-        .and_then(|row| row["details"]["machine"].as_str())
-        .ok_or("missing retained inspector")?;
-    check_lineage(&lab.trace, id, 1, true)?;
-    // Check the retained device map and write counters without scanning files again.
-    if attachment::sample(lab, id).await? != original["attachment"]["readings"][1] {
+pub(super) async fn verify_retained(
+    trace: &[Value],
+    id: &str,
+    sample: impl Future<Output = Result<Value>>,
+) -> Result<()> {
+    check_lineage(trace, id, 1, true)?;
+    let original = trace.last().ok_or("missing recorded scan")?;
+    if sample.await? != original["details"]["attachment"]["readings"][1] {
         return Err("retained inspector devices changed".into());
     }
+    Ok(())
+}
+
+pub(super) async fn resume_pair(lab: &mut Lab, scanner: &[u8], tamper: bool) -> Result<Value> {
+    let original = lab.trace.last().ok_or("missing recorded scan")?["details"].clone();
     finish_pair(lab, original, scanner, tamper, true).await
 }
 
@@ -336,6 +339,42 @@ pub async fn run(path: &str, digest: &str, tamper: bool) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn retained_inspector_admission_requires_a_fresh_matching_sample() {
+        let bundle: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/branch-grade/inspection.json"
+        ))
+        .unwrap();
+        for arm in ["positive", "negative"] {
+            let trace = &bundle[arm].as_array().unwrap()[..69];
+            let id = trace[67]["details"]["machine"].as_str().unwrap();
+            let saved = &trace[68]["details"]["attachment"]["readings"][1];
+            verify_retained(trace, id, async { Ok(saved.clone()) })
+                .await
+                .unwrap();
+            let mut changed = saved.clone();
+            changed["left"]["device"] = saved["right"]["device"].clone();
+            changed["right"]["device"] = saved["left"]["device"].clone();
+            assert!(
+                verify_retained(trace, id, async { Ok(changed) })
+                    .await
+                    .is_err()
+            );
+            assert!(
+                verify_retained(trace, id, async { Err("guest deadline exceeded".into()) })
+                    .await
+                    .is_err()
+            );
+            assert!(
+                verify_retained(trace, "other", async {
+                    panic!("must verify lineage first")
+                })
+                .await
+                .is_err()
+            );
+        }
+    }
+
     #[test]
     fn private_copies_match_their_point_and_inspector() {
         let mut rows = vec![];
