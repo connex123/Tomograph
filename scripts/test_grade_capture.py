@@ -35,7 +35,7 @@ class CaptureRecovery(unittest.TestCase):
         for guard in (patch.object(branch.live, "inventory", side_effect=lambda env: self.inventory),
                       patch.object(branch.live, "cli_env", return_value=self.env),
                       patch.object(branch.live, "execute", side_effect=self.grade),
-                      patch.object(branch.branch_capture, "subprocess", Namespace(run=self.driver))):
+                      patch.object(branch.branch_capture, "subprocess", Namespace(run=self.driver, PIPE=-1))):
             guard.start()
             self.addCleanup(guard.stop)
         previous = os.umask(0o022)
@@ -65,6 +65,14 @@ class CaptureRecovery(unittest.TestCase):
                                       disk=sorted(r["disk"] for r in branch.details(prefix, "disk_ready")),
                                       point=sorted(r["point"] for r in points), network=[])
                 return Namespace(returncode=-signal.SIGKILL)
+            if flag.startswith("--refuse-"):
+                self.assertEqual(flag, "--refuse-inspection-" + ("tamper" if tamper else "grade"))
+                self.assertEqual(kwargs["stderr"], -1)
+                self.advance_fence(cwd)
+                if getattr(self, "change", None):
+                    self.change(cwd, stdout)
+                return Namespace(returncode=1, stderr=getattr(self, "refusal_message",
+                                 b"live: injected inspector admission refusal\n"))
             if getattr(self, "refuse", False):
                 # Native::open took the fence but guest admission wrote no events.
                 self.advance_fence(cwd)
@@ -97,6 +105,19 @@ class CaptureRecovery(unittest.TestCase):
         args.check_only = True
         args.interrupt_inspection = args.interrupt_capture = False
         return branch.run(args, self.secrets)
+
+    def inject(self):
+        args = deepcopy(self.args)
+        args.refuse_inspection = True
+        args.interrupt_inspection = args.interrupt_capture = False
+        return branch.run(args, self.secrets)
+
+    def test_refusal_requires_first_inspection_restart(self):
+        if self.inspected:
+            self.advance_fence(self.job/"positive")
+        with self.assertRaisesRegex(RuntimeError, "requires first inspection restart"):
+            self.inject()
+        self.assertEqual(len(self.commands), 1)
 
     def test_refused_admission_then_retry_on_each_fork(self):
         count = 69 if self.inspected else 56
@@ -224,6 +245,67 @@ class CaptureRecovery(unittest.TestCase):
 
 class InspectionRecovery(CaptureRecovery):
     inspected = True
+
+    def test_injected_refusal_and_retry_on_both_arms(self):
+        for name in ("positive", "negative"):
+            path = self.job/name
+            original = (path/"lab.jsonl").read_bytes()
+            self.assertEqual(self.inject(), dict(schema="tomo.inspection-refused.v1", arm=name,
+                             events=69, generation=2, next_generation=3, inventory_reads=4,
+                             challenge_replies_verified=8, published=False))
+            self.assertEqual((path/"lab.jsonl").read_bytes(), original)
+            self.assertEqual((path/"report.json").read_bytes(), b"")
+            self.assertFalse((self.job/"request.json").exists())
+            self.assertEqual(self.check()["next_generation"], 3)
+            with self.assertRaisesRegex(RuntimeError, "requires first inspection restart"):
+                self.inject()
+            self.retry = True
+            self.args.interrupt_inspection = name == "positive"
+            bundle = branch.run(self.args, self.secrets)
+        self.assertEqual(self.commands, ["--interrupt-inspection-grade", "--refuse-inspection-grade",
+                         "--resume-inspection-grade", "--interrupt-inspection-tamper",
+                         "--refuse-inspection-tamper", "--resume-inspection-tamper", "--live-seeded-grade"])
+        for name in ("positive", "negative"):
+            self.assertEqual(bundle[name][69]["writer_generation"], 3)
+        self.assertEqual(branch.replay(bundle, CLI), bundle["summary"])
+        self.args.recover = self.job.name
+        self.assertEqual(branch.recover(self.args, self.secrets), bundle)
+
+    def assert_quarantined(self):
+        with self.assertRaisesRegex(RuntimeError, "uncertain or changed admission refusal"):
+            branch.run(self.args, self.secrets)
+        self.assertEqual(len(self.commands), 2)
+        self.assertFalse((self.job/"negative").exists())
+        self.assertFalse((self.job/"request.json").exists())
+
+    def test_unknown_failure_after_fence_blocks_retry(self):
+        self.refusal_message = b"live: inspector unavailable\n"
+        with self.assertRaisesRegex(RuntimeError, "unexpected admission outcome"):
+            self.inject()
+        self.assert_quarantined()
+
+    def test_fence_drift_during_refusal_blocks_retry(self):
+        self.change = lambda cwd, stdout: self.advance_fence(cwd)
+        with self.assertRaisesRegex(RuntimeError, "capture changed"):
+            self.inject()
+        self.assert_quarantined()
+
+    def test_inventory_drift_after_refusal_blocks_retry(self):
+        with patch.object(branch.live, "inventory", side_effect=[self.inventory]*3 + [self.empty]):
+            with self.assertRaisesRegex(RuntimeError, "inventory mismatch"):
+                self.inject()
+        self.assert_quarantined()
+
+    def test_stale_confirmation_blocks_retry(self):
+        self.inject()
+        self.advance_fence(self.job/"positive")
+        self.assert_quarantined()
+
+    def test_unexpected_output_blocks_confirmation(self):
+        self.change = lambda cwd, stdout: stdout.write(b"unexpected report")
+        with self.assertRaisesRegex(RuntimeError, "report changed"):
+            self.inject()
+        self.assertFalse((self.job/"positive"/branch.branch_capture.CONFIRMED).exists())
 
     def test_missing_copy_blocks_reinspection(self):
         self.inventory["disk"].pop()

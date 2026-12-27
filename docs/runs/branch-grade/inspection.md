@@ -75,3 +75,22 @@ A successful check is a snapshot. Only the live driver checks the full provider 
 A job with a grade request is no longer eligible for capture recovery. For completed journals use [offline reconstruction](review.md#recover-an-interrupted-publication). Preserve the evidence if verification fails. Do not force an earlier restart or remove resources based on names alone.
 
 The resume command detects the boundary automatically. Recovery here covers one interruption per fork between completed scans. A crash partway through a scan, a lost capture receipt, repeated interruptions of the same fork and untrusted workloads remain outside this drill.
+
+## Refuse admission once per fork
+
+This new fault drill awaits live verification. The recording above still shows generation 2. Start a fresh job with `capture_job --interrupt-inspection` as above. Set `JOB` from stderr. Use this sequence in place of the ordinary resume commands on a qualified exclusive lab. Keep the shutdown timer active. Check each result before continuing.
+
+```sh
+capture_job --resume-capture "$JOB" --refuse-inspection
+capture_job --resume-capture "$JOB" --check-only
+capture_job --resume-capture "$JOB" --interrupt-inspection
+capture_job --resume-capture "$JOB" --refuse-inspection
+capture_job --resume-capture "$JOB" --check-only
+capture_job --resume-capture "$JOB" > recovered.json
+```
+
+For each arm require 69 events, generation 2 and next generation 3 after refusal. The driver acquires the fence and checks the graph and guest devices before returning the injected error. It stops before admitting cleanup. The operator requires that exact error, an empty report, unchanged history and two matching inventory reads before and after. Resources remain live.
+
+For each arm require events 1–69 identical to its own pre-refusal history, generation 3 at the second inspector import at 70, matching scans at 82, two complete 139-event forks, 28 grading events, the original verdict controls and independent empty inventories. A generation gap alone cannot prove why an attempt failed or rule out transient provider effects.
+
+An intent without confirmation, unexpected output, changed inventory or another fence advance without a committed suffix after confirmation requires manual reconciliation. Preserve private refusal records and journals. Never delete records to enable another attempt.

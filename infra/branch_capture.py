@@ -60,6 +60,7 @@ def retained(rows, env):
     observed = live.inventory(env)
     require(observed in (wanted, dict(wanted, disk=sorted(disks + frozen)))
             and live.inventory(env) == observed, "retained capture inventory mismatch")
+    return observed
 
 
 def check_retained(work, prefix, env):
@@ -68,20 +69,56 @@ def check_retained(work, prefix, env):
     live.private(report)
     prior_report = report.stat()
     require(prior_report.st_size == 0, "unexpected prior report")
-    retained(prefix, env)
+    observed = retained(prefix, env)
     log = work/"resume.log"
     if os.path.lexists(log):
         live.private(log)
-    return prior_report
+    return prior_report, observed
 
 
-def drive(work, lock, env, command, secret, prefix=None):
-    resuming = prefix is not None
+INTENT = "refusal-intent.json"
+CONFIRMED = "refusal-confirmed.json"
+REFUSAL = b"live: injected inspector admission refusal\n"
+
+
+def refusal_records(work, prefix):
+    intent = live._encode(dict(schema="tomo.refusal-intent.v1", arm=work.name,
+                               capture=live._digest(live._read_job(work.parent/"capture.json")),
+                               prefix=live._digest(live._encode(prefix)), generation=1))
+    receipt = live._encode(dict(schema="tomo.refusal-confirmed.v1", intent=live._digest(intent),
+                                generation=2, events=69, inventory_reads=4))
+    return intent, receipt
+
+
+def check_refusal(work, prefix, fence):
+    """An unconfirmed injection stays quarantined even if the fence advanced."""
+    if any(os.path.lexists(work/name) for name in (INTENT, CONFIRMED)):
+        intent, receipt = refusal_records(work, prefix)
+        require(len(prefix) == 69 and fence == 2 and os.path.lexists(work/INTENT)
+                and os.path.lexists(work/CONFIRMED)
+                and live._read_job(work/INTENT) == intent and live._read_job(work/CONFIRMED) == receipt,
+                "uncertain or changed admission refusal")
+
+
+def refuse(work, lock, env, command, secret, prefix, prior_report, observed, recheck):
+    """Leave the exact same inventory and committed history at the next fence."""
+    intent, receipt = refusal_records(work, prefix)
+    require(live.publish(work, INTENT, intent), "duplicate admission refusal")
+    with private_open(work/"report.json", "ab", prior_report=prior_report) as out:
+        done = subprocess.run(command, cwd=work, input=secret, stdout=out, stderr=subprocess.PIPE,
+                              pass_fds=(lock.fileno(),), timeout=980)
+    require(done.returncode == 1 and done.stderr == REFUSAL, "unexpected admission outcome")
+    require(retained(prefix, env) == observed, "inventory changed during refusal")
+    with private_open(work/"report.json", "rb", prior_report=prior_report):
+        recheck(2)
+        require(live._read_job(work/INTENT) == intent, "refusal intent changed")
+        require(live.publish(work, CONFIRMED, receipt), "duplicate refusal confirmation")
+
+
+def drive(work, lock, env, command, secret, prior_report=None):
+    resuming = prior_report is not None
     report = work/"report.json"
-    prior_report = None
-    if resuming:
-        prior_report = check_retained(work, prefix, env)
-    else:
+    if not resuming:
         require(not any(live.inventory(env).values()), "lab is not empty")
     log = work/("resume.log" if resuming else "driver.log")
     mode = "ab" if resuming else "xb"

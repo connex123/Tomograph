@@ -140,6 +140,7 @@ def collect_grade(work):
 
 def collect_arm(work, secret, expected, snapshot=None):
     counts, rows, writers = ledger.verify_writers(work)
+    branch_capture.check_refusal(work, rows[:69], writers[-1][1] - 1 if writers[-1][0] == 70 else None)
     if snapshot is not None:
         prefix, fence = snapshot
         require(bench.compact(rows[:len(prefix)]) == bench.compact(prefix)
@@ -348,7 +349,9 @@ def verified_prefix(path, secret, expected, name):
 
 def run(args, challenges):
     check_only = getattr(args, "check_only", False)
-    if check_only:
+    refuse = getattr(args, "refuse_inspection", False)
+    if check_only or refuse:
+        require(not (check_only and refuse), "cannot inject during a read-only check")
         require(args.resume_capture and not (args.interrupt_inspection or args.interrupt_capture
                                              or args.interrupt_grade), "check requires a pending capture")
     root = args.root.resolve(strict=True)
@@ -382,17 +385,32 @@ def run(args, challenges):
             if pending == name:
                 snapshot = verified_prefix(path, secret, expected, name)
                 prefix, fence = snapshot
+                if refuse:
+                    require(len(prefix) == 69 and fence == 1, "refusal requires first inspection restart")
+
+                def recheck(generation):
+                    require(os.path.samestat(os.fstat(lock.fileno()), lock_path.lstat())
+                            and branch_capture.pending_arm(job, identity) == name
+                            and bench.compact(verified_prefix(path, secret, expected, name))
+                            == bench.compact((prefix, generation)), "capture changed during inventory")
+
+                prior, observed = branch_capture.check_retained(path, prefix, env)
+                with branch_capture.private_open(path/"report.json", "rb", prior_report=prior):
+                    recheck(fence)
+                    branch_capture.check_refusal(path, prefix, fence)
+                if refuse:
+                    command = [binary, "--refuse-inspection-"+side, *artifacts]
+                    branch_capture.refuse(path, lock, env, command, secret, prefix, prior, observed, recheck)
+                    return dict(schema="tomo.inspection-refused.v1", arm=name, events=69,
+                                generation=2, next_generation=3, inventory_reads=4,
+                                challenge_replies_verified=8, published=False)
                 if check_only:
-                    prior = branch_capture.check_retained(path, prefix, env)
-                    with branch_capture.private_open(path/"report.json", "rb", prior_report=prior):
-                        require(bench.compact(verified_prefix(path, secret, expected, name))
-                                == bench.compact(snapshot), "capture changed during inventory")
                     return dict(schema="tomo.capture-check.v1", arm=name, events=len(prefix),
                                 generation=fence, next_generation=fence+1, inventory_reads=2,
                                 challenge_replies_verified=8, published=False)
                 flag = "--resume-inspection-" if len(prefix) == 69 else "--resume-branch-"
                 branch_capture.drive(path, lock, env, [binary, flag+side, *artifacts],
-                                     secret, prefix)
+                                     secret, prior)
                 pending = None
             elif pending is None:
                 path.mkdir(mode=0o700)
@@ -434,6 +452,8 @@ def main():
     parser.add_argument("--resume-capture", metavar="JOB", help="continue a captured fork into inspection")
     parser.add_argument("--check-only", action="store_true",
                         help="verify pending capture evidence and CLI inventory without starting a driver")
+    parser.add_argument("--refuse-inspection", action="store_true",
+                        help="fault drill refusing the first inspection restart, leaving resources running")
     cut = parser.add_mutually_exclusive_group()
     cut.add_argument("--interrupt-inspection", action="store_true", help="kill after the next first scan")
     cut.add_argument("--interrupt-capture", action="store_true", help="kill after the next sibling pair")
@@ -450,6 +470,9 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     args.grader = args.grader.resolve(strict=True)
+    if args.refuse_inspection and (not args.resume_capture or args.check_only
+                                    or args.interrupt_capture or args.interrupt_inspection):
+        parser.error("--refuse-inspection requires --resume-capture without check or interruption flags")
     if args.check_only and (not args.resume_capture or args.interrupt_capture or args.interrupt_inspection):
         parser.error("--check-only requires --resume-capture without interruption flags")
     if args.resume_capture is not None or args.interrupt_capture or args.interrupt_inspection:

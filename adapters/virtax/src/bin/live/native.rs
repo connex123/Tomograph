@@ -458,6 +458,21 @@ impl Native {
         Ok((ledger, missing))
     }
 
+    pub(super) fn admit_branch(&self, refuse: bool) -> Result<()> {
+        // No pending platform mutation does not imply a completed scan.
+        // Admit only after the captures or the first durable file check.
+        if !self.settled() || !matches!(self.next, 57 | 70) {
+            return Err("unsettled branch or unsupported inspection boundary".into());
+        }
+        if !refuse {
+            return Ok(());
+        }
+        if !cfg!(feature = "fault-drills") || self.next != 70 || self.run.generation() != 2 {
+            return Err("unexpected inspector refusal drill state".into());
+        }
+        Err("injected inspector admission refusal".into())
+    }
+
     pub fn restore_dispatches(&self) -> Result<usize> {
         let events = self.db.events_after(&self.run, 0).map_err(failed)?;
         Ok(events
@@ -589,19 +604,64 @@ mod tests {
                     let refused = Native::at(db, id, "endpoint", Some(&raw)).unwrap();
                     assert!(refused.settled());
                     assert_eq!(refused.run.generation(), 2);
+                    let expected = if cut == 69 && cfg!(feature = "fault-drills") {
+                        "injected inspector admission refusal"
+                    } else {
+                        "unexpected inspector refusal drill state"
+                    };
+                    assert_eq!(refused.admit_branch(true).unwrap_err(), expected);
                     drop(refused);
                     let mut retry = Native::at(db, id, "endpoint", Some(&raw)).unwrap();
                     assert_eq!(retry.run.generation(), 3);
                     assert_eq!(retry.restore_dispatches().unwrap(), 3);
                     assert_eq!(fs::read_to_string(log).unwrap(), raw);
-                    let mut next = rows[cut].clone();
-                    next.as_object_mut().unwrap().remove("writer_generation");
-                    retry.record(f, next).unwrap();
+                    assert_eq!(
+                        retry.admit_branch(true).unwrap_err(),
+                        "unexpected inspector refusal drill state"
+                    );
+                    retry.admit_branch(false).unwrap();
+                    for mut next in rows[cut..].iter().cloned() {
+                        next.as_object_mut().unwrap().remove("writer_generation");
+                        retry.record(f, next).unwrap();
+                    }
+                    assert!(retry.settled());
+                    assert_eq!(retry.restore_dispatches().unwrap(), 3);
+                    assert!(fs::read_to_string(log).unwrap().starts_with(&raw));
                     let events = retry.db.events_after(&retry.run, 0).unwrap();
                     assert_eq!(events.last().unwrap().generation, 3);
                     assert!(events.iter().all(|e| e.generation != 2));
                 });
             }
+        }
+    }
+
+    #[test]
+    fn incomplete_or_unprojected_first_scan_cannot_admit_cleanup() {
+        let bundle: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/branch-grade/inspection.json"
+        ))
+        .unwrap();
+        for arm in ["positive", "negative"] {
+            let rows = bundle[arm].as_array().unwrap();
+            with_ledger(|mut n, f, db, log, id| {
+                for row in &rows[1..68] {
+                    n.record(f, row.clone()).unwrap();
+                }
+                // The inspector is running. A scan may already be in flight.
+                assert!(n.settled());
+                assert!(n.admit_branch(false).is_err());
+                let prefix = fs::read_to_string(log).unwrap();
+                let mut full = File::options().write(true).open("/dev/full").unwrap();
+                assert_eq!(
+                    n.record(&mut full, rows[68].clone()).unwrap_err(),
+                    "receipt projection ENOSPC"
+                );
+                assert!(n.admit_branch(false).is_err());
+                drop(n);
+                // SQLite committed 69, but the projection still ends at 68.
+                assert!(Native::at(db, id, "endpoint", Some(&prefix)).is_err());
+                assert_eq!(fs::read_to_string(log).unwrap(), prefix);
+            });
         }
     }
 

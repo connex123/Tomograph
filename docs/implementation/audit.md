@@ -24,6 +24,22 @@ These changes have regression coverage using recorded and simulated inputs. A ne
 
 The [operator check](../runs/branch-grade/inspection.md#check-before-retrying) reads the pending writer generation from the same SQLite snapshot as the events. The completed journal must advance exactly one generation from that observation. This catches a stale but internally consistent journal before grading. Tests cover the 56- and 69-event boundaries on both forks, including a refused writer that emits no events. They use the native SQLite journal and a simulated provider. Live failure injection and recovery during an unfinished scan remain open.
 
+### Recovery boundaries after the handoff
+
+At `381923f` the integrated recordings supersede the older plan review's gap between sibling edits and grading for the pinned fixture. They still lack a generation-bound guest barrier, calibrated containment with sibling progress, a protected failure in the same governed run and independent clean-host reproduction. Keep R4, G3-04, H63, V02 and V04 unaccepted. The ticket totals above are historical.
+
+The [refusal drill](../runs/branch-grade/inspection.md#refuse-admission-once-per-fork) exercises a writer that takes the fence without publishing an event. A confirmed refusal is private evidence. Public replay checks the resulting history.
+
+| Last durable evidence | Decision and missing evidence |
+| --- | --- |
+| Capture dispatch without receipt | Do not redispatch on absence. Bind future captures to a unique operation, source and prepared lease. Reconcile one matching Point and frozen boot before releasing the barrier. |
+| Capture receipt without verified readiness | Retain the source and earlier Points. A completed command can precede readiness and disk checks. The cleanup planner now refuses an unmatched Point and frozen boot. |
+| Inspector running at 68 | Installation, scanning and result collection can all leave this prefix. No listing proves the scanner stopped. Keep automatic resume disabled. |
+| SQLite file check at 69, missing or torn JSONL projection | Quarantine the mismatch. Any future repair must verify the exact prefix under lock, validate the committed row, sync and revalidate both histories. |
+| Matching event 69 and retained state | Recheck identity, device geometry and source lineage. Resume only the second scan. Require independent agreement before grading. |
+
+For future recovery during a scan, journal abandonment under a new fence. Confirm the exact old inspector has stopped and its private copies have been retired before starting replacement work. Revalidate unchanged source Points and require two fresh independent scans. Preserve the abandoned attempt and every generation transition. A second interruption after new events needs its own validated sequence of dispatches and receipts. The no-event refusal path cannot authorize it.
+
 ## Engineering evidence by revision
 
 **Independent inspections at `6e25b80`.** Both forks [resumed after event 69](../runs/branch-grade/inspection.md). Each second writer imported only the second inspector. Both pairs of scans agreed, and the test edit was rejected before trial. A crash during a scan remains open.

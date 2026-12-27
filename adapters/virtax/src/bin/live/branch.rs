@@ -56,6 +56,7 @@ pub(super) enum Mode {
     Resume,
     InterruptInspection,
     ResumeInspection,
+    RefuseInspection,
 }
 
 pub(super) fn mode(flag: &str) -> Option<(Mode, bool)> {
@@ -66,6 +67,7 @@ pub(super) fn mode(flag: &str) -> Option<(Mode, bool)> {
         "--resume-branch" => Mode::Resume,
         "--interrupt-inspection" => Mode::InterruptInspection,
         "--resume-inspection" => Mode::ResumeInspection,
+        "--refuse-inspection" => Mode::RefuseInspection,
         _ => return None,
     };
     match side {
@@ -86,25 +88,31 @@ pub(super) async fn run(
     if !cfg!(feature = "virtax-021") || pin == scan_pin {
         return Err("requires Virtax 0.1.21 and separate artifacts".into());
     }
-    if matches!(mode, Mode::Interrupt | Mode::InterruptInspection)
-        && !cfg!(feature = "fault-drills")
+    if matches!(
+        mode,
+        Mode::Interrupt | Mode::InterruptInspection | Mode::RefuseInspection
+    ) && !cfg!(feature = "fault-drills")
     {
         return Err("branch interruption requires fault-drills".into());
     }
     let worker = worker::load(path, pin)?;
     let scanner = worker::load(scanner, scan_pin)?;
     let secret = proof::challenge(std::io::stdin().lock())?;
-    let (mut lab, prior) = if matches!(mode, Mode::Resume | Mode::ResumeInspection) {
+    let refuse = mode == Mode::RefuseInspection;
+    let (mut lab, prior) = if mode == Mode::Resume || mode == Mode::ResumeInspection || refuse {
         let receipts = super::receipts::Receipts::open(32768)?;
-        let parse = if mode == Mode::ResumeInspection {
+        let parse = if mode == Mode::ResumeInspection || refuse {
             super::branch_recovery::parse_inspected
         } else {
             super::branch_recovery::parse
         };
         let (trace, proof) = parse(&receipts.text, pin, scan_pin, tamper, &secret)?;
-        let lab = timeout(Duration::from_secs(90), Lab::resume_branch(trace, receipts))
-            .await
-            .map_err(|_| "branch reconciliation deadline")??;
+        let lab = timeout(
+            Duration::from_secs(90),
+            Lab::resume_branch(trace, receipts, refuse),
+        )
+        .await
+        .map_err(|_| "branch reconciliation deadline")??;
         (lab, Some(proof))
     } else {
         let lab = timeout(Duration::from_secs(30), Lab::connect())
@@ -140,4 +148,32 @@ pub(super) async fn run(
     proof::verify_branch(proof, &lab.trace)?;
     data["inventory_empty"] = json!(true);
     Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn refusal_requires_the_drill_build_and_an_explicit_arm() {
+        for (side, tamper) in [("grade", false), ("tamper", true)] {
+            let (mode, actual) = mode(&format!("--refuse-inspection-{side}")).unwrap();
+            assert!(mode == Mode::RefuseInspection);
+            assert_eq!(actual, tamper);
+            if cfg!(feature = "virtax-021") && !cfg!(feature = "fault-drills") {
+                let result = run("", "a", "", "b", tamper, mode).await;
+                assert_eq!(
+                    result.unwrap_err(),
+                    "branch interruption requires fault-drills"
+                );
+            }
+        }
+        for flag in [
+            "--refuse-inspection",
+            "--refuse-inspection-other",
+            "--refuse-branch-grade",
+        ] {
+            assert!(mode(flag).is_none());
+        }
+    }
 }

@@ -149,6 +149,22 @@ enum Removal {
     Point(String),
 }
 
+// A capture receipt settles the dispatch before readiness is known. Keep
+// the source and all dependencies until its frozen boot is verified.
+fn cleanup_points(
+    earlier: &[(String, String)],
+    point: Option<&str>,
+    frozen: Option<&str>,
+) -> R<Vec<String>> {
+    let mut points: Vec<_> = earlier.iter().map(|(id, _)| id.clone()).collect();
+    match (point, frozen) {
+        (Some(id), Some(_)) => points.push(id.to_owned()),
+        (None, None) => {}
+        _ => return Err("unverified capture; retaining lab for reconciliation".into()),
+    }
+    Ok(points)
+}
+
 // A failed or interrupted barrier must leave all later dependencies intact.
 // The private journal remains the recovery authority for the partial run.
 async fn ordered_cleanup(
@@ -607,6 +623,7 @@ impl Lab {
     pub(super) async fn resume_branch(
         trace: Vec<Value>,
         receipts: super::receipts::Receipts,
+        refuse: bool,
     ) -> R<Self> {
         let expected = super::branch_inspect::Expected::from_trace(&trace)?;
         if !receipts.text.ends_with('\n')
@@ -648,11 +665,15 @@ impl Lab {
             )
             .await?;
         }
+        // Refuse only after real graph and device checks. Never construct a
+        // cleanup-capable Lab or re-run a scan on this path.
+        let journal = receipts.into_journal()?;
+        native.admit_branch(refuse)?;
         let [origin, left, (point, frozen)] =
             expected.points.map(|(p, d)| (p.to_owned(), d.to_owned()));
         Ok(Self {
             client,
-            journal: receipts.into_journal()?,
+            journal,
             native,
             trace,
             started: Instant::now(),
@@ -1241,12 +1262,13 @@ impl Lab {
         {
             return Err("invalid frozen boot disk".into());
         }
-        self.frozen = Some(boot.clone());
         self.record(
             "observed",
             "point_ready",
             json!({"point":id,"frozen_boot":boot}),
-        )
+        )?;
+        self.frozen = Some(boot);
+        Ok(())
     }
 
     pub async fn child(&mut self, role: &str, restore: bool, worker_shell: &str) -> R<String> {
@@ -2210,17 +2232,17 @@ impl Lab {
         if self.closed || !self.native.settled() {
             return Err("cleanup already attempted or native ledger unresolved".into());
         }
+        let points = cleanup_points(
+            &self.earlier_points,
+            self.point.as_deref(),
+            self.frozen.as_deref(),
+        )?;
         tomo_inventory::require_runtime(&sdk("pre-cleanup version", self.client.version()).await?)?;
         self.closed = true;
         ordered_cleanup(
             self.machines.clone(),
             self.disks.clone(),
-            self.earlier_points
-                .iter()
-                .map(|(point, _)| point)
-                .chain(self.point.iter())
-                .cloned()
-                .collect(),
+            points,
             async |item| match item {
                 Removal::Machine(machine) => {
                     self.remove_machine(&machine).await?;
@@ -2272,6 +2294,20 @@ impl Lab {
 #[cfg(test)]
 mod tests {
     use super::{OwnedMachine, Removal, endpoint, ordered_cleanup, valid_branch};
+
+    #[test]
+    fn unverified_capture_blocks_the_entire_cleanup_plan() {
+        let prior = [("origin".to_owned(), "boot".to_owned())];
+        for earlier in [&prior[..], &[]] {
+            assert!(super::cleanup_points(earlier, Some("pending"), None).is_err());
+            assert!(super::cleanup_points(earlier, None, Some("orphan")).is_err());
+        }
+        assert!(super::cleanup_points(&[], None, None).unwrap().is_empty());
+        assert_eq!(
+            super::cleanup_points(&prior, Some("child"), Some("copy")).unwrap(),
+            ["origin", "child"]
+        );
+    }
 
     #[tokio::test]
     async fn response_deadline_requires_an_accepted_request() {
