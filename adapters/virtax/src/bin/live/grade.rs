@@ -366,8 +366,19 @@ fn recovery_request<T: serde::de::DeserializeOwned>() -> Result<T> {
     serde_json::from_slice(&raw).map_err(|_| INVALID.into())
 }
 
-pub async fn recover(seeded: bool) -> Result<Value> {
-    let (token, handoff, seed) = if seeded {
+#[derive(PartialEq)]
+pub enum RecoveryMode {
+    Fixed,
+    Seeded,
+    DisconnectSeeded,
+    ResumeSeeded,
+}
+
+pub async fn recover(mode: RecoveryMode) -> Result<Value> {
+    if mode == RecoveryMode::DisconnectSeeded && !cfg!(feature = "fault-drills") {
+        return Err("seeded disconnect requires fault-drills".into());
+    }
+    let (token, handoff, seed) = if mode != RecoveryMode::Fixed {
         let expected: SeededRecovery = recovery_request()?;
         (
             expected.token,
@@ -379,10 +390,32 @@ pub async fn recover(seeded: bool) -> Result<Value> {
         (expected.token, expected.handoff_sha256, None)
     };
     let receipts = super::receipts::Receipts::open(32768)?;
-    let state = super::grade_recovery::parse(&receipts.text, &token, &handoff, seed)?;
-    let mut lab = timeout(Duration::from_secs(90), Lab::resume_grade(&state, receipts))
-        .await
-        .map_err(|_| "grading reconciliation deadline")??;
+    let resume = mode == RecoveryMode::ResumeSeeded;
+    let state = if resume {
+        super::grade_recovery::parse_seeded_cleanup(
+            &receipts.text,
+            &token,
+            &handoff,
+            seed.ok_or(INVALID)?,
+        )?
+    } else {
+        super::grade_recovery::parse(&receipts.text, &token, &handoff, seed)?
+    };
+    let mut lab = timeout(Duration::from_secs(90), async {
+        if resume {
+            Lab::resume_seeded_cleanup(&state, receipts).await
+        } else {
+            Lab::resume_grade(&state, receipts).await
+        }
+    })
+    .await
+    .map_err(|_| "grading reconciliation deadline")??;
+    if mode == RecoveryMode::DisconnectSeeded {
+        timeout(Duration::from_secs(240), lab.disconnect_seeded_removal())
+            .await
+            .map_err(|_| "seeded disconnect deadline")??;
+        return super::unsealed::kill();
+    }
     timeout(Duration::from_secs(240), lab.cleanup())
         .await
         .map_err(|_| "grading disposal deadline")??;

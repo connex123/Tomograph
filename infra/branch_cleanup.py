@@ -7,10 +7,12 @@ import subprocess
 
 if __package__:
     from . import test_seeded_grade as bench
-    from .test_active_grade import retained, verify_native
+    from .test_active_grade import check_inventory, retained
+    from .test_live_crash import native_rows, verify_native
 else:
     import test_seeded_grade as bench
-    from test_active_grade import retained, verify_native
+    from test_active_grade import check_inventory, retained
+    from test_live_crash import native_rows, verify_native
 
 live = bench.live
 require = live.require
@@ -38,7 +40,24 @@ def interrupt(work, binary, lock, env, payload):
     require(done.returncode == -signal.SIGKILL, "missed seeded interruption")
 
 
-def reconcile(job, binary, lock, env, grader, handoff, seed):
+def pending_target(prefix):
+    """Only the stopped right grader may have an unresolved removal."""
+    require(len(prefix) == 18 and all(r[2] == 1 for r in prefix[:15]), "wrong removal boundary")
+    target = json.loads(prefix[12][3], object_pairs_hook=live.unique)["details"]["machine"]
+    schedule = [("intent", "stop", 16), ("receipt", "stop", 16), ("intent", "remove_machine", 18)]
+    elapsed = 0
+    for raw, (stage, action, operation) in zip(prefix[15:], schedule, strict=True):
+        row = json.loads(raw[3], object_pairs_hook=live.unique)
+        stamp = row["elapsed_us"]
+        require(type(stamp) is int and elapsed <= stamp < 2**53, "invalid cleanup clock")
+        elapsed = stamp
+        expected = dict(stage=stage, action=action, elapsed_us=stamp,
+                        details=dict(machine=target, operation=operation))
+        require(live._encode(expected) == live._encode(row), "wrong pending removal")
+    return target
+
+
+def reconcile(job, binary, lock, env, grader, handoff, seed, disconnect=False):
     work = job/"grade"
     live.private(work, directory=True)
     request = bench.request(handoff, seed)
@@ -49,8 +68,18 @@ def reconcile(job, binary, lock, env, grader, handoff, seed):
         live.private(work/name)
     require((work/"report.json").stat().st_size == 0 and (work/"lab.jsonl").stat().st_size <= 32768,
             "unexpected grade report or journal")
-    prefix = verify_native(work)
-    wanted = retained(prefix, 15)
+    initial = native_rows(work)
+    pending = len(initial) == 18
+    require(len(initial) == 15 or (pending and not disconnect), "unsupported grade interruption")
+    prefix = verify_native(work, initial[:15] if pending else None)
+    require(initial == prefix, "grade prefix changed")
+    wanted = retained(prefix[:15], 15)
+    prior = None
+    if pending:
+        target = pending_target(prefix)
+        prior = wanted
+        wanted = dict(prior, machine=[m for m in prior["machine"] if m != target])
+        require(len(wanted["machine"]) == 1, "unknown removal target")
     rows = [json.loads(r[3], object_pairs_hook=live.unique) for r in prefix]
     trials = [r["details"] for r in rows if r["action"] == "grade_trial"]
     # Recompute both candidate and case bindings before authorizing any cleanup.
@@ -58,10 +87,16 @@ def reconcile(job, binary, lock, env, grader, handoff, seed):
     bench.evaluate(grader, handoff, seed, trials)
     payload = live._encode(dict(token=rows[0]["details"]["run_token"],
                                 handoff_sha256=request["handoff_sha256"], seed=seed))
-    for _ in range(2):
-        require(live.inventory(env) == wanted, "retained inventory mismatch")
-    done = subprocess.run([binary, "--recover-seeded-grade"], cwd=work, input=payload,
-                          pass_fds=(lock.fileno(),), stdout=subprocess.PIPE, timeout=360, check=True)
+    check_inventory(env, wanted, prior)
+    if disconnect:
+        done = subprocess.run([binary, "--disconnect-seeded-removal"], cwd=work, input=payload,
+                              pass_fds=(lock.fileno(),), stdout=subprocess.PIPE, timeout=360)
+        require(done.returncode == -signal.SIGKILL and not done.stdout, "missed removal interruption")
+        pending_target(verify_native(work, prefix))
+        return
+    flag = "--resume-seeded-cleanup" if pending else "--recover-seeded-grade"
+    done = subprocess.run([binary, flag], cwd=work, input=payload, pass_fds=(lock.fileno(),),
+                          stdout=subprocess.PIPE, timeout=360, check=True)
     reply = json.loads(done.stdout, object_pairs_hook=live.unique)
     require(live._encode(reply) == live._encode(dict(schema="tomo.grade-cleanup.v1", cut=15,
                                                      inventory_empty=True)), "unexpected cleanup result")

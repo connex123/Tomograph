@@ -8,6 +8,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 
 if __package__:
     from . import test_attachment_live as live
@@ -17,6 +18,24 @@ else:
     from test_live_crash import verify_native, require, unique
 
 CUTS = {"before-record": 14, "after-record": 15, "cleanup": 19}
+
+
+class StillPresent(RuntimeError):
+    """An earlier dispatch may still be taking effect. Never resubmit it."""
+
+
+def check_inventory(env, wanted, prior=None):
+    # Only tolerate a delay for the exact pending target, and only before
+    # its first absence. A reappearance or any unrelated drift is a conflict.
+    for delay in (0, 0.25, 0.5, 1, 2):
+        if delay:
+            time.sleep(delay)
+        observed = live.inventory(env)
+        if observed == wanted:
+            require(live.inventory(env) == wanted, "retained inventory mismatch")
+            return
+        require(prior is not None and observed == prior, "retained inventory mismatch")
+    raise StillPresent("removal unresolved, target still present, preserve journal")
 
 
 def retained(rows, cut):

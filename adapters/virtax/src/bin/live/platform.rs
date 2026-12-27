@@ -826,6 +826,26 @@ impl Lab {
         Self::verified_cleanup(state, receipts, native).await
     }
 
+    pub(super) async fn resume_seeded_cleanup(
+        original: &super::grade_recovery::State,
+        receipts: super::receipts::Receipts,
+    ) -> R<Self> {
+        let state = super::grade_inspect::Expected::seeded_after_removal(original)?;
+        let native = super::native::Native::open_seeded_cleanup(state.token, &receipts.text)?;
+        let id = &original.machines[1];
+        if native.restore_dispatches()? != 0 || !native.pending_target("remove_machine", id) {
+            return Err("unexpected pending seeded removal".into());
+        }
+        // Reconcile the outstanding intent without issuing a second RPC.
+        let mut lab = Self::verified_cleanup(state, receipts, native).await?;
+        lab.record(
+            "receipt",
+            "remove_machine",
+            json!({"machine":id,"recovered":true,"absent_reads":2}),
+        )?;
+        Ok(lab)
+    }
+
     pub(super) async fn resume_template_cleanup(
         original: &super::template_recovery::State,
         receipts: super::receipts::Receipts,
@@ -916,16 +936,36 @@ impl Lab {
 
     pub(super) async fn disconnect_template_removal(&mut self) -> R<()> {
         self.check_template_drill()?;
+        self.disconnect_second_removal().await
+    }
+
+    pub(super) async fn disconnect_seeded_removal(&mut self) -> R<()> {
+        if !cfg!(feature = "fault-drills")
+            || self.closed
+            || !self.native.settled()
+            || self.machines.len() != 2
+            || self.disks.len() != 2
+            || !self.trace.is_empty()
+        {
+            return Err("unexpected seeded cleanup drill state".into());
+        }
+        self.disconnect_second_removal().await
+    }
+
+    async fn disconnect_second_removal(&mut self) -> R<()> {
         #[cfg(feature = "fault-drills")]
         {
             tomo_inventory::require_runtime(
                 &sdk("pre-cleanup version", self.client.version()).await?,
             )?;
             self.closed = true;
+            let before = self.trace.len();
             let machine = self.machines[1].clone();
             self.submit_removal(&machine, StopPolicy::Disconnect)
                 .await?;
-            if self.trace.len() == 4 && self.native.pending_target("remove_machine", &machine.id) {
+            if self.trace.len() == before + 3
+                && self.native.pending_target("remove_machine", &machine.id)
+            {
                 return Ok(());
             }
         }

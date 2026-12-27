@@ -10,13 +10,14 @@ import signal
 import sqlite3
 import tempfile
 import subprocess
-import time
 
 if __package__:
+    from .test_active_grade import check_inventory, StillPresent
     from . import test_grade_startup as startup
     from .recover_grade_startup import read_plan
     from .test_live_crash import native_rows, verify_native, require, unique
 else:
+    from test_active_grade import check_inventory, StillPresent
     import test_grade_startup as startup
     from recover_grade_startup import read_plan
     from test_live_crash import native_rows, verify_native, require, unique
@@ -94,24 +95,6 @@ def retained(rows, delta=0):
               14: (0, 0), 15: (0, 0)}[delta]
     return dict(machine=sorted(machines[-2:][:nm]), disk=sorted(([template]+disks[-2:])[:nd]),
                 point=[], network=[])
-
-
-class StillPresent(RuntimeError):
-    """An earlier dispatch may still be taking effect. Never resubmit it."""
-
-
-def check_inventory(env, wanted, prior=None):
-    # Only tolerate a delay for the exact pending target, and only before
-    # its first absence. A reappearance or any unrelated drift is a conflict.
-    for delay in (0, 0.25, 0.5, 1, 2):
-        if delay:
-            time.sleep(delay)
-        observed = live.inventory(env)
-        if observed == wanted:
-            require(live.inventory(env) == wanted, "retained inventory mismatch")
-            return
-        require(prior is not None and observed == prior, "retained inventory mismatch")
-    raise StillPresent("removal unresolved, target still present, preserve journal")
 
 
 def before_removal(wanted, intent):

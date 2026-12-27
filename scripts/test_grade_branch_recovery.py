@@ -1,7 +1,8 @@
-"""Recover only publication from completed, reviewer-challenged branch jobs."""
+"""Recover reviewer-challenged grading jobs and their publications."""
 from argparse import Namespace
 import fcntl
 import json
+import signal
 from pathlib import Path
 import tempfile
 import unittest
@@ -174,3 +175,65 @@ class BranchRecovery(unittest.TestCase):
                 branch.recover(self.args, self.challenges, CLI)
             process.run.assert_not_called()
         self.assertFalse(self.output.exists())
+
+    def test_lost_reply_and_second_crash(self):
+        self.interrupted()
+        reduced = dict(self.retained, machine=["machine-left"])
+        commands = []
+
+        def driver(command, **kwargs):
+            commands.append(command[1])
+            if len(commands) == 1:
+                fixtures.write_fixture(self.work, self.trials[:18], restart=16)
+                return Namespace(returncode=-signal.SIGKILL, stdout=b"")
+            self.trials[18]["details"].update(recovered=True, absent_reads=2)
+            fixtures.write_fixture(self.work, self.trials, restart=16, again=19)
+            return Namespace(stdout=branch.live._encode(dict(schema="tomo.grade-cleanup.v1",
+                                                             cut=15, inventory_empty=True)))
+
+        with patch.object(branch.live, "cli_env", return_value=self.env), \
+             patch.object(branch.live, "inventory", side_effect=[self.retained]*3 + [reduced]*2 + [{}, {}]), \
+             patch("time.sleep"), patch.object(branch.branch_cleanup, "subprocess") as process:
+            process.run.side_effect = driver
+            pending = branch.recover(self.args, self.challenges, CLI, disconnect=True)
+            self.assertFalse(pending["published"])
+            self.assertFalse(self.output.exists())
+            with self.assertRaises(RuntimeError):
+                branch.recover(self.args, self.challenges, CLI, disconnect=True)
+            bundle = branch.recover(self.args, self.challenges, CLI)
+        self.assertEqual(commands, ["--disconnect-seeded-removal", "--resume-seeded-cleanup"])
+        self.assertEqual(bundle["grade_restart"], dict(first_event=16, generation=2,
+                                                       resume=dict(first_event=19, generation=3)))
+        self.assertEqual(branch.replay(bundle, CLI), bundle["summary"])
+        self.assertEqual(branch.recover(self.args, self.challenges), bundle)
+        for key, value in (("first_event", 20), ("generation", 2), ("generation", True)):
+            changed = dict(bundle["grade_restart"], resume=dict(bundle["grade_restart"]["resume"],
+                                                               **{key: value}))
+            with self.assertRaises(RuntimeError):
+                branch.replay(dict(bundle, grade_restart=changed), CLI)
+        with self.assertRaises(RuntimeError):
+            branch.replay(dict(bundle, schema=branch.RECOVERED), CLI)
+
+    def test_uncertain_removal_never_reissues(self):
+        self.interrupted()
+        fixtures.write_fixture(self.work, self.trials[:18], restart=16)
+        reduced = dict(self.retained, machine=["machine-left"])
+        for reads in ([self.retained]*5, [reduced, self.retained],
+                      [dict(reduced, machine=["machine-right"])], [dict(reduced, disk=[])]):
+            with patch.object(branch.live, "cli_env", return_value=self.env), \
+                 patch.object(branch.live, "inventory", side_effect=reads), \
+                 patch("time.sleep"), patch.object(branch.branch_cleanup, "subprocess") as process:
+                with self.assertRaises(RuntimeError):
+                    branch.recover(self.args, self.challenges, CLI)
+                process.run.assert_not_called()
+                self.assertFalse(self.output.exists())
+
+    def test_changed_pending_target_refused_before_inventory(self):
+        self.interrupted()
+        self.trials[17]["details"]["machine"] = "machine-left"
+        fixtures.write_fixture(self.work, self.trials[:18], restart=16)
+        with patch.object(branch.live, "cli_env", return_value=self.env), \
+             patch.object(branch.branch_cleanup, "subprocess") as process:
+            with self.assertRaisesRegex(RuntimeError, "wrong pending removal"):
+                branch.recover(self.args, self.challenges, CLI)
+            process.run.assert_not_called()

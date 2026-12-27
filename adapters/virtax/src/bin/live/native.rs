@@ -79,6 +79,7 @@ enum Mode {
     Repair,
     Resolved,
     TemplateCleanup(usize),
+    SeededCleanup,
 }
 
 fn identity<'a>(d: &'a Value, key: &str) -> Result<&'a str> {
@@ -142,6 +143,23 @@ fn resolved_tail(events: &[Vec<u8>]) -> Result<()> {
     Ok(())
 }
 
+// The grading parser checks both seeded trials. Bind the only permissible
+// cleanup dispatch to the same right-hand VM in the SQLite transcript.
+fn seeded_tail(events: &[Vec<u8>]) -> Result<()> {
+    if events.len() != 18 {
+        return Err(ERROR.into());
+    }
+    let running: Value = serde_json::from_slice(&events[13]).map_err(failed)?;
+    let machine = identity(&running["details"], "machine")?;
+    if running["stage"] != "observed"
+        || running["action"] != "running"
+        || running["details"]["role"] != "graderight"
+    {
+        return Err(ERROR.into());
+    }
+    super::grade_recovery::seeded_removal_tail(machine, events[15..].iter().map(Vec::as_slice))
+}
+
 impl Native {
     pub fn open(token: &str, log: Option<&str>) -> Result<Self> {
         Self::at(
@@ -186,6 +204,19 @@ impl Native {
             &std::env::var("VIRTAX_API").map_err(failed)?,
             Some(log),
             Mode::TemplateCleanup(cut),
+        )
+        .map(|(native, _)| native)
+    }
+
+    /// Recovery stopped the right seeded grader and lost the removal reply.
+    /// A newly fenced writer may only reconcile that original dispatch.
+    pub fn open_seeded_cleanup(token: &str, log: &str) -> Result<Self> {
+        Self::load(
+            Path::new("native.sqlite"),
+            token,
+            &std::env::var("VIRTAX_API").map_err(failed)?,
+            Some(log),
+            Mode::SeededCleanup,
         )
         .map(|(native, _)| native)
     }
@@ -246,12 +277,26 @@ impl Native {
         if let Some(raw) = log {
             let history = ledger.db.events_after(&ledger.run, 0).map_err(failed)?;
             let mut restart = None;
-            let events = if matches!(mode, Mode::Resolved | Mode::TemplateCleanup(_)) {
+            let events = if matches!(
+                mode,
+                Mode::Resolved | Mode::TemplateCleanup(_) | Mode::SeededCleanup
+            ) {
                 if ledger.run.generation() < 3 || raw.len() > 32768 {
                     return Err(ERROR.into());
                 }
                 let count = raw.lines().count();
+                // Refused attempts may advance the fence without writing.
+                // Each cleanup suffix contains a dispatch. Bind its last outbox
+                // generation to all suffix rows, then check every outbox entry.
+                let cleanup_generation = || -> Result<i64> {
+                    let generation = history.last().ok_or(ERROR)?.generation;
+                    if !(2..ledger.run.generation()).contains(&generation) {
+                        return Err(ERROR.into());
+                    }
+                    Ok(generation)
+                };
                 let (cut, generation) = match mode {
+                    Mode::SeededCleanup if count == 18 => (15, cleanup_generation()?),
                     Mode::Resolved if matches!(count, 15 | 16 | 20) => (14, 2),
                     Mode::TemplateCleanup(cut)
                         if matches!(cut, 17 | 18 | 43 | 44)
@@ -260,15 +305,7 @@ impl Native {
                                 Some(2..=7 | 10 | 11 | 14 | 15)
                             ) =>
                     {
-                        // Refused attempts may advance the fence without writing.
-                        // Every supported cleanup suffix contains a dispatch.
-                        // Bind its last outbox generation to *all* suffix rows
-                        // and check every outbox entry against this plan below.
-                        let generation = history.last().ok_or(ERROR)?.generation;
-                        if !(2..ledger.run.generation()).contains(&generation) {
-                            return Err(ERROR.into());
-                        }
-                        (cut, generation)
+                        (cut, cleanup_generation()?)
                     }
                     _ => return Err(ERROR.into()),
                 };
@@ -281,6 +318,8 @@ impl Native {
                     .map_err(failed)?;
                 if mode == Mode::Resolved {
                     resolved_tail(&events)?;
+                } else if mode == Mode::SeededCleanup {
+                    seeded_tail(&events)?;
                 } else {
                     let marker: Value = serde_json::from_slice(&events[cut]).map_err(failed)?;
                     let elapsed = marker["elapsed_us"].as_u64().ok_or(ERROR)?;
@@ -405,6 +444,12 @@ impl Native {
                     (Some(action), Some((key, (seq, _))))
                         if key.starts_with(action) && *seq == ledger.next - 1 => {}
                     _ => return Err(ERROR.into()),
+                }
+            }
+            Mode::SeededCleanup => {
+                if !matches!(ledger.pending.first_key_value(), Some((action, (18, _))) if action.starts_with("remove_machine/"))
+                {
+                    return Err(ERROR.into());
                 }
             }
             Mode::Resolved | Mode::Repair if !ledger.settled() => return Err(ERROR.into()),
@@ -645,6 +690,95 @@ mod tests {
             }
         }
         rows
+    }
+
+    fn seeded_prefix(n: &mut Native, f: &mut File) {
+        for _ in 2..14 {
+            n.record(f, event("observed", "ready", "grade")).unwrap();
+        }
+        let mut running = event("observed", "running", "graderight");
+        running["details"]["machine"] = json!("right");
+        n.record(f, running).unwrap();
+        n.record(f, event("observed", "grade_trial", "graderight"))
+            .unwrap();
+    }
+
+    #[test]
+    fn seeded_cleanup_matches_original_removal_across_empty_fences() {
+        with_ledger(|mut n, f, db, log, id| {
+            seeded_prefix(&mut n, f);
+            drop(n);
+            let prefix = fs::read_to_string(log).unwrap();
+            drop(Native::at(db, id, "endpoint", Some(&prefix)).unwrap());
+            let mut second = Native::at(db, id, "endpoint", Some(&prefix)).unwrap();
+            let tail = template_tail(15);
+            for row in &tail[1..4] {
+                second.record(f, row.clone()).unwrap();
+            }
+            drop(second);
+            let raw = fs::read_to_string(log).unwrap();
+            let resume =
+                |value: &str| Native::load(db, id, "endpoint", Some(value), Mode::SeededCleanup);
+            assert!(Native::at(db, id, "endpoint", Some(&raw)).is_err());
+            assert!(resume(&raw.replace("right", "left")).is_err());
+            let (mut third, _) = resume(&raw).unwrap();
+            assert!(third.pending_target("remove_machine", "right"));
+            let mut receipt = tail[4].clone();
+            receipt["details"]["recovered"] = json!(true);
+            receipt["details"]["absent_reads"] = json!(2);
+            let completed = third.record(f, receipt).unwrap();
+            assert_eq!(completed["details"]["operation"], 18);
+            let outbox = third.db.events_after(&third.run, 0).unwrap();
+            assert_eq!(outbox.len(), 6);
+            assert_eq!(outbox[4].operation, outbox[5].operation);
+            assert_eq!(outbox[4].generation, 3);
+            assert_eq!(outbox[5].generation, third.run.generation());
+            assert!(third.settled());
+            drop(third);
+            assert!(resume(&fs::read_to_string(log).unwrap()).is_err());
+        });
+    }
+
+    #[test]
+    fn seeded_cleanup_rejects_wrong_target_cut_and_generation() {
+        for case in [
+            "left",
+            "wrong-stop",
+            "generation",
+            "receipt",
+            "clock",
+            "extra",
+        ] {
+            with_ledger(|mut n, f, db, log, id| {
+                seeded_prefix(&mut n, f);
+                let mut tail = template_tail(15)[1..4].to_vec();
+                match case {
+                    "left" => tail[2]["details"]["machine"] = json!("left"),
+                    "wrong-stop" => {
+                        for row in &mut tail[..2] {
+                            row["details"]["machine"] = json!("left");
+                        }
+                    }
+                    "generation" => {
+                        n.record(f, tail.remove(0)).unwrap();
+                        n.record(f, tail.remove(0)).unwrap();
+                    }
+                    "receipt" => tail.push(template_tail(15)[4].clone()),
+                    "clock" => tail[2]["elapsed_us"] = json!(1),
+                    "extra" => tail[1]["details"]["recovered"] = json!(true),
+                    _ => unreachable!(),
+                }
+                drop(n);
+                let prefix = fs::read_to_string(log).unwrap();
+                let mut second = Native::at(db, id, "endpoint", Some(&prefix)).unwrap();
+                for row in tail {
+                    second.record(f, row).unwrap();
+                }
+                drop(second);
+                let raw = fs::read_to_string(log).unwrap();
+                assert!(Native::load(db, id, "endpoint", Some(&raw), Mode::SeededCleanup).is_err());
+            });
+        }
     }
 
     #[test]

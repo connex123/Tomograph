@@ -1,4 +1,4 @@
-//! Recognize only settled grading prefixes before transferring cleanup ownership.
+//! Recognize settled grading prefixes and one unresolved seeded cleanup boundary.
 //! The SQLite journal and live resource identities must also agree with this state.
 use super::{Result, grade::CASES, platform::GRADE_IMAGE};
 use serde_json::{Value, json};
@@ -202,6 +202,50 @@ pub fn parse(raw: &str, token: &str, handoff: &str, seed: Option<u32>) -> Result
     })
 }
 
+// Generation one must have recorded both trials. Generation two stops
+// the right VM and dispatches removal, but has no receipt for it. The
+// absence of a receipt says nothing about whether the VM still exists.
+pub fn parse_seeded_cleanup(raw: &str, token: &str, handoff: &str, seed: u32) -> Result<State> {
+    if raw.len() > 32768 || !raw.ends_with('\n') || raw.lines().count() != 18 {
+        return Err(INVALID.into());
+    }
+    let end = raw.match_indices('\n').nth(14).ok_or(INVALID)?.0 + 1;
+    let (prefix, suffix) = raw.split_at(end);
+    let state = parse(prefix, token, handoff, Some(seed))?;
+    seeded_removal_tail(
+        &state.machines[1],
+        suffix.split_terminator('\n').map(str::as_bytes),
+    )?;
+    Ok(state)
+}
+
+// Validate the same ordered operations in the JSONL and SQLite paths.
+pub(super) fn seeded_removal_tail<'a>(
+    machine: &str,
+    mut lines: impl Iterator<Item = &'a [u8]>,
+) -> Result<()> {
+    let mut previous = 0;
+    for (stage, action, operation) in [
+        ("intent", "stop", 16),
+        ("receipt", "stop", 16),
+        ("intent", "remove_machine", 18),
+    ] {
+        let bytes = lines.next().ok_or(INVALID)?;
+        let row: Value = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+        let elapsed = row["elapsed_us"].as_u64().ok_or(INVALID)?;
+        let exact = json!({"stage":stage,"action":action,"elapsed_us":elapsed,
+                           "details":{"machine":machine,"operation":operation}});
+        if elapsed < previous || elapsed >= 1 << 53 || exact.to_string().as_bytes() != bytes {
+            return Err(INVALID.into());
+        }
+        previous = elapsed;
+    }
+    if lines.next().is_some() {
+        return Err(INVALID.into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,6 +385,52 @@ mod tests {
                 changed[i]["details"]["answers"][n] = json!("0");
                 assert!(seeded(&changed).is_err());
             }
+        }
+    }
+
+    #[test]
+    fn seeded_cleanup_only_accepts_a_pending_right_removal() {
+        let mut rows = sample();
+        let [left, right] = seeded_trials(42, HANDOFF).unwrap();
+        rows[7]["details"] = left;
+        rows[14]["details"] = right;
+        for (i, row) in rows[15..].iter_mut().enumerate() {
+            row["elapsed_us"] = json!(i);
+        }
+        let resume = |rows: &[Value]| parse_seeded_cleanup(&encode(rows), TOKEN, HANDOFF, 42);
+        for cut in 0..=rows.len() {
+            assert_eq!(resume(&rows[..cut]).is_ok(), cut == 18);
+        }
+        let raw = encode(&rows[..18]);
+        assert_eq!(resume(&rows[..18]).unwrap().cut, 15);
+        assert!(parse_seeded_cleanup(raw.trim_end(), TOKEN, HANDOFF, 42).is_err());
+        assert!(
+            parse_seeded_cleanup(
+                &raw.replace("\"operation\":18", "\"operation\":18,\"operation\":18"),
+                TOKEN,
+                HANDOFF,
+                42
+            )
+            .is_err()
+        );
+        assert!(parse_seeded_cleanup(&raw, TOKEN, HANDOFF, 43).is_err());
+        for index in 15..18 {
+            for key in ["machine", "operation", "unexpected"] {
+                let mut bad = rows[..18].to_vec();
+                bad[index]["details"][key] = json!("vm-left");
+                assert!(resume(&bad).is_err());
+            }
+        }
+        for (index, key, bad) in [
+            (15, "stage", json!("receipt")),
+            (16, "action", json!("remove_machine")),
+            (17, "stage", json!("receipt")),
+            (17, "elapsed_us", json!(0)),
+            (17, "elapsed_us", json!(1u64 << 53)),
+        ] {
+            let mut changed = rows[..18].to_vec();
+            changed[index][key] = bad;
+            assert!(resume(&changed).is_err());
         }
     }
 

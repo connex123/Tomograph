@@ -37,6 +37,17 @@ impl<'a> Expected<'a> {
         })
     }
 
+    // Only confirmed absence of the right VM permits completing the
+    // unresolved removal. Both disks and the running left VM must remain.
+    pub fn seeded_after_removal(state: &'a State) -> Result<Self> {
+        if state.cut != 15 {
+            return Err(CONFLICT.into());
+        }
+        let mut expected = Self::fixed(state)?;
+        expected.machines = &state.machines[..1];
+        Ok(expected)
+    }
+
     pub fn template(state: &'a template_recovery::State) -> Result<Self> {
         const FIRST: [&str; 3] = [TEMPLATE, COPY_ORDER[0].0, COPY_ORDER[1].0];
         const SECOND: [&str; 3] = [TEMPLATE, COPY_ORDER[2].0, COPY_ORDER[3].0];
@@ -335,6 +346,28 @@ mod tests {
         assert_eq!(live.machines, ["first"]);
         assert_eq!(live.boots(), ["boot1"]);
         assert_eq!(live.disks, ["boot1", "boot2"]);
+    }
+
+    #[test]
+    fn pending_seeded_removal_requires_only_left_vm_and_both_disks() {
+        let mut state = State {
+            token: "test".to_owned(),
+            machines: ["left".to_owned(), "right".to_owned()],
+            disks: ["left-boot".to_owned(), "right-boot".to_owned()],
+            cut: 15,
+        };
+        let expected = Expected::seeded_after_removal(&state).unwrap();
+        assert_eq!(expected.machines, ["left"]);
+        assert_eq!(expected.boots(), ["left-boot"]);
+        assert_eq!(expected.disks, ["left-boot", "right-boot"]);
+        assert!(slots(expected.machines, ["left", "right"].into_iter()).is_err());
+        assert!(slots(expected.machines, ["right"].into_iter()).is_err());
+        assert!(slots(expected.disks, ["left-boot"].into_iter()).is_err());
+        assert!(!expected.matches_phase(0, Phase::Stopped, Phase::Stopped, false));
+        for cut in [14, 18, 19] {
+            state.cut = cut;
+            assert!(Expected::seeded_after_removal(&state).is_err());
+        }
     }
 
     #[test]

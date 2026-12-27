@@ -22,6 +22,7 @@ require = live.require
 SEED = 2185029208
 SCHEMA = "tomo.branch-grade.v1"
 RECOVERED = "tomo.branch-grade.v2"
+RECONCILED = "tomo.branch-grade.v3"
 BRANCH = dict(events=139, operations=49, generations=1, machines=7, disks=11, points=3)
 GRADE = dict(events=28, operations=10, generations=1, machines=2, disks=2, points=0)
 
@@ -43,7 +44,7 @@ def aliases(rows):
     return result
 
 
-def protocol(rows, expected, restart=None):
+def protocol(rows, expected, restart=None, again=None):
     require(len(rows) == expected["events"] and rows == aliases(rows), "invalid public trace")
     events = []
     elapsed = operations = 0
@@ -51,6 +52,9 @@ def protocol(rows, expected, restart=None):
     for i, raw in enumerate(rows, 1):
         if i == restart:
             require(not pending, "operation spans restart")
+            elapsed = 0
+        if i == again:
+            require(pending == {18: ("remove_machine", None)}, "wrong pending removal")
             elapsed = 0
         row = ledger.parse(bench.compact(raw))
         events.append(row)
@@ -71,7 +75,7 @@ def protocol(rows, expected, restart=None):
     token = ledger.hex_value(inventory["run_token"])
     require(bench.compact(inventory) == bench.compact(dict(run_token=token, rules=10,
             build="8c7846ee18fee6db", empty_reads=2)), "unexpected lab profile")
-    lifecycle = ledger.Lifecycle(events, restart)
+    lifecycle = ledger.Lifecycle(events, restart, again)
     lifecycle.check(inventory)
     for kind in ("machines", "disks", "points"):
         require(len(getattr(lifecycle, kind)) == expected[kind], "unexpected resource count")
@@ -110,13 +114,17 @@ def check_pins(rows, expected):
 
 
 def collect_grade(work):
-    counts, rows = live.verify_records(work)
+    counts, rows, writers = ledger.verify_writers(work)
     if counts["generations"] > 1:
         require(counts == dict(GRADE, generations=counts["generations"]), "wrong cleanup schedule")
         report = work/"report.json"
         live.private(report)
         require(report.stat().st_size == 0, "unexpected report from interrupted grader")
-        return public_rows(rows), dict(first_event=16, generation=counts["generations"])
+        require([i for i, _ in writers] in ([1, 16], [1, 16, 19]), "wrong writer transitions")
+        restart = dict(first_event=16, generation=writers[1][1])
+        if len(writers) == 3:
+            restart["resume"] = dict(first_event=19, generation=writers[2][1])
+        return public_rows(rows), restart
     return checked_report(work, counts, rows, None), None
 
 
@@ -181,12 +189,22 @@ def admit(positive, negative, grader):
 
 def evaluate(positive, negative, grade, grader, recovery=None):
     handoff, rejection = admit(positive, negative, grader)
+    again = None
     if recovery is not None:
-        require(type(recovery) is dict and set(recovery) == {"first_event", "generation"}
+        require(type(recovery) is dict and set(recovery) in (
+                {"first_event", "generation"}, {"first_event", "generation", "resume"})
                 and type(recovery["first_event"]) is int and recovery["first_event"] == 16
                 and type(recovery["generation"]) is int and 2 <= recovery["generation"] < 2**63,
                 "invalid grade recovery")
-    token = protocol(grade, GRADE, 16 if recovery else None)
+        if "resume" in recovery:
+            resume = recovery["resume"]
+            require(type(resume) is dict and set(resume) == {"first_event", "generation"}
+                    and type(resume["first_event"]) is int and resume["first_event"] == 19
+                    and type(resume["generation"]) is int
+                    and recovery["generation"] < resume["generation"] < 2**63,
+                    "invalid removal recovery")
+            again = 19
+    token = protocol(grade, GRADE, 16 if recovery else None, again)
     require(all(token != rows[0]["details"]["run_token"] for rows in (positive, negative)),
             "reused grade run")
     trials = details(grade, "grade_trial")
@@ -198,8 +216,9 @@ def evaluate(positive, negative, grade, grader, recovery=None):
 
 def replay(bundle, grader, challenges=None, expected=None):
     fields = {"schema", "positive", "negative", "grade", "summary"}
-    if bundle["schema"] == RECOVERED:
-        require(set(bundle) == fields | {"grade_restart"} and bundle["grade_restart"] is not None,
+    if bundle["schema"] in (RECOVERED, RECONCILED):
+        require(set(bundle) == fields | {"grade_restart"} and type(bundle["grade_restart"]) is dict
+                and (bundle["schema"] == RECONCILED) == ("resume" in bundle["grade_restart"]),
                 "missing recovery boundary")
     else:
         require(set(bundle) == fields and bundle["schema"] == SCHEMA, "invalid branch bundle")
@@ -219,13 +238,14 @@ def publish_bundle(job, arms, grader):
     bundle = dict(schema=SCHEMA, positive=arms[0], negative=arms[1], grade=grade,
                   summary=evaluate(*arms, grade, grader, recovery))
     if recovery:
-        bundle.update(schema=RECOVERED, grade_restart=recovery)
+        bundle.update(schema=RECONCILED if "resume" in recovery else RECOVERED, grade_restart=recovery)
     live.publish(job, "bundle.json", live._encode(bundle))
     return bundle
 
 
-def recover(args, challenges, driver=None):
+def recover(args, challenges, driver=None, *, disconnect=False):
     """Offline unless the operator explicitly requests active cleanup."""
+    require(not disconnect or driver is not None, "missing live driver")
     require(re.fullmatch(r"branch-[a-z0-9_]{8}", args.recover), "invalid branch job")
     expected = pins(args)
     root = args.root.resolve(strict=True)
@@ -248,7 +268,10 @@ def recover(args, challenges, driver=None):
                 and request.read_bytes() == bench.compact(bench.request(handoff, SEED)),
                 "grade request mismatch")
         if driver is not None:
-            branch_cleanup.reconcile(job, driver, lock, live.cli_env(), args.grader, handoff, SEED)
+            branch_cleanup.reconcile(job, driver, lock, live.cli_env(), args.grader, handoff, SEED,
+                                     disconnect=disconnect)
+            if disconnect:
+                return dict(schema="tomo.branch-removal-pending.v1", published=False)
         return publish_bundle(job, arms, args.grader)
 
 
@@ -296,6 +319,8 @@ def main():
     mode.add_argument("--recover", metavar="JOB", help="offline publication from closed journals")
     mode.add_argument("--resume-grade", metavar="JOB", help="clean up two retained seeded graders")
     parser.add_argument("--driver", type=Path, help="same live driver for --resume-grade")
+    parser.add_argument("--disconnect-removal", action="store_true",
+                        help="fault drill dropping the first grader removal reply and killing cleanup")
     parser.add_argument("--interrupt-grade", action="store_true", help="fault drill leaving two live VMs")
     parser.add_argument("--review-stdin", action="store_true",
                         help="read two distinct 32-byte challenges, positive then negative")
@@ -306,6 +331,8 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     args.grader = args.grader.resolve(strict=True)
+    if args.disconnect_removal and args.resume_grade is None:
+        parser.error("--disconnect-removal requires --resume-grade")
     if args.interrupt_grade and not (args.live_disposable and args.review_stdin):
         parser.error("interruption requires --live-disposable and --review-stdin")
     if args.resume_grade is not None:
@@ -335,7 +362,8 @@ def main():
         bundle = json.loads(args.replay.read_bytes(), object_pairs_hook=live.unique)
         result = replay(bundle, args.grader, challenges, expected)
     elif args.recover is not None:
-        result = recover(args, challenges, args.driver.resolve(strict=True) if args.driver else None)
+        result = recover(args, challenges, args.driver.resolve(strict=True) if args.driver else None,
+                         disconnect=args.disconnect_removal)
     else:
         result = run(args, challenges or (os.urandom(32), os.urandom(32)))
     print(bench.compact(result).decode())

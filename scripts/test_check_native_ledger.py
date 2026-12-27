@@ -12,10 +12,10 @@ from copy import deepcopy
 from unittest.mock import patch
 
 if __package__:
-    from .check_native_ledger import GRADE_IMAGE, IMAGE, seeded_cases, verify, verify_records
+    from .check_native_ledger import GRADE_IMAGE, IMAGE, seeded_cases, verify, verify_records, verify_writers
     from .test_control_room import journal
 else:
-    from check_native_ledger import GRADE_IMAGE, IMAGE, seeded_cases, verify, verify_records
+    from check_native_ledger import GRADE_IMAGE, IMAGE, seeded_cases, verify, verify_records, verify_writers
     from test_control_room import journal
 
 TOKEN = "0123456789abcdef" * 2
@@ -1023,6 +1023,67 @@ class Ledger(unittest.TestCase):
         self.reject()
         self.write(grade_inspection(seed=42), restart=16, again=20)
         self.reject()
+
+    def test_seeded_grade_lost_removal_writer_history(self):
+        rows = grade_inspection(seed=2185029208)
+        rows[18]["details"].update(recovered=True, absent_reads=2)
+        self.write(rows, restart=16, again=19)
+        counts, records, writers = verify_writers(self.path)
+        self.assertEqual(writers, [(1, 1), (16, 2), (19, 3)])
+        self.assertEqual(records, rows)
+        self.assertEqual(records[18]["details"]["operation"], 18)
+        self.assertEqual(counts, dict(events=28, operations=10, generations=3,
+                                      machines=2, disks=2, points=0))
+        with closing(sqlite3.connect(self.db)) as db:
+            # Refused attempts can advance either fence without appending.
+            for table in ("runs", "native_events", "outbox"):
+                db.execute(f"UPDATE {table} SET generation=generation*2 WHERE generation>1")
+            db.commit()
+            self.assertEqual(verify_writers(self.path)[2], [(1, 1), (16, 4), (19, 6)])
+            # Changing only the completing outbox writer must invalidate recovery.
+            db.execute("UPDATE outbox SET generation=4 WHERE generation=6 AND kind='completed'")
+            db.commit()
+            self.reject()
+        self.write(rows, restart=16, again=19)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE runs SET generation=4")
+            db.execute("UPDATE native_events SET generation=4 WHERE seq=28")
+            db.commit()
+        self.reject()
+
+    def test_seeded_grade_lost_removal_requires_exact_boundaries(self):
+        rows = grade_inspection(seed=42)
+        rows[18]["details"].update(recovered=True, absent_reads=2)
+        for first, second in [(i, 19) for i in range(2, 19) if i != 16] + [
+                (16, i) for i in range(17, 29) if i != 19] + [(16, None)]:
+            with self.subTest(first=first, second=second):
+                self.write(deepcopy(rows), restart=first, again=second)
+                self.reject()
+        fixed = grade_inspection()
+        fixed[18]["details"].update(recovered=True, absent_reads=2)
+        self.write(fixed, restart=16, again=19)
+        self.reject()
+
+    def test_seeded_grade_lost_removal_requires_exact_evidence(self):
+        rows = grade_inspection(seed=42)
+        self.write(rows, restart=16, again=19)
+        self.reject()
+        rows[18]["details"].update(recovered=True, absent_reads=2)
+        for index, key, value in (
+                (18, "machine", "machine-left"), (18, "recovered", 1),
+                (18, "absent_reads", 1), (18, "absent_reads", 2.0),
+                (18, "stopped_reads", 2), (16, "recovered", True),
+                (7, "seed", 1), (14, "handoff_sha256", "ff"*32)):
+            with self.subTest(index=index, key=key, value=value):
+                altered = deepcopy(rows)
+                altered[index]["details"][key] = value
+                self.write(altered, restart=16, again=19)
+                self.reject()
+        for index in (7, 14):
+            altered = deepcopy(rows)
+            altered[index]["details"]["answers"][-1] = "0"
+            self.write(altered, restart=16, again=19)
+            self.reject()
 
     def test_grade_restart_boundaries(self):
         for complete in (False, True):

@@ -88,6 +88,7 @@ def cross_check(db, lines, events, token):
     commands, outbox, pending = [], [], {}
     elapsed = generation = 0
     restart = again = None
+    writers = []
     for seq, (line, event, row) in enumerate(zip(lines, events, rows, strict=True), 1):
         owner, index, gen, raw = row
         require((owner, index, raw) == (run, seq, line))
@@ -98,6 +99,11 @@ def cross_check(db, lines, events, token):
             elif restart is None:
                 # Refused recoveries may acquire a generation without writing.
                 restart = seq
+            elif events[1]["details"].get("role") == "gradeleft":
+                # Two seeded trials, then one stop and an outstanding VM
+                # removal. The next writer must close that same operation.
+                require(again is None and (restart, seq) == (16, 19))
+                again = seq
             elif events[1]["details"].get("role") == "gradetemplate":
                 # The first recovery begins with grade_aborted. The next
                 # writer can take over just before or after either stop
@@ -113,6 +119,7 @@ def cross_check(db, lines, events, token):
                 if seq == 21:
                     require([e["action"] for e in events[16:20]] ==
                             ["stop", "stop", "remove_machine", "remove_machine"])
+            writers.append((seq, gen))
             elapsed, generation = 0, gen
         require(gen > 0 and event["elapsed_us"] >= elapsed)
         elapsed = event["elapsed_us"]
@@ -144,7 +151,7 @@ def cross_check(db, lines, events, token):
         rows = db.execute(f"SELECT {columns} FROM {table} ORDER BY {order}")
         for actual, wanted in zip(rows, expected, strict=True):
             require(actual == tuple(wanted))
-    return restart, again, len(commands), generations
+    return restart, again, len(commands), generations, writers
 
 
 def check_attachment(report):
@@ -430,6 +437,7 @@ class Lifecycle:
         else:
             # Fixed grading can also resume after a confirmed VM removal.
             require(self.restart in (None, 15, 16, 20))
+            require(self.again is None or (self.restart, self.again) == (16, 19))
         handoff = None
         seed = None
         cases_digest, answer_count = GRADE_CASES, 3
@@ -469,6 +477,8 @@ class Lifecycle:
             extra = dict(round=number, isolation=True) if template else {}
             result = self.take("observed", "grade_trial", side=side, uid=65534, **extra,
                                candidate_sha256=hashlib.sha256(SOURCES[side].encode()).hexdigest())
+            if self.again is not None:
+                require("seed" in result)
             if not prior and (template or "seed" in result):
                 # Seeded two-VM recovery can only begin with the first stop
                 # after both trial observations have been committed.
@@ -663,12 +673,12 @@ def _verify(path):
         with closing(sqlite3.connect(uri, uri=True)) as db:
             db.execute("PRAGMA trusted_schema=OFF")
             require(db.execute("SELECT 1 FROM sqlite_schema WHERE type IN ('view','trigger')").fetchone() is None)
-            restart, again, operations, generations = cross_check(db, lines, protocol, token)
+            restart, again, operations, generations, writers = cross_check(db, lines, protocol, token)
         lifecycle = Lifecycle(protocol, restart, again)
         lifecycle.check(inventory)
         counts = dict(events=len(events), operations=operations, generations=generations,
                       machines=len(lifecycle.machines), disks=len(lifecycle.disks), points=len(lifecycle.points))
-        return counts, events
+        return counts, events, writers
 
 
 def verify(path: Path) -> dict:
@@ -677,6 +687,12 @@ def verify(path: Path) -> dict:
 
 def verify_records(path: Path) -> tuple[dict, list]:
     """Return counts and private JSONL records from the same verified snapshot."""
+    counts, records, _ = verify_writers(path)
+    return counts, records
+
+
+def verify_writers(path: Path) -> tuple[dict, list, list[tuple[int, int]]]:
+    """Include each actual writer's (first event, generation) from the same read."""
     try:
         return _verify(Path(path))
     except (OSError, sqlite3.Error, LookupError, ValueError, TypeError, RecursionError, OverflowError):

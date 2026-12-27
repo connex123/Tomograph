@@ -184,13 +184,13 @@ class TemplateCrash(unittest.TestCase):
                 expected = active.retained(active.verify_native(self.work), delta)
                 prior = active.before_removal(expected, self.rows[cut+delta-1])
                 self.assertNotEqual(expected, prior)
-                with (patch.object(active.time, "sleep"),
+                with (patch("time.sleep"),
                       patch.object(live, "inventory", side_effect=[prior, prior, expected, expected]) as reads):
                     active.check_inventory(ENV, expected, prior)
                     self.assertEqual(reads.call_count, 4)
                 write_fixture(self.work, deepcopy(self.rows[:cut+delta]), restart=cut+1)
                 prefix = active.native_rows(self.work)
-                with (patch.object(active.time, "sleep"),
+                with (patch("time.sleep"),
                       patch.object(live, "inventory", return_value=prior) as reads,
                       patch.object(active, "read_plan", return_value=active.read_plan(job, ENV, PIN, CLI)),
                       patch.object(subprocess, "run") as driver):
