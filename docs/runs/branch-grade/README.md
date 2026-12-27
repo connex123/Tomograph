@@ -1,6 +1,6 @@
 # From a restored sibling to its grade
 
-[Resume from captured siblings](capture.md) · [Reconcile a lost removal reply](removal.md) · [Recover two live grading VMs after SIGKILL](active.md) · [Verify all 16 challenge replies and replay a recovered publication](review.md) in the follow-up experiment.
+[Recover between independent scans](inspection.md) · [Resume from captured siblings](capture.md) · [Reconcile a lost removal reply](removal.md) · [Recover two live grading VMs after SIGKILL](active.md) · [Verify all 16 challenge replies and replay a recovered publication](review.md) in the follow-up experiment.
 
 Revision `35e9737` ran on the dedicated Linux lab with Virtax 0.1.21, build `8c7846ee18fee6db`, rules 10. The [redacted recording](run.json) contains all 306 ordered events across three journals. Each journal starts and ends with two empty inventory reads.
 

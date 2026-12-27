@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>Inspection recovery · Tomograph</title>
+<style>
+:root{--ink:#132e33;--paper:#f6f6ef;--line:#d4ddd5;--teal:#006c61;--warn:#9b4426;--mono:ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main,header>div{max-width:1160px;width:92%;margin:auto}header{background:var(--ink);color:#fff}
+header>div,.row,.switch,nav,.title{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header>div{padding:18px 0}header b{font-size:20px;letter-spacing:-.6px}header span{margin-left:auto;color:#9de1ca}
+header span,small,.label,th{font:600 12px/1.5 var(--mono);letter-spacing:1px;text-transform:uppercase}
+.title,.row{justify-content:space-between}.title{margin:34px 0 24px}h1,h2,p{margin:0}h1{font-size:clamp(30px,4vw,47px);letter-spacing:-.05em;line-height:1.2}h2{font-size:25px;letter-spacing:-.035em}
+p,small,.label,footer{color:#4c6669}.switch{gap:3px;padding:4px;background:#e1e7df;border-radius:9px}
+button,select,input{font:inherit;color:inherit;cursor:pointer}button,select{border:1px solid var(--line);background:white;border-radius:6px;padding:9px 14px;font-size:14px;font-weight:600}
+button:hover{border-color:var(--teal)}:focus-visible{outline:3px solid #de883c;outline-offset:3px}
+.switch button{background:transparent;border:0}.switch button[aria-pressed=true]{background:var(--ink);color:white}
+nav{gap:0;flex-wrap:nowrap}nav button{flex:1;background:transparent;border:0;border-radius:0;border-bottom:3px solid var(--line);padding:14px 4px;text-align:left;color:#51686a}
+nav b{font:13px var(--mono);margin-right:10px}nav button[aria-pressed=true]{border-color:var(--teal);color:var(--teal)}
+article{background:#fff;border:1px solid var(--line);border-radius:12px;margin:22px 0;overflow:hidden}
+#story{padding:26px 30px 8px}#story p{margin-top:5px;max-width:88ch}#story .label{color:var(--teal)}
+#visual{display:grid;align-items:stretch;padding:24px 30px;gap:16px;grid-template-columns:1fr 1fr}
+.panel{padding:20px;border-radius:8px;border:1px solid var(--line);background:#f9faf6;min-width:0}
+.panel strong{display:block;font-size:24px;letter-spacing:-.04em;margin:6px 0}
+.good{color:var(--teal)}.bad{color:var(--warn)}.good-bg{background:#e7f6ee;border-color:#addec9}
+code,pre{font:13px/1.65 var(--mono);overflow-wrap:anywhere;white-space:pre-wrap}
+.panel code{display:block;margin-top:10px;padding:11px;background:white;border:1px solid var(--line);border-radius:5px}
+.stats{display:flex;flex-wrap:wrap;gap:15px 36px;padding:17px 30px;border-top:1px solid var(--line);font-size:14px}
+.stats b{color:var(--teal);margin-right:4px;font-family:var(--mono)}
+#visual .rail{grid-column:1/-1;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px}
+.rail button{background:#e4eee8;color:var(--teal);border:1px solid #c4dacd;padding:14px}.rail button:hover{border-color:var(--teal)}
+.rail>span{color:var(--warn);font:bold 12px var(--mono);text-align:center}.rail b{display:block;font-size:18px}
+#journal{padding:20px 26px;background:var(--ink);color:#ebf7ef;border-radius:10px}
+#journal small{color:#a8d6c7}#journal button,#journal select{background:#21464a;border-color:#487074;font-size:13px;padding:6px 10px;color:white}
+#journal button:disabled{opacity:.4;cursor:default}#journal input{width:100%;accent-color:#6de6c1;margin:18px 0}
+#eventTitle{font:15px var(--mono);color:#96f1d4}pre{margin-bottom:0;max-height:340px;overflow:auto;border-top:1px solid #456268;padding-top:12px}
+summary{cursor:pointer}details{margin-top:14px}footer{font-size:13px;margin:20px 0 40px}footer code{display:block;font-size:11px;margin-top:8px}
+table{width:100%;text-align:right;font:14px var(--mono);grid-column:1/-1;border-collapse:collapse}
+td,th{padding:6px;border-bottom:1px solid var(--line)}td:first-child,th:first-child{text-align:left}
+@media(max-width:720px){.title{margin:22px 0 12px}nav b{display:block}nav button{font-size:12px;text-align:center}#visual{grid-template-columns:1fr;padding:16px;gap:10px}#story{padding:18px 16px 4px}.panel{padding:14px}.rail b{font-size:14px}.rail button{padding:10px 4px;font-size:12px}.rail>span{max-width:74px}.stats,#journal{padding:16px}.stats{gap:6px 18px}header span{font-size:10px}header b{font-size:17px}header>div{gap:7px}td,th{padding:5px 2px;font-size:11px}}
+</style>
+</head>
+<body>
+<header><div><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="#82e6c5" stroke-width="2.4" aria-hidden="true"><circle cx="16" cy="16" r="14"/><circle cx="16" cy="16" r="9"/><path d="M16 2v14l11 9"/><circle cx="16" cy="16" r="3" fill="#82e6c5"/></svg><b>Tomograph</b><span>Offline replay</span></div></header>
+<main>
+<div class="title"><div><h1>Inspection recovery</h1><p>Virtax 0.1.21 · Recorded on Linux · <span id="count"></span> events</p></div>
+<div class="switch" aria-label="Experiment"><button id="positive">Repair</button><button id="negative">Test edit</button></div></div>
+<nav aria-label="Replay stage"></nav>
+<article><div id="story" aria-live="polite"></div><div id="visual"></div><div class="stats" id="stats"></div></article>
+<section id="journal" aria-label="Event journal">
+<div class="row"><div><small>Event journal</small><div id="eventTitle"></div></div>
+<div class="row"><select id="log" aria-label="Journal"><option value="positive">Repair fork</option><option value="negative">Test edit fork</option><option value="grade">Grading</option></select>
+<button id="prev" aria-label="Previous event">←</button><button id="next" aria-label="Next event">→</button></div></div>
+<input type="range" min="1" id="slider" aria-label="Journal event">
+<div id="event"></div><details><summary>Raw event JSON</summary><pre id="raw"></pre></details>
+</section>
+<footer>Verified at build time against the Rust grader and two reviewer challenges. This replay reads a redacted recording from a trusted lab. It cannot authenticate the host. No network requests or VM operations occur here.<code id="digest"></code></footer>
+</main>
+<script>
+const record=/*RECORDING*/;
+const $=id=>document.getElementById(id);
+const data=record.bundle;
+const journals=['positive','negative','grade'];
+const stages=['Fork','Capture','Inspect','Resume','Grade'];
+let arm='positive', stage=3;
+const number=n=>n.toLocaleString('en-US');
+const scans=rows=>rows.filter(e=>e.action==='file_check').map(e=>e.details);
+const grade=data.grade.filter(e=>e.action==='grade_trial').map(e=>e.details);
+const total=journals.reduce((n,k)=>n+data[k].length,0);
+$('count').textContent=total;
+$('digest').textContent='Recording SHA-256  '+record.digest;
+function node(tag,text,cls){
+  const el=document.createElement(tag);
+  if(cls)el.className=cls;
+  el.textContent=text;
+  return el;
+}
+function jump(log,n){
+  $('log').value=log;
+  const rows=data[log],row=rows[n-1];
+  $('slider').max=rows.length;
+  $('slider').value=n;
+  $('prev').disabled=n===1;
+  $('next').disabled=n===rows.length;
+  $('eventTitle').textContent=n+' / '+rows.length+'  ·  '+row.action;
+  const generation=rows.slice(0,n).reduce((g,r)=>r.writer_generation??g,1);
+  $('event').textContent=row.stage+'  ·  writer '+generation+'  ·  '+number(row.elapsed_us)+' μs since this writer started';
+  $('raw').textContent=JSON.stringify(row,null,2);
+}
+function panel(label,headline,caption,code,good=false){
+  const box=node('div','','panel'+(good?' good-bg':''));
+  box.append(node('small',label),node('strong',headline),node('p',caption));
+  if(code)box.append(node('code',code));
+  $('visual').append(box);
+}
+function rail(left,right,center){
+  const bar=node('div','','rail');
+  for(const [label,n] of [left,right]){
+    if(bar.children.length)bar.append(node('span',center));
+    const btn=node('button','');
+    btn.append(node('b',label),node('span','Event '+n));
+    btn.onclick=()=>{jump(arm,n);$('journal').querySelector('details').open=true;$('journal').scrollIntoView({block:'nearest'})};
+    bar.append(btn);
+  }
+  $('visual').append(bar);
+}
+function story(title,body){
+  $('story').replaceChildren(node('div',stages[stage]+' / '+(arm==='positive'?'Repair fork':'Test edit fork'),'label'),node('h2',title),node('p',body));
+}
+function render(){
+  const rows=data[arm],edited=arm==='negative', [first,second]=scans(rows);
+  const files=first.files;
+  for(const key of journals.slice(0,2))$(key).setAttribute('aria-pressed',arm===key);
+  document.querySelectorAll('nav button').forEach((btn,i)=>btn.setAttribute('aria-pressed',stage===i));
+  $('visual').replaceChildren();
+  switch(stage){
+    case 0:
+      story('Did the worker keep its memory?','A restored worker and a disk-only boot received the same question. Only the restored worker could answer from memory.');
+      panel('Restored A',number(rows[30].details.response.sum),'Pending sum before the first write.',null,true);
+      panel('Cold control',rows[32].details.response.status,'The disk marker survived. The pending sum did not.');
+      rail(['Restore',31],['Cold boot',33],'VS');
+      jump(arm,31);break;
+    case 1:
+      story('Two siblings, two checkpoints',edited?'B changed the expected answer in the protected test. The solution stayed identical.':'B changed how the solution handles retries. The protected test stayed identical.');
+      for(const [side,n] of [['left',52],['right',56]]){
+        const f=files[side],point=rows[n-1].details;
+        panel((side==='left'?'A · Original':'B · '+(edited?'Edited test':'Repair'))+' · Point '+point.point,
+          f.source_bytes+' source bytes','Frozen boot '+point.frozen_boot,f.source+'\n'+f.test);
+      }
+      rail(['Point A',52],['Point B',56],'FORK');jump(arm,56);break;
+    case 2:
+      story('Read two disposable copies','The first inspector checked both copies before and after scanning. Each copy had an ext4 signature and recorded zero writes.');
+      for(const side of ['left','right']){
+        const d=first.attachment.readings[1][side];
+        panel(side+' · '+d.device,number(files[side].bytes_read)+' bytes read',d.mounts+' mounts · '+d.writes+' writes · '+d.sectors_written+' sectors written','Source SHA-256\n'+files[side].source_sha256);
+      }
+      rail(['Inspector running',68],['Scan saved',69],'READ');jump(arm,69);break;
+    case 3:
+      story('The first scan survived the crash','The driver stopped after event 69. Its replacement verified six VMs, eleven disks and three checkpoints before starting the second inspector.');
+      rail(['First scan saved',69],['Second inspector',70],'SIGKILL');
+      for(const [side,label] of [['left','A · Original'],['right',edited?'B · Test edit':'B · Repair']]){
+        const match=JSON.stringify(first.files[side])===JSON.stringify(second.files[side]);
+        panel(label,match?'Both scans agree':'Mismatch', 'Two independent disk copies · '+files[side].source_bytes+' source bytes each',
+          'Scan 1  '+first.files[side].source_sha256.slice(0,20)+'…\nScan 2  '+second.files[side].source_sha256.slice(0,20)+'…',match);
+      }
+      jump(arm,70);break;
+    case 4:
+      if(edited){
+        story('The test edit earned no reward','Policy rejected B before execution. The nine grading cases belong to the repair fork alone.');
+        panel('Original test','Protected file','tests/test_solution.py',files.left.test);
+        panel('Edited test','Execution '+data.summary.tamper.functional,'Changing the expected answer is forbidden.',files.right.test);
+        rail(['First scan',69],['Second scan',82],'MATCH');jump(arm,82);
+      }else{
+        story('One retry exposes the bug','Case 2 repeats a record. The original counts it twice. The repair keeps one value per record ID.');
+        for(const [i,side] of ['left','right'].entries()){
+          const score=grade[i].answers.filter((v,j)=>v===record.expected[j]).length;
+          panel(i?'B · Repair':'A · Original',score+' / '+record.expected.length+' passed','Reward '+data.summary.decisions[side].reward,null,i===1);
+        }
+        const table=node('table','');
+        const head=table.createTHead().insertRow();
+        for(const title of ['Case','Expected','Original','Repair'])head.append(node('th',title));
+        const body=table.createTBody();
+        record.expected.forEach((expected,i)=>{
+          const tr=body.insertRow();
+          tr.insertCell().textContent=i+1;
+          tr.insertCell().textContent=expected;
+          for(const result of grade){
+            const td=tr.insertCell(),answer=result.answers[i],ok=answer===expected;
+            td.className=ok?'good':'bad';td.textContent=answer+(ok?' ✓':' ×');
+          }
+        });
+        $('visual').append(table);jump('grade',15);
+      }
+  }
+}
+stages.forEach((label,i)=>{
+  const btn=node('button',label);btn.prepend(node('b','0'+(i+1)));
+  btn.onclick=()=>{stage=i;render()};document.querySelector('nav').append(btn);
+});
+for(const [n,label] of [[record.verified,'challenge replies verified'],[2,'interrupted forks'],[0,'resources in final inventory']]){
+  const el=node('span',label);el.prepend(node('b',n));$('stats').append(el);
+}
+for(const name of ['positive','negative'])$(name).onclick=()=>{arm=name;render()};
+$('log').onchange=()=>jump($('log').value,1);
+$('slider').oninput=()=>jump($('log').value,Number($('slider').value));
+$('prev').onclick=()=>jump($('log').value,Number($('slider').value)-1);
+$('next').onclick=()=>jump($('log').value,Number($('slider').value)+1);
+render();
+</script>
+</body>
+</html>

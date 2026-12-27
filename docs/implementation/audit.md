@@ -1,12 +1,14 @@
 # Engineering audit · release blocked
 
-**Current decision.** Keep the live lab limited to trusted fixtures. The [integrated recording](../runs/branch-grade/) now connects the restored siblings to the inspected bytes and grades. Reviewers can supply both challenges. Recovery covers the transition from completed captures to inspection, two retained graders after both answers are durable, and one lost removal reply. Other uncertain outcomes remain open.
+**Current decision.** Keep the live lab limited to trusted fixtures. The [integrated recording](../runs/branch-grade/) now connects the restored siblings to the inspected bytes and grades. Reviewers can supply both challenges. Recovery covers the transition from completed captures to inspection, the interval between completed file checks, two retained graders after both answers are durable, and one lost removal reply. Other uncertain outcomes remain open.
 
 [Original and revised plan review](plan-review.md) · [Ticket-by-ticket findings](ticket-review.md) · [Release gates](roadmap.md)
 
 The review at `379beae` found 6 local deliverables, 3 scoped live demonstrations, 21 partial implementations and 5 open tickets. These labels describe component evidence. Each release gate retains its dependencies.
 
 ## Engineering evidence by revision
+
+**Independent inspections at `6e25b80`.** Both forks [resumed after event 69](../runs/branch-grade/inspection.md). Each second writer imported only the second inspector. Both pairs of scans agreed, and the test edit was rejected before trial. A crash during a scan remains open.
 
 **Captured siblings at `9f0ee2a`.** In the [dual interruption run](../runs/branch-grade/capture.md), each fork stopped after the third Point became ready. The next process verified the five retained machines, their disks and the three Points before continuing at the first inspector import. Both original histories remained intact. Interruptions during checkpoint creation and partial inspection remain open.
 

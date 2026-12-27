@@ -1,5 +1,11 @@
 # Tomograph walkthrough
 
+## Two interrupted inspections
+
+[Download the inspection replay](https://github.com/connex123/Tomograph/raw/refs/heads/main/docs/demo/inspection.html) and open it locally. Select each fork, compare the two scans, then switch to **Grade**. Use the journal controls to inspect any of the 306 events offline. The browser displays recorded results. To independently verify them, follow the [replay instructions](../runs/branch-grade/inspection.md#replay-the-result), then run `python3 scripts/inspection_replay.py` from the repository root to rebuild the page.
+
+## Earlier experiments
+
 [Download the self-contained HTML](https://github.com/connex123/Tomograph/raw/refs/heads/main/docs/demo/index.html) and open it in a modern browser. No sign-in, server, AWS account or network is needed after download. The walkthrough uses reviewed observations from completed experiments. Selecting a run does not launch a VM.
 
 1. **Branch lab.** Start with batch 17. Compare B with C. The repaired worker kept 153 in memory. The cold boot kept its disk metadata but lost the pending sum. Select D to see the late restore. The display reconstructs C and D from the checked fixture contract and recorded pass flags.

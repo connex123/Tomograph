@@ -1,5 +1,7 @@
 # Tomograph
 
+**[Download the offline inspection replay](https://github.com/connex123/Tomograph/raw/refs/heads/main/docs/demo/inspection.html)** · [Verify the 306 events](docs/runs/branch-grade/inspection.md)
+
 **[Replay the live fork-to-grade experiment](docs/runs/branch-grade/)** · [Verify reviewer challenges](docs/runs/branch-grade/review.md) · [Recover two live graders after SIGKILL](docs/runs/branch-grade/active.md)
 
 Original 1/9, repair 9/9, test edit rejected before execution. [Resume inspection from captured siblings](docs/runs/branch-grade/capture.md). [Replay two crashes and a lost removal reply](docs/runs/branch-grade/removal.md).

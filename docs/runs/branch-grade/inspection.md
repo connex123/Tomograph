@@ -1,0 +1,63 @@
+# Recover between independent file checks
+
+[Download the offline replay](https://github.com/connex123/Tomograph/raw/refs/heads/main/docs/demo/inspection.html) and open it locally. Start at **Resume** and compare events 69 and 70. Switch to the test edit and select **Grade** to see why it never ran.
+
+## Live result at `6e25b80`
+
+On the dedicated Virtax 0.1.21 lab, we killed the driver after the first completed inspection on each fork. We checked that neither interrupted job had produced a grading request. A fresh process continued each time. The original passed 1 of 9 cases, the repair passed all 9 and the edited test failed policy before execution.
+
+| Event on each fork | What to check |
+| --- | --- |
+| 69 | The first inspector recorded both file manifests. |
+| 70 | Writer generation 2 starts the second inspector import. Neither sibling is restored or captured again. |
+| 82 | The independent scan must match the first before grading can proceed. |
+| 139 | Cleanup ends with an empty inventory. |
+
+The 28 grading events bring the total to 306. Another resume attempt after completion failed. With provider credentials unset, offline recovery reproduced the published bytes. The final provider inventory was empty and the EC2 host was stopped.
+
+## Replay the result
+
+From the repository root, use the [public test challenges](inspection.hex) and [306-event bundle](inspection.json).
+
+```sh
+cargo build --locked -p tomo
+python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(open("docs/runs/branch-grade/inspection.hex").read()))' |
+  python3 infra/test_branch_grade.py --review-stdin --grader target/debug/tomo \
+    --worker-sha256 21607ea668593fed464d241f083b74b2d8289337707aadf30c9fdf839d7f9e38 \
+    --scanner-sha256 cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744 \
+    --replay docs/runs/branch-grade/inspection.json
+```
+
+Expect 16 verified challenge replies. The v5 recording binds the restart to the grade through the fork history digest. Replay checks internal consistency. The public data alone cannot authenticate the host, the SIGKILL signals or the private inventory.
+
+## How recovery works
+
+The [operator](../../../infra/branch_capture.py) recognizes the committed prefix under the lab lock. As in [recovery before inspection](capture.md), SQLite and JSONL must agree, and the binaries, endpoint and challenges must match. The six running machines include the first inspector. Its boot disk and two snapshot copies bring the total to eleven disks. Two inventory reads must also confirm three Points and no networks.
+
+The [driver](../../../adapters/virtax/src/bin/live/branch_inspect.rs) rechecks the retained inspector's device mapping and write counters. It keeps the first result and gives the second inspector fresh copies. A mismatch blocks the handoff.
+
+## Operator drill
+
+Use the [trusted exclusive lab prerequisites](review.md#run-a-fresh-review-on-a-trusted-exclusive-lab) and fresh challenge bytes. Build the adapter with `virtax-021,fault-drills`. Keep the driver, grader, worker, scanner and challenge file unchanged for the entire job. Each deliberate interruption leaves resources running. Retain the private evidence directory, prevent competing work and resume promptly.
+
+```sh
+umask 077
+capture_job() {
+  python3 infra/test_branch_grade.py --review-stdin --grader "$TOMO" \
+    --worker-sha256 "$WORKER_SHA256" --scanner-sha256 "$SCANNER_SHA256" \
+    --worker "$WORKER" --scanner "$SCANNER" --root "$LAB_ROOT" \
+    --live-disposable "$LIVE" "$@" < "$CHALLENGES"
+}
+capture_job --interrupt-inspection
+```
+
+Set `JOB` to the private directory name printed on stderr. The first command below continues the candidate fork and deliberately interrupts the test-edit fork at the same boundary. The second continues that fork and completes grading. To interrupt only the candidate fork, skip the first command below.
+
+```sh
+capture_job --resume-capture "$JOB" --interrupt-inspection
+capture_job --resume-capture "$JOB" > recovered.json
+```
+
+A job with a grade request is no longer eligible for capture recovery. For completed journals use [offline reconstruction](review.md#recover-an-interrupted-publication). Preserve the evidence if verification fails. Do not force an earlier restart or remove resources based on names alone.
+
+The resume command detects the boundary automatically. Recovery here covers one interruption per fork between completed scans. A crash partway through a scan, a lost capture receipt, repeated interruptions of the same fork and untrusted workloads remain outside this drill.
