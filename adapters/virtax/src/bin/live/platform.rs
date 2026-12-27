@@ -168,7 +168,7 @@ fn checked_size(size: Bytes) -> R<u64> {
         .ok_or_else(|| "invalid inspector disk size".into())
 }
 
-const PROOF_ROLES: [&str; 5] = ["parent", "a", "b", "cold", "d"];
+pub(super) const PROOF_ROLES: [&str; 5] = ["parent", "a", "b", "cold", "d"];
 
 fn ready_branch(row: &Value, role: &str, id: &str) -> bool {
     row["stage"] == "observed"
@@ -593,6 +593,55 @@ impl Lab {
             closed: false,
             drop_boot_receipt: false,
             token: token.into(),
+        })
+    }
+
+    pub(super) async fn resume_branch(
+        trace: Vec<Value>,
+        receipts: super::receipts::Receipts,
+    ) -> R<Self> {
+        let expected = super::branch_inspect::Expected::from_trace(&trace)?;
+        if !receipts.text.ends_with('\n')
+            || !trace
+                .iter()
+                .map(Value::to_string)
+                .eq(receipts.text.split_terminator('\n'))
+        {
+            return Err("branch prefix changed".into());
+        }
+        let machines = expected
+            .machines
+            .iter()
+            .map(|(id, boot)| OwnedMachine::new(id, boot))
+            .collect::<Vec<_>>();
+        let disks = expected.machines.map(|(_, boot)| boot.to_owned()).to_vec();
+        if !proof_lineage(&machines, &disks, &trace, &expected.points) {
+            return Err("wrong branch capture lineage".into());
+        }
+        let token = expected.token.to_owned();
+        let native = super::native::Native::open(&token, Some(&receipts.text))?;
+        if !native.settled() || native.restore_dispatches()? != 3 {
+            return Err("unexpected branch ledger state".into());
+        }
+        let (client, _) = Self::session().await?;
+        expected.inspect(&client).await?;
+        let [origin, left, (point, frozen)] =
+            expected.points.map(|(p, d)| (p.to_owned(), d.to_owned()));
+        Ok(Self {
+            client,
+            journal: receipts.into_journal()?,
+            native,
+            trace,
+            started: Instant::now(),
+            machines,
+            disks,
+            point: Some(point),
+            earlier_points: vec![origin, left],
+            inspector_sizes: None,
+            frozen: Some(frozen),
+            closed: false,
+            drop_boot_receipt: false,
+            token,
         })
     }
 

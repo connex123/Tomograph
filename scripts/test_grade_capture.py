@@ -1,0 +1,109 @@
+"""Resume both sibling pairs with real private journals and a simulated provider."""
+from argparse import Namespace
+from copy import deepcopy
+import json
+from pathlib import Path
+import signal
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from infra import test_branch_grade as branch
+import test_check_native_ledger as fixtures
+from test_grade_flow import CLI
+
+
+class CaptureRecovery(unittest.TestCase):
+    secrets = (bytes(range(32)), bytes(range(32, 64)))
+
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.root = Path(root.name)
+        self.args = Namespace(root=self.root, live_disposable=CLI, scanner=CLI, worker=CLI, grader=CLI,
+                              worker_sha256="cd"*32, scanner_sha256="ab"*32,
+                              resume_capture=None, interrupt_capture=True, interrupt_grade=False)
+        self.empty = dict(machine=[], disk=[], point=[], network=[])
+        self.inventory = self.empty
+        self.commands = []
+        self.env = dict(VIRTAX_API="lab")
+        for guard in (patch.object(branch.live, "inventory", side_effect=lambda env: self.inventory),
+                      patch.object(branch.live, "cli_env", return_value=self.env),
+                      patch.object(branch.live, "execute", side_effect=self.grade),
+                      patch.object(branch.branch_capture, "subprocess", Namespace(run=self.driver))):
+            guard.start()
+            self.addCleanup(guard.stop)
+        result = branch.run(self.args, self.secrets)
+        self.assertEqual(result["arm"], "positive")
+        self.job = next(self.root.glob("branch-*"))
+        self.args.resume_capture = self.job.name
+
+    def driver(self, command, *, cwd, input, stdout, **kwargs):
+        flag = command[1]
+        self.commands.append(flag)
+        tamper = cwd.name == "negative"
+        self.assertEqual(input, self.secrets[int(tamper)])
+        with patch.object(fixtures, "TOKEN", ("2" if tamper else "1")*32):
+            rows = fixtures.branch_inspection(tamper, input)
+            if flag.startswith("--interrupt-"):
+                prefix = rows[:56]
+                fixtures.write_fixture(cwd, prefix)
+                points = branch.details(prefix, "point_ready")
+                self.inventory = dict(machine=sorted(r["machine"] for r in branch.details(prefix, "running")),
+                                      disk=sorted(r["disk"] for r in branch.details(prefix, "disk_ready")),
+                                      point=sorted(r["point"] for r in points), network=[])
+                return Namespace(returncode=-signal.SIGKILL)
+            fixtures.write_fixture(cwd, rows, restart=57)
+        self.inventory = self.empty
+        stdout.write(branch.live._encode(dict(schema="tomo.files.v2", inventory_empty=True,
+                                              rounds=branch.details(rows, "file_check"))))
+        return Namespace(returncode=0)
+
+    def grade(self, root, lock, env, command, payload, *, work):
+        self.commands.append(command[1])
+        rows = fixtures.grade_inspection(json.loads(payload)["handoff_sha256"], branch.SEED)
+        fixtures.write_fixture(work, rows)
+        report = work/"report.json"
+        report.touch(mode=0o600)
+        report.write_bytes(branch.live._encode(dict(schema="tomo.grade.v2", inventory_empty=True,
+                                                   trials=branch.details(rows, "grade_trial"))))
+
+    def test_double_resume_and_replay(self):
+        result = branch.run(self.args, self.secrets)
+        self.assertEqual(result["arm"], "negative")
+        self.assertFalse((self.job/"request.json").exists())
+        self.args.interrupt_capture = False
+        bundle = branch.run(self.args, self.secrets)
+        self.assertEqual(bundle["schema"], branch.RESUMED)
+        self.assertEqual(self.commands, ["--interrupt-branch-grade", "--resume-branch-grade",
+                                         "--interrupt-branch-tamper", "--resume-branch-tamper",
+                                         "--live-seeded-grade"])
+        self.assertEqual(branch.replay(bundle, CLI), bundle["summary"])
+        self.args.recover = self.job.name
+        self.assertEqual(branch.recover(self.args, self.secrets), bundle)
+        with self.assertRaisesRegex(RuntimeError, "already reserved"):
+            branch.run(self.args, self.secrets)
+        for name in ("positive", "negative"):
+            self.assertEqual(bundle[name][56]["writer_generation"], 2)
+            changed = deepcopy(bundle)
+            changed[name][56]["writer_generation"] = 3
+            with self.assertRaisesRegex(RuntimeError, "identity mismatch"):
+                branch.replay(changed, CLI)
+
+    def test_wrong_challenge_or_endpoint_never_continues(self):
+        with self.assertRaisesRegex(RuntimeError, "wrong capture"):
+            branch.run(self.args, self.secrets[::-1])
+        self.env["VIRTAX_API"] = "other"
+        with self.assertRaisesRegex(RuntimeError, "wrong capture"):
+            branch.run(self.args, self.secrets)
+        self.assertEqual(len(self.commands), 1)
+
+    def test_inventory_drift_and_partial_points_block_dispatch(self):
+        expected = self.inventory
+        with patch.object(branch.live, "inventory", side_effect=[expected, self.empty]):
+            with self.assertRaisesRegex(RuntimeError, "inventory mismatch"):
+                branch.run(self.args, self.secrets)
+        self.inventory = dict(expected, point=expected["point"][:-1])
+        with self.assertRaisesRegex(RuntimeError, "inventory mismatch"):
+            branch.run(self.args, self.secrets)
+        self.assertEqual(len(self.commands), 1)

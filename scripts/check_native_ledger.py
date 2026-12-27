@@ -1,4 +1,4 @@
-"""Offline consistency check for one closed native lifecycle.
+"""Offline consistency checks for closed lifecycles and a settled branch prefix.
 
 This checks the two private records against each other and the driver's
 protocol. Neither is a signature, a guest verdict or independent inventory.
@@ -75,7 +75,7 @@ def parse(line):
     return event
 
 
-def cross_check(db, lines, events, token):
+def cross_check(db, lines, events, token, *, branch_prefix=False):
     require(db.execute("PRAGMA user_version").fetchone() == (3,))
     require(db.execute("PRAGMA integrity_check").fetchone() == ("ok",))
     require(db.execute("PRAGMA foreign_key_check").fetchone() is None)
@@ -143,7 +143,13 @@ def cross_check(db, lines, events, token):
             kinds = ("completed",)
         for kind in kinds:
             outbox.append((run, len(outbox) + 1, cid, gen, kind))
-    require(not pending and generation == generations)
+    require(not pending)
+    # A refused recovery can advance the fence before emitting any events.
+    # A resumable prefix still belongs entirely to the original writer.
+    if branch_prefix:
+        require(generation == 1)
+    else:
+        require(generation == generations)
     for table, columns, order, expected in (
         ("commands", "id,run,request,digest,state,reply", "id", commands),
         ("outbox", "run,seq,operation,generation,kind", "seq", outbox),
@@ -348,10 +354,11 @@ class Lifecycle:
             require(last == {"response": cold} and type(last["response"]["n"]) is int)
             if self.next_is("branch_plan"):
                 require(n == 317 and not reset)
-                self.branch_inspection()
+                return self.branch_points()
+        return None
 
-    def branch_inspection(self):
-        """Link the two proof siblings, their final Points and both scoped scans."""
+    def branch_points(self):
+        """Link the two proof siblings to their final Points before inspection."""
         inventory = self.events[0]["details"]
         require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
         plan = self.take("observed", "branch_plan")
@@ -370,16 +377,26 @@ class Lifecycle:
                        test_sha256=hashlib.sha256(test.encode()).hexdigest())
             self.capture(role)
             frozen.append(self.frozen)
+        require(self.index == 56)
+        return frozen[0], scanner, expected
+
+    def branch_prefix(self):
+        self.launch("parent")
+        points = self.proof()
+        require(points is not None)
+        return points
+
+    def branch_inspection(self, first_frozen, scanner, expected):
         # Use the final A and B snapshots. The earlier parent Point must not
         # supply a scan, even when its original candidate bytes match A.
-        self.inspector(frozen[0], "")
+        self.inspector(first_frozen, "")
         first = self.file_check(1)
         pin, _, files = first
         require(pin == scanner)
         for side, (source, test) in expected.items():
             entry = files[side]
             require(entry["scope"] == "task-v1" and entry["source"] == source and entry["test"] == test)
-        self.inspector(frozen[0], "2")
+        self.inspector(first_frozen, "2")
         require(self.file_check(2) == first)
 
     def recovery(self):
@@ -519,6 +536,9 @@ class Lifecycle:
         role = self.events[self.index]["details"].get("role")
         if role in ("gradeleft", "gradetemplate"):
             self.grade(inventory, template=role == "gradetemplate")
+        elif self.restart == 57:
+            require(self.again is None)
+            self.branch_inspection(*self.branch_prefix())
         elif self.restart:
             self.recovery()
         else:
@@ -607,7 +627,9 @@ class Lifecycle:
 
     def exercise(self):
         if self.next_is("prepared"):
-            self.proof()
+            points = self.proof()
+            if points is not None:
+                self.branch_inspection(*points)
         else:
             self.capture()
             if self.next_is("capture"):
@@ -642,20 +664,22 @@ def private(path, directory=False):
         require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_size <= 16 << 20)
 
 
-def _verify(path):
+def _verify(path, *, branch_prefix=False):
     private(path, directory=True)
     ledger, log = path / "native.sqlite", path / "lab.jsonl"
     private(ledger)
     private(log)
     with ledger.open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        # A cleanly closed SQLite writer checkpoints its WAL. Never ignore
-        # outstanding frames or create shared-memory sidecars in the evidence.
-        for suffix in ("-wal", "-journal"):
+        # Closed evidence must have been checkpointed. A killed writer may
+        # still have committed events in the WAL, so its reader must use the
+        # SQLite snapshot and validate the sidecars before opening it.
+        for suffix in (("-wal", "-shm", "-journal") if branch_prefix else ("-wal", "-journal")):
             sidecar = path / (ledger.name + suffix)
             if os.path.lexists(sidecar):
                 private(sidecar)
-                require(sidecar.stat().st_size == 0)
+                if not branch_prefix or suffix == "-journal":
+                    require(sidecar.stat().st_size == 0)
         raw = log.read_bytes()
         require(raw.endswith(b"\n") and len(raw) <= 2 << 20)
         lines = raw[:-1].split(b"\n")
@@ -669,16 +693,31 @@ def _verify(path):
         token = hex_value(inventory["run_token"])
         require(type(inventory["empty_reads"]) is int and inventory["empty_reads"] == 2
                 and type(inventory["rules"]) is int and RULES[inventory["build"]] == inventory["rules"])
-        uri = ledger.absolute().as_uri() + "?mode=ro&immutable=1"
+        uri = ledger.absolute().as_uri() + ("?mode=ro" if branch_prefix else "?mode=ro&immutable=1")
         with closing(sqlite3.connect(uri, uri=True)) as db:
             db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("BEGIN")
             require(db.execute("SELECT 1 FROM sqlite_schema WHERE type IN ('view','trigger')").fetchone() is None)
-            restart, again, operations, generations, writers = cross_check(db, lines, protocol, token)
+            restart, again, operations, generations, writers = cross_check(
+                db, lines, protocol, token, branch_prefix=branch_prefix)
         lifecycle = Lifecycle(protocol, restart, again)
-        lifecycle.check(inventory)
+        if branch_prefix:
+            require(len(protocol) == 56 and writers == [(1, 1)])
+            lifecycle.exact("observed", "inventory", **inventory)
+            lifecycle.branch_prefix()
+        else:
+            lifecycle.check(inventory)
         counts = dict(events=len(events), operations=operations, generations=generations,
                       machines=len(lifecycle.machines), disks=len(lifecycle.disks), points=len(lifecycle.points))
         return counts, events, writers
+
+
+def verify_branch_prefix(path: Path) -> list:
+    """Check the settled pre-inspection prefix under the caller's exclusive lab lock."""
+    try:
+        return _verify(Path(path), branch_prefix=True)[1]
+    except (OSError, sqlite3.Error, LookupError, ValueError, TypeError, RecursionError, OverflowError):
+        raise ValueError("branch prefix verification failed") from None
 
 
 def verify(path: Path) -> dict:

@@ -12,10 +12,12 @@ from copy import deepcopy
 from unittest.mock import patch
 
 if __package__:
-    from .check_native_ledger import GRADE_IMAGE, IMAGE, seeded_cases, verify, verify_records, verify_writers
+    from .check_native_ledger import (GRADE_IMAGE, IMAGE, seeded_cases, verify,
+                                      verify_branch_prefix, verify_records, verify_writers)
     from .test_control_room import journal
 else:
-    from check_native_ledger import GRADE_IMAGE, IMAGE, seeded_cases, verify, verify_records, verify_writers
+    from check_native_ledger import (GRADE_IMAGE, IMAGE, seeded_cases, verify,
+                                     verify_branch_prefix, verify_records, verify_writers)
     from test_control_room import journal
 
 TOKEN = "0123456789abcdef" * 2
@@ -430,6 +432,90 @@ class Ledger(unittest.TestCase):
                     details[action][key] = value
                 self.write(rows)
                 self.reject()
+
+    def test_branch_prefix_and_completed_inspection_are_distinct(self):
+        for tamper in (False, True):
+            rows = branch_inspection(tamper)
+            self.write(rows[:56])
+            self.assertEqual(verify_branch_prefix(self.path), rows[:56])
+            self.assertEqual(rows[54]["details"]["operation"], 54)
+            self.reject()
+            self.write(rows, restart=57)
+            counts, verified, writers = verify_writers(self.path)
+            self.assertEqual(verified, rows)
+            self.assertEqual(counts, dict(events=139, operations=49, generations=2,
+                                          machines=7, disks=11, points=3))
+            self.assertEqual(writers, [(1, 1), (57, 2)])
+            self.assertEqual(verified[56]["details"]["operation"], 57)
+            with self.assertRaises(ValueError):
+                verify_branch_prefix(self.path)
+
+    def test_branch_prefix_reads_committed_wal_and_checks_both_projections(self):
+        rows = branch_inspection()[:56]
+        self.write(rows)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA wal_autocheckpoint=0")
+            # Empty ownership transfers may advance the fence but cannot alter
+            # any existing event or dispatch. The prefix reader must see WAL data.
+            db.execute("UPDATE runs SET generation=3")
+            db.commit()
+            self.assertEqual(verify_branch_prefix(self.path), rows)
+            db.execute("DELETE FROM outbox WHERE seq=(SELECT max(seq) FROM outbox)")
+            db.commit()
+            with self.assertRaises(ValueError):
+                verify_branch_prefix(self.path)
+        for statement in ("UPDATE commands SET digest=zeroblob(32) WHERE id=1",
+                          "DELETE FROM native_events WHERE seq=56"):
+            with self.subTest(statement=statement):
+                self.write(rows)
+                with closing(sqlite3.connect(self.db)) as db:
+                    db.execute(statement)
+                    db.commit()
+                with self.assertRaises(ValueError):
+                    verify_branch_prefix(self.path)
+        self.write(rows)
+        self.log.write_bytes(self.log.read_bytes()[:-1])
+        with self.assertRaises(ValueError):
+            verify_branch_prefix(self.path)
+
+    def test_branch_prefix_rejects_wrong_capture_or_unsettled_operation(self):
+        for n in (52, 54, 55, 57, 59):
+            self.write(branch_inspection()[:n])
+            with self.assertRaises(ValueError):
+                verify_branch_prefix(self.path)
+        self.write(branch_inspection()[:56], restart=52)
+        with self.assertRaises(ValueError):
+            verify_branch_prefix(self.path)
+        for index, key, value in (
+            (47, "tamper", 0), (48, "machine", "private-m-b"),
+            (52, "source_sha256", "0"*64), (53, "parent", "private-m-a"),
+            (54, "parent", "private-m-a"), (55, "frozen_boot", "private-f"),
+        ):
+            with self.subTest(index=index, field=key):
+                rows = branch_inspection()
+                rows[index]["details"][key] = value
+                self.write(rows[:56])
+                with self.assertRaises(ValueError):
+                    verify_branch_prefix(self.path)
+                self.write(rows, restart=57)
+                self.reject()
+
+    def test_branch_restart_requires_the_exact_snapshot_boundary(self):
+        rows = branch_inspection()
+        for restart in range(2, len(rows)+1):
+            if restart != 57:
+                with self.subTest(restart=restart):
+                    self.write(deepcopy(rows), restart=restart)
+                    self.reject()
+        self.write(rows, restart=57, again=70)
+        self.reject()
+        for unrelated in (proof(False, cold_final=True), file_inspection(scoped=True)):
+            self.write(unrelated, restart=57)
+            self.reject()
+        rows[60]["details"]["disk"] = rows[51]["details"]["frozen_boot"]
+        self.write(rows, restart=57)
+        self.reject()
 
     def test_recovery_boundaries(self):
         base = trace()

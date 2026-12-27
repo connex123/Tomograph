@@ -5,13 +5,13 @@ use sha2::{Digest, Sha256};
 use tokio::time::{Duration, timeout};
 use virtax::Exec;
 
-async fn trial(
+async fn capture(
     lab: &mut Lab,
     worker: Vec<u8>,
-    scanner: Vec<u8>,
+    scanner: &[u8],
     secret: [u8; 32],
     tamper: bool,
-) -> Result<(Value, Value)> {
+) -> Result<Value> {
     let totals = lab.client.totals().await.map_err(|_| "capacity unknown")?;
     if totals.workers != 1
         || totals.machines != 0
@@ -21,7 +21,7 @@ async fn trial(
     }
     let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
     let plan =
-        json!({"worker_sha256":hash(&worker),"scanner_sha256":hash(&scanner),"tamper":tamper});
+        json!({"worker_sha256":hash(&worker),"scanner_sha256":hash(scanner),"tamper":tamper});
     let (proof, [a, b]) = proof::exercise(lab, 317, worker, proof::Mode::Branch, secret).await?;
     lab.record("observed", "branch_plan", plan)?;
     for (role, id, side) in [("a", a, "left"), ("b", b, "right")] {
@@ -46,33 +46,74 @@ cat /tomo-fixture /testbed/solution.py /testbed/tests/test_solution.py"#,
         lab.record("observed","branch_ready",json!({"role":role,"machine":id,"side":side,"source_sha256":hash(source.as_bytes()),"test_sha256":hash(test.as_bytes())}))?;
         lab.capture_branch(&id, role).await?;
     }
-    let inspector = lab.inspector().await?;
-    Ok((
-        proof,
-        file_probe::scan_pair(lab, &inspector, &scanner, tamper, true).await?,
-    ))
+    Ok(proof)
 }
 
-pub async fn run(
+#[derive(PartialEq)]
+pub(super) enum Mode {
+    Run,
+    Interrupt,
+    Resume,
+}
+
+pub(super) fn mode(flag: &str) -> Option<(Mode, bool)> {
+    let (prefix, side) = flag.rsplit_once('-')?;
+    let mode = match prefix {
+        "--live-branch" => Mode::Run,
+        "--interrupt-branch" => Mode::Interrupt,
+        "--resume-branch" => Mode::Resume,
+        _ => return None,
+    };
+    match side {
+        "grade" => Some((mode, false)),
+        "tamper" => Some((mode, true)),
+        _ => None,
+    }
+}
+
+pub(super) async fn run(
     path: &str,
     pin: &str,
     scanner: &str,
     scan_pin: &str,
     tamper: bool,
+    mode: Mode,
 ) -> Result<Value> {
     if !cfg!(feature = "virtax-021") || pin == scan_pin {
         return Err("requires Virtax 0.1.21 and separate artifacts".into());
     }
+    if mode == Mode::Interrupt && !cfg!(feature = "fault-drills") {
+        return Err("branch interruption requires fault-drills".into());
+    }
     let worker = worker::load(path, pin)?;
     let scanner = worker::load(scanner, scan_pin)?;
     let secret = proof::challenge(std::io::stdin().lock())?;
-    let mut lab = timeout(Duration::from_secs(30), Lab::connect())
-        .await
-        .map_err(|_| "connection deadline")??;
-    let outcome = timeout(
-        Duration::from_secs(540),
-        trial(&mut lab, worker, scanner, secret, tamper),
-    )
+    let (mut lab, prior) = if mode == Mode::Resume {
+        let receipts = super::receipts::Receipts::open(32768)?;
+        let (trace, proof) =
+            super::branch_recovery::parse(&receipts.text, pin, scan_pin, tamper, &secret)?;
+        let lab = timeout(Duration::from_secs(90), Lab::resume_branch(trace, receipts))
+            .await
+            .map_err(|_| "branch reconciliation deadline")??;
+        (lab, Some(proof))
+    } else {
+        let lab = timeout(Duration::from_secs(30), Lab::connect())
+            .await
+            .map_err(|_| "connection deadline")??;
+        (lab, None)
+    };
+    let outcome = timeout(Duration::from_secs(540), async {
+        let proof = match prior {
+            Some(proof) => proof,
+            None => capture(&mut lab, worker, &scanner, secret, tamper).await?,
+        };
+        if mode == Mode::Interrupt {
+            return super::unsealed::kill();
+        }
+        let inspector = lab.inspector().await?;
+        let data = file_probe::scan_pair(&mut lab, &inspector, &scanner, tamper, true).await?;
+        Ok::<_, String>((proof, data))
+    })
     .await;
     timeout(Duration::from_secs(300), lab.cleanup())
         .await

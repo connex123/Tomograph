@@ -1,0 +1,336 @@
+//! Validate a settled branch journal before allowing the first inspection.
+//! No cleanup or provider access is authorized by these records alone.
+use super::{Result, file_probe, platform::IMAGE, proof::answer};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+
+const INVALID: &str = "invalid branch capture prefix";
+const N: u64 = 317;
+const SUM: u64 = N * (N + 1) / 2;
+
+fn decode<const SIZE: usize>(s: &str) -> Result<[u8; SIZE]> {
+    if s.len() != 2 * SIZE
+        || !s
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    {
+        return Err(INVALID.into());
+    }
+    let mut bytes = [0; SIZE];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).map_err(|_| INVALID)?;
+    }
+    Ok(bytes)
+}
+
+struct Prefix<'a> {
+    rows: &'a [Value],
+    next: usize,
+    used: BTreeSet<&'a str>,
+}
+
+impl<'a> Prefix<'a> {
+    fn field(&self, offset: usize, key: &str) -> Result<&'a str> {
+        self.rows
+            .get(self.next + offset)
+            .and_then(|r| r["details"][key].as_str())
+            .ok_or_else(|| INVALID.into())
+    }
+
+    fn fresh(&mut self, offset: usize, key: &str) -> Result<&'a str> {
+        let id = self.field(offset, key)?;
+        if id.is_empty()
+            || id.len() > 256
+            || !id.bytes().all(|b| b.is_ascii_graphic())
+            || !self.used.insert(id)
+        {
+            return Err(INVALID.into());
+        }
+        Ok(id)
+    }
+
+    fn take(&mut self, stage: &str, action: &str, details: Value) -> Result<()> {
+        let row = self.rows.get(self.next).ok_or(INVALID)?;
+        if row["action"] != action || row["stage"] != stage || row["details"] != details {
+            return Err(INVALID.into());
+        }
+        self.next += 1;
+        Ok(())
+    }
+
+    fn operation(&mut self, action: &str, mut intent: Value, mut receipt: Value) -> Result<()> {
+        let op = self.next + 1;
+        intent["operation"] = json!(op);
+        receipt["operation"] = json!(op);
+        self.take("intent", action, intent)?;
+        self.take("receipt", action, receipt)
+    }
+
+    fn launch(&mut self, role: &str, origin: Option<(&str, &str)>) -> Result<&'a str> {
+        let (action, source, point) = match origin {
+            None => ("import_image", IMAGE, None),
+            Some((point, frozen)) => ("copy_disk", frozen, Some(point)),
+        };
+        let disk = self.fresh(1, "disk")?;
+        self.operation(
+            action,
+            json!({"role":role,"source":source}),
+            json!({"role":role,"disk":disk}),
+        )?;
+        self.take("observed", "disk_ready", json!({"role":role,"disk":disk}))?;
+        let machine = self.fresh(1, "machine")?;
+        let restore = matches!(role, "a" | "b" | "d");
+        self.operation(
+            if restore { "restore" } else { "boot" },
+            json!({"role":role,"disk":disk,"point":point,"restore":restore}),
+            json!({"role":role,"disk":disk,"machine":machine}),
+        )?;
+        self.take(
+            "observed",
+            "running",
+            json!({"role":role,"disk":disk,"machine":machine,"nics":0}),
+        )?;
+        Ok(machine)
+    }
+
+    fn capture(&mut self, parent: &str) -> Result<(&'a str, &'a str)> {
+        let point = self.fresh(1, "point")?;
+        self.operation(
+            "capture",
+            json!({"parent":parent}),
+            json!({"parent":parent,"point":point}),
+        )?;
+        let frozen = self.fresh(0, "frozen_boot")?;
+        self.take(
+            "observed",
+            "point_ready",
+            json!({"point":point,"frozen_boot":frozen}),
+        )?;
+        Ok((point, frozen))
+    }
+
+    fn continuity(&mut self, secret: &[u8; 32]) -> Result<(Value, [&'a str; 2])> {
+        let parent = self.launch("parent", None)?;
+        let marker = self.field(0, "marker")?;
+        decode::<16>(marker)?;
+        self.take(
+            "observed",
+            "prepared",
+            json!({"machine":parent,"n":N,"marker":marker}),
+        )?;
+        let origin = Some(self.capture(parent)?);
+        let a = self.launch("a", origin)?;
+        let b = self.launch("b", origin)?;
+        let cold = self.launch("cold", origin)?;
+        let first = self.field(0, "nonce")?;
+        let initial = answer(secret, &decode(first)?, SUM);
+        let ready = |marker: &str, sum: u64, digest: &str| {
+            json!({
+                "status":"ready","n":N,"marker":marker,"sum":sum,"digest":digest
+            })
+        };
+        let empty = json!({"status":"empty","n":N,"marker":marker,"sum":null,"digest":null});
+        let before = ready(marker, SUM, &initial);
+        for machine in [parent, a, b, cold] {
+            let response = if machine == cold { &empty } else { &before };
+            self.take(
+                "observed",
+                "query",
+                json!({"machine":machine,"nonce":first,"response":response}),
+            )?;
+        }
+        self.take("observed", "write_a", json!({"machine":a}))?;
+        self.take(
+            "observed",
+            "query",
+            json!({"machine":b,"nonce":first,"response":before}),
+        )?;
+        self.take("observed", "write_b", json!({"machine":b}))?;
+        let d = self.launch("d", origin)?;
+        let second = self.field(0, "nonce")?;
+        if first == second {
+            return Err(INVALID.into());
+        }
+        let nonce = decode(second)?;
+        let unchanged = answer(secret, &nonce, SUM);
+        let changed = answer(secret, &nonce, SUM + 1);
+        for (machine, response) in [
+            (parent, ready(marker, SUM, &unchanged)),
+            (a, ready(&format!("{marker}-A"), SUM + 1, &changed)),
+            (b, ready(&format!("{marker}-B"), SUM, &unchanged)),
+            (d, ready(marker, SUM, &unchanged)),
+        ] {
+            self.take(
+                "observed",
+                "query",
+                json!({"machine":machine,"nonce":second,"response":response}),
+            )?;
+        }
+        self.take(
+            "observed",
+            "cold_final",
+            json!({"machine":cold,"nonce":second,"response":empty}),
+        )?;
+        let header = json!({"schema":"tomograph/continuity/v1","source":"recorded","n":N,
+            "marker":marker,"nonces":[first,second],"expired_waits":0,
+            "expected":[initial,unchanged,changed]});
+        Ok((header, [a, b]))
+    }
+}
+
+pub(super) fn parse(
+    raw: &str,
+    worker_pin: &str,
+    scan_pin: &str,
+    tamper: bool,
+    secret: &[u8; 32],
+) -> Result<(Vec<Value>, Value)> {
+    if raw.len() > 32768
+        || !raw.ends_with('\n')
+        || raw.lines().count() != 56
+        || worker_pin == scan_pin
+    {
+        return Err(INVALID.into());
+    }
+    decode::<32>(worker_pin)?;
+    decode::<32>(scan_pin)?;
+    let mut rows = Vec::with_capacity(56);
+    let mut elapsed = 0;
+    for line in raw.split_terminator('\n') {
+        let row: Value = serde_json::from_str(line).map_err(|_| INVALID)?;
+        let time = row["elapsed_us"].as_u64().ok_or(INVALID)?;
+        // Reject duplicate keys, noncanonical representations and extra fields.
+        if row.as_object().is_none_or(|obj| obj.len() != 4)
+            || time < elapsed
+            || time >= 1 << 53
+            || row.to_string().as_bytes() != line.as_bytes()
+        {
+            return Err(INVALID.into());
+        }
+        elapsed = time;
+        rows.push(row);
+    }
+    let mut prefix = Prefix {
+        rows: &rows,
+        next: 0,
+        used: BTreeSet::new(),
+    };
+    let token = prefix.field(0, "run_token")?;
+    decode::<16>(token)?;
+    prefix.take(
+        "observed",
+        "inventory",
+        json!({"build":"8c7846ee18fee6db","rules":10,"empty_reads":2,"run_token":token}),
+    )?;
+    let (header, [a, b]) = prefix.continuity(secret)?;
+    prefix.take(
+        "observed",
+        "branch_plan",
+        json!({"worker_sha256":worker_pin,"scanner_sha256":scan_pin,"tamper":tamper}),
+    )?;
+    for (role, machine, side) in [("a", a, "left"), ("b", b, "right")] {
+        let (source, test) = file_probe::fixture(side, tamper)?;
+        let hash = |data: &str| format!("{:x}", Sha256::digest(data.as_bytes()));
+        prefix.take(
+            "observed",
+            "branch_ready",
+            json!({"role":role,"machine":machine,"side":side,
+            "source_sha256":hash(source),"test_sha256":hash(test)}),
+        )?;
+        prefix.capture(machine)?;
+    }
+    if prefix.next != rows.len() {
+        return Err(INVALID.into());
+    }
+    Ok((rows, header))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WORKER: &str = "21607ea668593fed464d241f083b74b2d8289337707aadf30c9fdf839d7f9e38";
+    const SCANNER: &str = "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744";
+
+    fn recording(tamper: bool) -> (Vec<Value>, [u8; 32]) {
+        let bundle: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/branch-grade/removal.json"
+        ))
+        .unwrap();
+        let pair = include_str!("../../../../../docs/runs/branch-grade/removal.hex").trim();
+        let (arm, secret) = if tamper {
+            ("negative", &pair[64..])
+        } else {
+            ("positive", &pair[..64])
+        };
+        (
+            bundle[arm].as_array().unwrap().clone(),
+            decode(secret).unwrap(),
+        )
+    }
+
+    fn log(rows: &[Value]) -> String {
+        rows.iter().map(|r| format!("{r}\n")).collect()
+    }
+
+    #[test]
+    fn both_captures_recover_the_original_worker_witness() {
+        for tamper in [false, true] {
+            let (trace, secret) = recording(tamper);
+            let raw = log(&trace[..56]);
+            let (rows, header) = parse(&raw, WORKER, SCANNER, tamper, &secret).unwrap();
+            assert_eq!(rows, trace[..56]);
+            super::super::proof::verify_branch(header, &trace).unwrap();
+            assert!(parse(&raw, WORKER, SCANNER, !tamper, &secret).is_err());
+            assert!(parse(&raw, SCANNER, WORKER, tamper, &secret).is_err());
+            assert!(parse(&raw, WORKER, SCANNER, tamper, &[0; 32]).is_err());
+        }
+    }
+
+    #[test]
+    fn only_an_exact_journal_at_the_capture_boundary_is_admitted() {
+        let (rows, secret) = recording(false);
+        let raw = log(&rows[..56]);
+        for invalid in [
+            log(&rows[..55]),
+            log(&rows[..57]),
+            raw.trim_end().to_owned(),
+            raw.replacen('{', "{ ", 1),
+            raw.replacen('{', "{\"stage\":\"observed\",", 1),
+            raw.replacen("\"n\":317", "\"n\":317,\"n\":317", 1),
+        ] {
+            assert!(parse(&invalid, WORKER, SCANNER, false, &secret).is_err());
+        }
+        for (seq, key, wrong) in [
+            (1, "rules", json!(9)),
+            (2, "source", json!("other")),
+            (5, "operation", json!(2)),
+            (12, "source", json!("r14")),
+            (16, "machine", json!("r08")),
+            (27, "restore", json!(true)),
+            (34, "machine", json!("r08")),
+            (41, "disk", json!("r01")),
+            (47, "nonce", rows[29]["details"]["nonce"].clone()),
+            (49, "source_sha256", json!("0".repeat(64))),
+            (50, "parent", json!("r08")),
+            (53, "test_sha256", json!("f".repeat(64))),
+            (55, "operation", json!(50)),
+            (56, "frozen_boot", json!("r14")),
+            (56, "frozen_boot", json!("r06")),
+        ] {
+            let mut changed = rows[..56].to_vec();
+            changed[seq - 1]["details"][key] = wrong;
+            assert!(
+                parse(&log(&changed), WORKER, SCANNER, false, &secret).is_err(),
+                "event {seq}"
+            );
+        }
+        let mut changed = rows[..56].to_vec();
+        changed[43]["details"]["response"]["sum"] = json!(50403);
+        assert!(parse(&log(&changed), WORKER, SCANNER, false, &secret).is_err());
+        let mut changed = rows[..56].to_vec();
+        changed[55]["elapsed_us"] = json!(0);
+        assert!(parse(&log(&changed), WORKER, SCANNER, false, &secret).is_err());
+    }
+}

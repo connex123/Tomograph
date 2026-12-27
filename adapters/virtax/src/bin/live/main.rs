@@ -2,6 +2,8 @@
 mod admission;
 mod attachment;
 mod branch;
+mod branch_inspect;
+mod branch_recovery;
 mod candidates;
 mod file_probe;
 mod fork;
@@ -204,19 +206,9 @@ async fn main() -> ExitCode {
     let result = if let Some(n) = batch(&args) {
         run(n).await
     } else if let [flag, worker, pin, scanner, scan_pin] = args.as_slice()
-        && matches!(
-            flag.as_str(),
-            "--live-branch-grade" | "--live-branch-tamper"
-        )
+        && let Some((mode, tamper)) = branch::mode(flag)
     {
-        branch::run(
-            worker,
-            pin,
-            scanner,
-            scan_pin,
-            flag == "--live-branch-tamper",
-        )
-        .await
+        branch::run(worker, pin, scanner, scan_pin, tamper, mode).await
     } else if args == ["--live-grade"] {
         grade::run(grade::Profile::Fixed, None).await
     } else if args == ["--live-seeded-grade"] {

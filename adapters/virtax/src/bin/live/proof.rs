@@ -22,7 +22,7 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
-fn answer(secret: &[u8; 32], nonce: &[u8; 32], total: u64) -> String {
+pub(super) fn answer(secret: &[u8; 32], nonce: &[u8; 32], total: u64) -> String {
     let mut h = Sha256::new();
     h.update(b"tomograph/worker/v1");
     h.update(secret);
