@@ -1,12 +1,14 @@
 # Engineering audit · release blocked
 
-**Current decision.** Keep the live lab limited to trusted fixtures. The [integrated recording](../runs/branch-grade/) now connects the restored siblings to the inspected bytes and grades. The collector supplies the private challenges. Reviewer-controlled verification and recovery across interrupted stages remain open.
+**Current decision.** Keep the live lab limited to trusted fixtures. The [integrated recording](../runs/branch-grade/) now connects the restored siblings to the inspected bytes and grades. Reviewers can supply both challenges. Recovery after an interruption during live operations remains open.
 
 [Original and revised plan review](plan-review.md) · [Ticket-by-ticket findings](ticket-review.md) · [Release gates](roadmap.md)
 
 The review at `379beae` found 6 local deliverables, 3 scoped live demonstrations, 21 partial implementations and 5 open tickets. These labels describe component evidence. Each release gate retains its dependencies.
 
 ## Engineering evidence by revision
+
+**Reviewer challenges and publication recovery at `5648b67`.** The [second integrated run](../runs/branch-grade/review.md) verified 16 replies against externally supplied inputs. After an injected process exit before bundle publication, two offline reconstructions produced identical bytes. This requires three closed journals and the original challenges. It gives no authority to retry an uncertain VM operation.
 
 **Integrated fixture at `35e9737`.** Two independent live forks and an isolated grading job produced 306 events. Offline replay validates both histories against the handoff and checks 18 answers. The original passed one case, the repair passed nine and the test edit was denied a trial. The experiment uses one fixed task and seed. Earlier findings below describe their named revisions.
 

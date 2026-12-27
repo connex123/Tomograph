@@ -1,5 +1,6 @@
 """Cross-run and sibling substitution checks for the fork-to-grade evidence."""
 from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -44,6 +45,21 @@ class BranchGrade(unittest.TestCase):
                          "208cca93ad49b223bb02f76e08a79afac9808551b78a25b14bf40221399e0db2")
         self.assertEqual(result["grade_sha256"],
                          "119f476983cba320cc582d55a09949ce397b531fe5f529503690c8df9b73ca79")
+
+    def test_recovered_live_review(self):
+        directory = Path(__file__).resolve().parents[1]/"docs/runs/branch-grade"
+        raw = (directory/"review.json").read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),
+                         "c050ce5a59af768df8073a4e7e4304c27aed059ca0c2b0e790455f31f675c987")
+        bundle = json.loads(raw, object_pairs_hook=branch.live.unique)
+        challenges = bytes.fromhex((directory/"challenges.hex").read_text())
+        pair = (challenges[:32], challenges[32:])
+        pins = ("21607ea668593fed464d241f083b74b2d8289337707aadf30c9fdf839d7f9e38",
+                "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744")
+        reviewed = branch.replay(bundle, CLI, pair, pins)
+        self.assertEqual(reviewed["challenge_replies_verified"], 16)
+        with self.assertRaisesRegex(RuntimeError, "challenge"):
+            branch.replay(bundle, CLI, pair[::-1], pins)
 
     def test_replay(self):
         raw = json.dumps(self.bundle)
