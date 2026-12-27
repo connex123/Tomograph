@@ -46,33 +46,49 @@ class BranchGrade(unittest.TestCase):
         self.assertEqual(result["grade_sha256"],
                          "119f476983cba320cc582d55a09949ce397b531fe5f529503690c8df9b73ca79")
 
-    def test_recovered_live_review(self):
+    def recorded_review(self, name, digest, challenges=None):
         directory = Path(__file__).resolve().parents[1]/"docs/runs/branch-grade"
-        raw = (directory/"review.json").read_bytes()
-        self.assertEqual(hashlib.sha256(raw).hexdigest(),
-                         "c050ce5a59af768df8073a4e7e4304c27aed059ca0c2b0e790455f31f675c987")
+        raw = (directory/(name+".json")).read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), digest)
         bundle = json.loads(raw, object_pairs_hook=branch.live.unique)
-        challenges = bytes.fromhex((directory/"challenges.hex").read_text())
-        pair = (challenges[:32], challenges[32:])
+        data = bytes.fromhex((directory/((challenges or name)+".hex")).read_text())
+        self.assertEqual(len(data), 64)
+        pair = (data[:32], data[32:])
         pins = ("21607ea668593fed464d241f083b74b2d8289337707aadf30c9fdf839d7f9e38",
                 "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744")
         reviewed = branch.replay(bundle, CLI, pair, pins)
         self.assertEqual(reviewed["challenge_replies_verified"], 16)
         with self.assertRaisesRegex(RuntimeError, "challenge"):
             branch.replay(bundle, CLI, pair[::-1], pins)
+        return bundle
+
+    def test_recovered_live_review(self):
+        self.recorded_review("review", "c050ce5a59af768df8073a4e7e4304c27aed059ca0c2b0e790455f31f675c987",
+                             "challenges")
+
+    def test_lost_removal_live_review(self):
+        bundle = self.recorded_review("removal",
+                                      "1a4ac99419696bf48e511a4e2fd75709e512560e957807440c60f7460f7ee588")
+        self.assertEqual(bundle["grade_restart"], dict(first_event=16, generation=2,
+                                                       resume=dict(first_event=19, generation=3)))
+        intent, receipt = bundle["grade"][17:19]
+        self.assertEqual(receipt["details"], dict(intent["details"], recovered=True, absent_reads=2))
+        target = intent["details"]["machine"]
+        self.assertEqual(sum(r["stage"] == "intent" and r["action"] == "remove_machine"
+                             and r["details"]["machine"] == target for r in bundle["grade"]), 1)
+        for field, value in (("absent_reads", 1), ("operation", 16), ("recovered", False)):
+            changed = deepcopy(bundle)
+            changed["grade"][18]["details"][field] = value
+            # A matching summary hash must never excuse a false receipt.
+            changed["summary"]["grade_sha256"] = branch.live._digest(
+                branch.bench.compact([changed["grade_restart"], changed["grade"]]))
+            with self.assertRaises((RuntimeError, ValueError)):
+                branch.replay(changed, CLI)
 
     def test_live_seeded_cleanup(self):
-        directory = Path(__file__).resolve().parents[1]/"docs/runs/branch-grade"
-        raw = (directory/"active.json").read_bytes()
-        self.assertEqual(hashlib.sha256(raw).hexdigest(),
-                         "77898a8e079573dc96e1e08e366a79f19f2e3a8fd55eba8da9d7056843f5f616")
-        bundle = json.loads(raw, object_pairs_hook=branch.live.unique)
+        bundle = self.recorded_review("active",
+                                      "77898a8e079573dc96e1e08e366a79f19f2e3a8fd55eba8da9d7056843f5f616")
         self.assertEqual(bundle["grade_restart"], dict(first_event=16, generation=2))
-        data = bytes.fromhex((directory/"active.hex").read_text())
-        pins = ("21607ea668593fed464d241f083b74b2d8289337707aadf30c9fdf839d7f9e38",
-                "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744")
-        result = branch.replay(bundle, CLI, (data[:32], data[32:]), pins)
-        self.assertEqual(result["challenge_replies_verified"], 16)
         self.assertEqual([row["action"] for row in bundle["grade"][15:] if row["stage"] == "intent"],
                          ["stop", "remove_machine"]*2 + ["remove_disk"]*2)
         bundle["grade"][15] = deepcopy(bundle["grade"][14])

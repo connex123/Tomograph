@@ -1,0 +1,59 @@
+# A lost removal reply during grading recovery
+
+Revision `9f83299` ran on the dedicated Virtax 0.1.21 lab. The grading driver died after saving both answers. The first cleanup driver stopped the right VM, sent its removal request, lost the response and died. The next driver confirmed the VM was absent and completed the original operation without issuing it again.
+
+| Grade events | Writer | Evidence |
+| --- | --- | --- |
+| 1–15 | 1 | Both trials committed before SIGKILL |
+| 16–18 | 2 | Stop intent and receipt, then removal intent 18 for VM alias `r04` |
+| 19 | 3 | Recovered receipt for operation 18 with two absence checks |
+| 20–28 | 3 | Left VM and both disks removed, final inventory empty |
+
+The [transport drill](../../../adapters/virtax/src/bin/live/transport_fault.rs) waits for nonempty response data and cuts the connection before forwarding that data to the client. The operator tried to repeat the drill while the removal was pending. The request was refused, the JSONL hash stayed unchanged and no verdict appeared. Regular recovery then succeeded. Offline reconstruction produced identical bytes with Virtax credentials unset. External inventory showed zero VMs, disks, Points and networks. The EC2 host was stopped.
+
+## Replay the result
+
+From the repository root, use the [public test challenges](removal.hex) and [306-event bundle](removal.json).
+
+```sh
+cargo build --locked -p tomo
+python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(open("docs/runs/branch-grade/removal.hex").read()))' |
+  python3 infra/test_branch_grade.py --review-stdin --grader target/debug/tomo \
+    --worker-sha256 21607ea668593fed464d241f083b74b2d8289337707aadf30c9fdf839d7f9e38 \
+    --scanner-sha256 cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744 \
+    --replay docs/runs/branch-grade/removal.json
+```
+
+Expect 16 verified challenge replies, rewards 0 and 1, and rejection of the edited test. The recording has 306 events. Replay validates the two writer transitions and requires a single removal intent for the right VM. The public data alone cannot authenticate the live transport failure or private inventory observations.
+
+## What the operator can safely conclude
+
+A timeout or disconnect leaves the removal outcome unknown. The driver cannot infer success from the missing reply. It must find the expected left VM and both boot disks, with no right VM or unrelated resources. The CLI reads inventory twice. The Rust adapter also compares two detailed observations including ownership, phase and boot identities.
+
+If the right VM remains, the operator helper briefly polls the unchanged inventory. A persistent VM, reappearance after absence, wrong remaining VM, missing disk or additional resource blocks cleanup. Preserve the journal on refusal. Never submit the same removal again to find out whether it succeeded.
+
+## Reproduce on an exclusive disposable lab
+
+Use the [active grading drill](active.md#operator-procedure) through the first interruption. It requires a reviewed build with `virtax-021,fault-drills`, fresh reviewer challenges and the private job name. Do not run the ordinary cleanup command yet. Confirm the driver has stopped with two recorded trials and 15 grade events.
+
+The next command deliberately drops the removal reply and causes a second SIGKILL. It leaves an unfinished job and returns no verdict.
+
+```sh
+python3 infra/test_branch_grade.py --resume-grade "$JOB" --driver "$LIVE" \
+  --root "$LAB_ROOT" --review-stdin --grader "$TOMO" \
+  --worker-sha256 "$WORKER_SHA256" --scanner-sha256 "$SCANNER_SHA256" \
+  --disconnect-removal < "$CHALLENGES"
+```
+
+Continue with ordinary recovery. This command reads the 18-event prefix, reconstructs the outstanding operation and checks the remaining resources before issuing any cleanup calls.
+
+```sh
+python3 infra/test_branch_grade.py --resume-grade "$JOB" --driver "$LIVE" \
+  --root "$LAB_ROOT" --review-stdin --grader "$TOMO" \
+  --worker-sha256 "$WORKER_SHA256" --scanner-sha256 "$SCANNER_SHA256" \
+  < "$CHALLENGES" > recovered.json
+```
+
+The [native journal](../../../adapters/virtax/src/bin/live/native.rs) checks the writer generations and original pending dispatch. The [adapter](../../../adapters/virtax/src/bin/live/platform.rs) closes operation 18 with a recovered receipt. The [independent validator](../../../scripts/check_native_ledger.py) checks the completed journal, SQLite commands and dispatch history. The grade digest covers both restart positions and their writer generations. Closed jobs can be [reconstructed offline](review.md#recover-an-interrupted-publication).
+
+This procedure covers one lost reply for the right grader after a confirmed stop. It requires both trial results and an intact journal. Other interruption points, incomplete storage and untrusted workloads require separate validation.

@@ -1,12 +1,14 @@
 # Engineering audit · release blocked
 
-**Current decision.** Keep the live lab limited to trusted fixtures. The [integrated recording](../runs/branch-grade/) now connects the restored siblings to the inspected bytes and grades. Reviewers can supply both challenges. Recovery now covers two retained graders after both answers are durable. Unknown outcomes during provider calls remain open.
+**Current decision.** Keep the live lab limited to trusted fixtures. The [integrated recording](../runs/branch-grade/) now connects the restored siblings to the inspected bytes and grades. Reviewers can supply both challenges. Recovery now covers two retained graders after both answers are durable. Recovery also covers one lost removal reply. Other uncertain outcomes remain open.
 
 [Original and revised plan review](plan-review.md) · [Ticket-by-ticket findings](ticket-review.md) · [Release gates](roadmap.md)
 
 The review at `379beae` found 6 local deliverables, 3 scoped live demonstrations, 21 partial implementations and 5 open tickets. These labels describe component evidence. Each release gate retains its dependencies.
 
 ## Engineering evidence by revision
+
+**Two crashes and one dropped reply at `9f83299`.** The [recovery recording](../runs/branch-grade/removal.md) shows three writers. Event 19 completes the outstanding removal from event 18 after two absence checks. Repeating the fault was refused. The original grades and offline replay matched. This covers the first grader removal only, with both disks intact and the left grader still running.
 
 **Retained grading VMs at `59bc533`.** The [integrated SIGKILL drill](../runs/branch-grade/active.md) interrupted the grading driver after event 15. Generation 2 recorded only cleanup and final inventory. Offline reconstruction matched the recovered bundle. This result covers the settled two-trial boundary. It does not cover an interruption during a trial, a lost provider reply or a second crash during cleanup.
 
