@@ -50,6 +50,7 @@ def closed_grade(work: Path, handoff: dict, grader: Path, *, repair=False) -> di
                                machines=2, disks=2, points=0),
             "unexpected grading lifecycle")
     trials = [row["details"] for row in rows if row["action"] == "grade_trial"]
+    require(all("seed" not in t for t in trials), "fixed grading profile required")
     require(type(handoff) is dict and handoff.get("schema") == "tomo.handoff.v1"
             and handoff.get("scope") == "task-v1", "invalid grade handoff")
     digest = hashlib.sha256(_encode(handoff)).hexdigest()

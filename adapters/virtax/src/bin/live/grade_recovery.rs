@@ -3,7 +3,7 @@
 use super::{Result, grade::CASES, platform::GRADE_IMAGE};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const INVALID: &str = "invalid interrupted grading evidence";
 const SOURCES: [&[u8]; 2] = [
@@ -25,14 +25,46 @@ fn hex(value: &str, len: usize) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-pub fn parse(raw: &str, token: &str, handoff: &str) -> Result<State> {
+// Reproduce both reviewed fixtures, including the original's retry
+// double-counting. This validates evidence and does not issue a verdict.
+pub(super) fn seeded_trials(seed: u32, handoff: &str) -> Result<[Value; 2]> {
+    let cases = tomo_grader::seeded_cases(seed)?;
+    let digest = Sha256::digest(serde_json::to_vec(&cases).map_err(|_| INVALID)?);
+    Ok([("left", SOURCES[0]), ("right", SOURCES[1])].map(|(side, source)| {
+        let answers: Vec<String> = cases
+            .iter()
+            .map(|entries| {
+                let sum: u64 = if side == "left" {
+                    entries.iter().map(|&(_, v)| u64::from(v)).sum()
+                } else {
+                    entries
+                        .iter()
+                        .copied()
+                        .collect::<BTreeMap<_, _>>()
+                        .into_values()
+                        .map(u64::from)
+                        .sum()
+                };
+                sum.to_string()
+            })
+            .collect();
+        json!({
+            "side":side,"uid":65534,"seed":seed,"answers":answers,
+            "cases_sha256":format!("{digest:x}"),"candidate_sha256":format!("{:x}",Sha256::digest(source)),
+            "handoff_sha256":handoff
+        })
+    }))
+}
+
+pub fn parse(raw: &str, token: &str, handoff: &str, seed: Option<u32>) -> Result<State> {
     if !hex(token, 32) || !hex(handoff, 64) || raw.len() > 32768 || !raw.ends_with('\n') {
         return Err(INVALID.into());
     }
     let cut = raw.lines().count();
-    if !matches!(cut, 14 | 15 | 19) {
+    if !matches!((seed, cut), (None, 14 | 15 | 19) | (Some(_), 15)) {
         return Err(INVALID.into());
     }
+    let trials = seed.map(|s| seeded_trials(s, handoff)).transpose()?;
     let mut rows = Vec::with_capacity(cut);
     let mut elapsed = 0;
     for line in raw.split_terminator('\n') {
@@ -125,6 +157,10 @@ pub fn parse(raw: &str, token: &str, handoff: &str) -> Result<State> {
             "running",
             json!({"role":role,"disk":disk,"machine":machine,"nics":0}),
         )?;
+        if let Some(trials) = &trials {
+            check(i + 6, "observed", "grade_trial", trials[n].clone())?;
+            continue;
+        }
         if i + 6 == cut {
             // The second VM booted but no answer was committed. Cleanup only.
             break;
@@ -172,6 +208,10 @@ mod tests {
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
     const HANDOFF: &str = "abababababababababababababababababababababababababababababababab";
+
+    fn parse(raw: &str, token: &str, handoff: &str) -> Result<State> {
+        super::parse(raw, token, handoff, None)
+    }
 
     fn sample() -> Vec<Value> {
         let mut rows = vec![];
@@ -250,6 +290,58 @@ mod tests {
 
     fn encode(rows: &[Value]) -> String {
         rows.iter().map(|r| format!("{r}\n")).collect()
+    }
+
+    #[test]
+    fn seeded_cleanup_requires_the_exact_completed_pair() {
+        let mut rows = sample();
+        let seeded = |rows: &[Value]| super::parse(&encode(rows), TOKEN, HANDOFF, Some(42));
+        assert!(seeded(&rows[..15]).is_err());
+        for (i, answers) in [
+            (
+                7,
+                [
+                    "50403", "50404", "28", "866", "1840", "8360", "13701", "19175", "42597",
+                ],
+            ),
+            (
+                14,
+                [
+                    "50403", "50403", "14", "433", "709", "3851", "6888", "10581", "20566",
+                ],
+            ),
+        ] {
+            let details = &mut rows[i]["details"];
+            details["answers"] = json!(answers);
+            details["seed"] = json!(42);
+            details["cases_sha256"] =
+                json!("6caaac9293c1b421b8203579d343b8906f3a5c2e62c9b2a69c72963db0ec3639");
+        }
+        for cut in 0..=rows.len() {
+            assert_eq!(seeded(&rows[..cut]).is_ok(), cut == 15);
+        }
+        let raw = encode(&rows[..15]);
+        assert!(parse(&raw, TOKEN, HANDOFF).is_err());
+        assert!(super::parse(&raw, TOKEN, HANDOFF, Some(43)).is_err());
+        assert!(super::parse(&raw, TOKEN, CASES, Some(42)).is_err());
+        for i in [7, 14] {
+            for (key, value) in [
+                ("seed", json!(43)),
+                ("isolation", json!(true)),
+                ("cases_sha256", json!(CASES)),
+                ("candidate_sha256", json!(CASES)),
+                ("handoff_sha256", json!(CASES)),
+            ] {
+                let mut changed = rows[..15].to_vec();
+                changed[i]["details"][key] = value;
+                assert!(seeded(&changed).is_err());
+            }
+            for n in 0..9 {
+                let mut changed = rows[..15].to_vec();
+                changed[i]["details"]["answers"][n] = json!("0");
+                assert!(seeded(&changed).is_err());
+            }
+        }
     }
 
     #[test]

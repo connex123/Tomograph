@@ -11,8 +11,9 @@ import sys
 import tempfile
 
 if __package__:
-    from . import test_seeded_grade as bench
+    from . import branch_cleanup, test_seeded_grade as bench
 else:
+    import branch_cleanup
     import test_seeded_grade as bench
 import check_native_ledger as ledger
 
@@ -20,6 +21,7 @@ live = bench.live
 require = live.require
 SEED = 2185029208
 SCHEMA = "tomo.branch-grade.v1"
+RECOVERED = "tomo.branch-grade.v2"
 BRANCH = dict(events=139, operations=49, generations=1, machines=7, disks=11, points=3)
 GRADE = dict(events=28, operations=10, generations=1, machines=2, disks=2, points=0)
 
@@ -41,12 +43,15 @@ def aliases(rows):
     return result
 
 
-def protocol(rows, expected):
+def protocol(rows, expected, restart=None):
     require(len(rows) == expected["events"] and rows == aliases(rows), "invalid public trace")
     events = []
     elapsed = operations = 0
     pending = {}
     for i, raw in enumerate(rows, 1):
+        if i == restart:
+            require(not pending, "operation spans restart")
+            elapsed = 0
         row = ledger.parse(bench.compact(raw))
         events.append(row)
         require(row["elapsed_us"] >= elapsed, "clock reversal")
@@ -66,7 +71,7 @@ def protocol(rows, expected):
     token = ledger.hex_value(inventory["run_token"])
     require(bench.compact(inventory) == bench.compact(dict(run_token=token, rules=10,
             build="8c7846ee18fee6db", empty_reads=2)), "unexpected lab profile")
-    lifecycle = ledger.Lifecycle(events, None)
+    lifecycle = ledger.Lifecycle(events, restart)
     lifecycle.check(inventory)
     for kind in ("machines", "disks", "points"):
         require(len(getattr(lifecycle, kind)) == expected[kind], "unexpected resource count")
@@ -104,8 +109,23 @@ def check_pins(rows, expected):
     require((plan["worker_sha256"], plan["scanner_sha256"]) == expected, "wrong artifacts")
 
 
+def collect_grade(work):
+    counts, rows = live.verify_records(work)
+    if counts["generations"] > 1:
+        require(counts == dict(GRADE, generations=counts["generations"]), "wrong cleanup schedule")
+        report = work/"report.json"
+        live.private(report)
+        require(report.stat().st_size == 0, "unexpected report from interrupted grader")
+        return public_rows(rows), dict(first_event=16, generation=counts["generations"])
+    return checked_report(work, counts, rows, None), None
+
+
 def collect(work, secret=None):
     counts, rows = live.verify_records(work)
+    return checked_report(work, counts, rows, secret)
+
+
+def checked_report(work, counts, rows, secret):
     require(counts == (GRADE if secret is None else BRANCH), "wrong private lifecycle")
     if secret is None:
         wanted = dict(schema="tomo.grade.v2", trials=details(rows, "grade_trial"), inventory_empty=True)
@@ -116,6 +136,10 @@ def collect(work, secret=None):
     live.private(report)
     require(report.stat().st_size <= 16384 and bench.compact(wanted) == bench.compact(
         json.loads(report.read_bytes(), object_pairs_hook=live.unique)), "report and ledger disagree")
+    return public_rows(rows)
+
+
+def public_rows(rows):
     public = aliases(rows)
     inv = public[0]["details"]
     inv["run_token"] = live._digest(inv["run_token"].encode())[:32]
@@ -155,26 +179,35 @@ def admit(positive, negative, grader):
     return handoff, rejection
 
 
-def evaluate(positive, negative, grade, grader):
+def evaluate(positive, negative, grade, grader, recovery=None):
     handoff, rejection = admit(positive, negative, grader)
-    token = protocol(grade, GRADE)
+    if recovery is not None:
+        require(type(recovery) is dict and set(recovery) == {"first_event", "generation"}
+                and type(recovery["first_event"]) is int and recovery["first_event"] == 16
+                and type(recovery["generation"]) is int and 2 <= recovery["generation"] < 2**63,
+                "invalid grade recovery")
+    token = protocol(grade, GRADE, 16 if recovery else None)
     require(all(token != rows[0]["details"]["run_token"] for rows in (positive, negative)),
             "reused grade run")
     trials = details(grade, "grade_trial")
     decisions = bench.evaluate(grader, handoff, SEED, trials)
     return dict(seed=SEED, cases=len(ledger.seeded_cases(SEED)), decisions=decisions,
                 tamper=rejection, handoff_sha256=trials[0]["handoff_sha256"],
-                grade_sha256=live._digest(bench.compact(grade)))
+                grade_sha256=live._digest(bench.compact([recovery, grade] if recovery else grade)))
 
 
 def replay(bundle, grader, challenges=None, expected=None):
-    require(set(bundle) == {"schema", "positive", "negative", "grade", "summary"}
-            and bundle["schema"] == SCHEMA, "invalid branch bundle")
+    fields = {"schema", "positive", "negative", "grade", "summary"}
+    if bundle["schema"] == RECOVERED:
+        require(set(bundle) == fields | {"grade_restart"} and bundle["grade_restart"] is not None,
+                "missing recovery boundary")
+    else:
+        require(set(bundle) == fields and bundle["schema"] == SCHEMA, "invalid branch bundle")
     if challenges is not None:
         for name, secret in zip(("positive", "negative"), challenges, strict=True):
             check_pins(bundle[name], expected)
             check_answers(bundle[name], secret)
-    summary = evaluate(bundle["positive"], bundle["negative"], bundle["grade"], grader)
+    summary = evaluate(bundle["positive"], bundle["negative"], bundle["grade"], grader, bundle.get("grade_restart"))
     require(bench.compact(summary) == bench.compact(bundle["summary"]), "summary mismatch")
     if challenges is not None:
         return dict(summary, challenge_replies_verified=16)
@@ -182,15 +215,17 @@ def replay(bundle, grader, challenges=None, expected=None):
 
 
 def publish_bundle(job, arms, grader):
-    grade = collect(job/"grade")
+    grade, recovery = collect_grade(job/"grade")
     bundle = dict(schema=SCHEMA, positive=arms[0], negative=arms[1], grade=grade,
-                  summary=evaluate(*arms, grade, grader))
+                  summary=evaluate(*arms, grade, grader, recovery))
+    if recovery:
+        bundle.update(schema=RECOVERED, grade_restart=recovery)
     live.publish(job, "bundle.json", live._encode(bundle))
     return bundle
 
 
-def recover(args, challenges):
-    """Reconstruct only the publication. Never repeat a provider operation."""
+def recover(args, challenges, driver=None):
+    """Offline unless the operator explicitly requests active cleanup."""
     require(re.fullmatch(r"branch-[a-z0-9_]{8}", args.recover), "invalid branch job")
     expected = pins(args)
     root = args.root.resolve(strict=True)
@@ -212,6 +247,8 @@ def recover(args, challenges):
         require(stat.S_IMODE(request.stat().st_mode) == 0o400
                 and request.read_bytes() == bench.compact(bench.request(handoff, SEED)),
                 "grade request mismatch")
+        if driver is not None:
+            branch_cleanup.reconcile(job, driver, lock, live.cli_env(), args.grader, handoff, SEED)
         return publish_bundle(job, arms, args.grader)
 
 
@@ -241,6 +278,11 @@ def run(args, challenges):
         live.publish(job, "request.json", payload)
         path = job/"grade"
         path.mkdir(mode=0o700)
+        attempt = branch_cleanup.identity(job, payload, binary, args.grader, env)
+        require(live.publish(job, "attempt.json", attempt), "duplicate attempt")
+        if args.interrupt_grade:
+            branch_cleanup.interrupt(path, binary, lock, env, payload)
+            return dict(schema="tomo.branch-interrupted.v1", published=False)
         live.execute(root, lock, env, [binary, "--live-seeded-grade"], payload, work=path)
         return publish_bundle(job, arms, args.grader)
 
@@ -252,6 +294,9 @@ def main():
     mode.add_argument("--live-disposable", type=Path)
     mode.add_argument("--replay", type=Path)
     mode.add_argument("--recover", metavar="JOB", help="offline publication from closed journals")
+    mode.add_argument("--resume-grade", metavar="JOB", help="clean up two retained seeded graders")
+    parser.add_argument("--driver", type=Path, help="same live driver for --resume-grade")
+    parser.add_argument("--interrupt-grade", action="store_true", help="fault drill leaving two live VMs")
     parser.add_argument("--review-stdin", action="store_true",
                         help="read two distinct 32-byte challenges, positive then negative")
     for name in ("root", "scanner", "worker"):
@@ -261,6 +306,14 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     args.grader = args.grader.resolve(strict=True)
+    if args.interrupt_grade and not (args.live_disposable and args.review_stdin):
+        parser.error("interruption requires --live-disposable and --review-stdin")
+    if args.resume_grade is not None:
+        if not args.driver or not os.environ.get("VIRTAX_API") or not os.environ.get("VIRTAX_API_KEY"):
+            parser.error("active cleanup requires --driver and dedicated credentials")
+        args.recover = args.resume_grade
+    elif args.driver:
+        parser.error("--driver requires --resume-grade")
     if not args.live_disposable and (args.worker or args.scanner):
         parser.error("worker and scanner paths are only used for live runs")
     if args.replay and args.root:
@@ -282,7 +335,7 @@ def main():
         bundle = json.loads(args.replay.read_bytes(), object_pairs_hook=live.unique)
         result = replay(bundle, args.grader, challenges, expected)
     elif args.recover is not None:
-        result = recover(args, challenges)
+        result = recover(args, challenges, args.driver.resolve(strict=True) if args.driver else None)
     else:
         result = run(args, challenges or (os.urandom(32), os.urandom(32)))
     print(bench.compact(result).decode())

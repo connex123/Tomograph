@@ -1,13 +1,8 @@
 //! Validate only interrupted two-pair template runs. The caller must also
 //! reconcile SQLite and inspect the exact remaining machines and disks.
-use super::{
-    Result,
-    grade::{ORIGINAL, REPAIR},
-    platform::GRADE_IMAGE,
-};
+use super::{Result, grade_recovery::seeded_trials, platform::GRADE_IMAGE};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 const INVALID: &str = "invalid interrupted template evidence";
 
@@ -142,8 +137,7 @@ pub(super) fn parse(raw: &str, token: &str, handoff: &str, seed: u32) -> Result<
     }
     let mut prefix = Prefix::read(raw)?;
     let cut = prefix.rows.len();
-    let cases = tomo_grader::seeded_cases(seed)?;
-    let digest = Sha256::digest(serde_json::to_vec(&cases).map_err(|_| INVALID)?);
+    let [left, right] = seeded_trials(seed, handoff)?;
     prefix.take(
         "observed",
         "inventory",
@@ -162,31 +156,10 @@ pub(super) fn parse(raw: &str, token: &str, handoff: &str, seed: u32) -> Result<
                 // The second VM booted, but no answer reached the journal.
                 break;
             }
-            // Reproduce both frozen fixtures, including the original's retry
-            // double-counting. This is evidence validation, never a verdict.
-            let source = if side == "left" { ORIGINAL } else { REPAIR };
-            let answers: Vec<String> = cases
-                .iter()
-                .map(|entries| {
-                    let sum: u64 = if side == "left" {
-                        entries.iter().map(|&(_, v)| u64::from(v)).sum()
-                    } else {
-                        entries
-                            .iter()
-                            .copied()
-                            .collect::<BTreeMap<_, _>>()
-                            .into_values()
-                            .map(u64::from)
-                            .sum()
-                    };
-                    sum.to_string()
-                })
-                .collect();
-            prefix.take("observed", "grade_trial", json!({
-                "side":side,"round":round,"isolation":true,"uid":65534,"seed":seed,"answers":answers,
-                "cases_sha256":format!("{digest:x}"),"candidate_sha256":format!("{:x}",Sha256::digest(source)),
-                "handoff_sha256":handoff
-            }))?;
+            let mut trial = if side == "left" { &left } else { &right }.clone();
+            trial["round"] = json!(round);
+            trial["isolation"] = json!(true);
+            prefix.take("observed", "grade_trial", trial)?;
         }
         if prefix.next == cut {
             let [first, second] = boots;

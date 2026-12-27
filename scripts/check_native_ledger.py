@@ -470,7 +470,9 @@ class Lifecycle:
             result = self.take("observed", "grade_trial", side=side, uid=65534, **extra,
                                candidate_sha256=hashlib.sha256(SOURCES[side].encode()).hexdigest())
             if not prior and (template or "seed" in result):
-                require(template or self.restart is None)
+                # Seeded two-VM recovery can only begin with the first stop
+                # after both trial observations have been committed.
+                require(template or self.restart in (None, 16))
                 seed = result["seed"]
                 cases = seeded_cases(seed)
                 cases_digest = hashlib.sha256(json.dumps(cases, separators=(",", ":")).encode()).hexdigest()
@@ -491,9 +493,9 @@ class Lifecycle:
             for answer in answers:
                 require(type(answer) is str and re.fullmatch(r"0|[1-9][0-9]{0,19}", answer)
                         and int(answer) < 2**64)
-            if abort is not None:
-                # A crash can leave only one observation for a candidate.
-                # Recompute the pinned fixture's replies even without a repeat.
+            if seed is not None and self.restart is not None:
+                # Recovery cannot rerun a trial. Recompute the pinned fixture's
+                # replies independently before accepting the recorded answers.
                 require(answers == [str(sum(v for _, v in case) if side == "left"
                                         else sum(dict(case).values())) for case in cases])
                 if self.index == abort:

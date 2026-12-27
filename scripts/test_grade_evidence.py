@@ -53,6 +53,16 @@ class ClosedGrade(unittest.TestCase):
         with self.assertRaises(ValueError):
             closed_grade(self.work, self.handoff, CLI, repair=True)
 
+    def test_no_fixed_profile_repair_of_seeded_trials(self):
+        self.path.unlink()
+        digest = grade_request(self.handoff)["handoff_sha256"]
+        for restart in (None, 16):
+            with self.subTest(restart=restart):
+                write_fixture(self.work, grade_inspection(digest, seed=42), restart=restart)
+                with self.assertRaisesRegex(RuntimeError, "fixed grading profile required"):
+                    closed_grade(self.work, self.handoff, CLI, repair=True)
+                self.assertFalse(self.path.exists())
+
     def test_no_repair_with_different_handoff(self):
         self.path.unlink()
         changed = deepcopy(self.handoff)

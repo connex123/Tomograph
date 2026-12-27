@@ -221,6 +221,10 @@ async fn main() -> ExitCode {
         grade::run(grade::Profile::Fixed, None).await
     } else if args == ["--live-seeded-grade"] {
         grade::run(grade::Profile::Seeded, None).await
+    } else if args == ["--live-seeded-grade-interrupt", "after-record"] {
+        grade::run(grade::Profile::Seeded, Some("after-record")).await
+    } else if args == ["--recover-seeded-grade"] {
+        grade::recover(true).await
     } else if args == ["--live-template-grade"] {
         grade::run(grade::Profile::Template, None).await
     } else if args == ["--cancel-template-grade"] {
@@ -244,7 +248,7 @@ async fn main() -> ExitCode {
     {
         grade::run(grade::Profile::Template, Some(cut)).await
     } else if args == ["--recover-active-grade"] {
-        grade::recover().await
+        grade::recover(false).await
     } else if let [flag, cut] = args.as_slice()
         && flag == "--interrupt-grade"
     {

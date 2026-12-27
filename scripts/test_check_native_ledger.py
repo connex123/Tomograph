@@ -979,19 +979,50 @@ class Ledger(unittest.TestCase):
             self.write(rows)
             self.reject()
 
-    def test_seeded_grade_rejects_mixed_modes_and_restarts(self):
+    def test_seeded_grade_rejects_mixed_modes_and_missing_trial(self):
         for index in (7, 14):
             for other in (None, 42):
                 rows = grade_inspection(seed=1)
                 rows[index] = grade_inspection(seed=other)[index]
                 self.write(rows)
                 self.reject()
-        for cut in (14, 15, 19):
-            rows = grade_inspection(seed=1)
-            if cut == 14:
-                del rows[14]
-            self.write(rows, restart=cut+1)
+        rows = grade_inspection(seed=1)
+        del rows[14]
+        self.write(rows, restart=15)
+        self.reject()
+
+    def test_seeded_grade_restart_only_after_both_trials(self):
+        rows = grade_inspection(seed=2185029208)
+        for cut in range(1, len(rows)):
+            with self.subTest(cut=cut):
+                self.write(deepcopy(rows), restart=cut+1)
+                if cut == 15:
+                    counts, records = verify_records(self.path)
+                    self.assertEqual(counts, dict(events=28, operations=10, generations=2,
+                                                  machines=2, disks=2, points=0))
+                    self.assertEqual([r["action"] for r in records[14:16]], ["grade_trial", "stop"])
+                else:
+                    self.reject()
+
+    def test_seeded_grade_restart_rejects_wrong_answers_and_extra_writers(self):
+        for index in (7, 14):
+            rows = grade_inspection(seed=42)
+            rows[index]["details"]["answers"][-1] = "0"
+            self.write(rows, restart=16)
             self.reject()
+        self.write(grade_inspection(seed=42), restart=16)
+        with closing(sqlite3.connect(self.db)) as db:
+            for table in ("runs", "native_events", "outbox"):
+                db.execute(f"UPDATE {table} SET generation=3 WHERE generation=2")
+            db.commit()
+        # A refused cleanup can acquire a generation without appending.
+        self.assertEqual(verify(self.path)["generations"], 3)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE runs SET generation=4")
+            db.commit()
+        self.reject()
+        self.write(grade_inspection(seed=42), restart=16, again=20)
+        self.reject()
 
     def test_grade_restart_boundaries(self):
         for complete in (False, True):

@@ -1,6 +1,7 @@
 """Recover only publication from completed, reviewer-challenged branch jobs."""
 from argparse import Namespace
 import fcntl
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -115,3 +116,61 @@ class BranchRecovery(unittest.TestCase):
         for name in (alias.name, str(self.job), "./"+self.job.name, self.job.name+"/../"+self.job.name):
             with self.subTest(name=name):
                 self.refused(recover=name)
+
+    def interrupted(self):
+        self.digest = json.loads(self.request.read_bytes())["handoff_sha256"]
+        self.work = self.job/"grade"
+        (self.work/"report.json").write_bytes(b"")
+        self.trials = fixtures.grade_inspection(self.digest, branch.SEED)
+        fixtures.write_fixture(self.work, self.trials[:15])
+        self.env = dict(VIRTAX_API="lab")
+        attempt = branch.branch_cleanup.identity(self.job, self.request.read_bytes(), CLI, CLI, self.env)
+        branch.live.publish(self.job, "attempt.json", attempt)
+        self.retained = dict(machine=["machine-left", "machine-right"], disk=["disk-left", "disk-right"],
+                             point=[], network=[])
+
+    def test_active_cleanup_and_offline_retry(self):
+        self.interrupted()
+
+        def cleanup(command, **kwargs):
+            self.assertEqual(command, [CLI, "--recover-seeded-grade"])
+            self.assertEqual(json.loads(kwargs["input"]), dict(token=fixtures.TOKEN,
+                             seed=branch.SEED, handoff_sha256=self.digest))
+            fixtures.write_fixture(self.work, self.trials, restart=16)
+            return Namespace(stdout=branch.live._encode(dict(schema="tomo.grade-cleanup.v1",
+                                                             cut=15, inventory_empty=True)))
+
+        with patch.object(branch.live, "cli_env", return_value=self.env), \
+             patch.object(branch.live, "inventory", side_effect=[self.retained]*2 + [{}, {}]), \
+             patch.object(branch.branch_cleanup, "subprocess") as process:
+            process.run.side_effect = cleanup
+            bundle = branch.recover(self.args, self.challenges, CLI)
+            process.run.assert_called_once()
+        self.assertEqual(bundle["grade_restart"], dict(first_event=16, generation=2))
+        self.assertEqual(branch.replay(bundle, CLI), bundle["summary"])
+        self.assertEqual(branch.recover(self.args, self.challenges), bundle)
+        for key, value in (("first_event", 15), ("generation", 3), ("generation", True)):
+            with self.assertRaises(RuntimeError):
+                branch.replay(dict(bundle, grade_restart=dict(bundle["grade_restart"], **{key: value})), CLI)
+
+    def test_refuse_foreign_inventory_and_changed_endpoint_before_cleanup(self):
+        self.interrupted()
+        foreign = dict(self.retained, disk=["disk-left", "other-disk"])
+        for env, reads in ((dict(VIRTAX_API="elsewhere"), []), (self.env, [self.retained, foreign])):
+            with patch.object(branch.live, "cli_env", return_value=env), \
+                 patch.object(branch.live, "inventory", side_effect=reads), \
+                 patch.object(branch.branch_cleanup, "subprocess") as process:
+                with self.assertRaises(RuntimeError):
+                    branch.recover(self.args, self.challenges, CLI)
+                process.run.assert_not_called()
+                self.assertFalse(self.output.exists())
+
+    def test_incomplete_grade_never_reaches_provider(self):
+        self.interrupted()
+        fixtures.write_fixture(self.work, self.trials[:14])
+        with patch.object(branch.live, "cli_env", return_value=self.env), \
+             patch.object(branch.branch_cleanup, "subprocess") as process:
+            with self.assertRaises(RuntimeError):
+                branch.recover(self.args, self.challenges, CLI)
+            process.run.assert_not_called()
+        self.assertFalse(self.output.exists())

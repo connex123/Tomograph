@@ -214,10 +214,11 @@ pub async fn run(profile: Profile, cut: Option<&str>) -> Result<Value> {
         (
             Profile::Fixed,
             Some("before-record" | "after-record" | "cleanup")
-        ) | (
-            Profile::Template,
-            Some("first-before" | "first-after" | "second-before" | "second-after")
-        )
+        ) | (Profile::Seeded, Some("after-record"))
+            | (
+                Profile::Template,
+                Some("first-before" | "first-after" | "second-before" | "second-after")
+            )
     );
     if cut.is_some() && !cancelling && !(cfg!(feature = "fault-drills") && drill) {
         return Err("unsupported grading interruption or missing fault-drills feature".into());
@@ -265,6 +266,14 @@ pub async fn run(profile: Profile, cut: Option<&str>) -> Result<Value> {
 struct Recovery {
     token: String,
     handoff_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeededRecovery {
+    token: String,
+    handoff_sha256: String,
+    seed: std::num::NonZeroU32,
 }
 
 #[derive(Deserialize)]
@@ -357,11 +366,20 @@ fn recovery_request<T: serde::de::DeserializeOwned>() -> Result<T> {
     serde_json::from_slice(&raw).map_err(|_| INVALID.into())
 }
 
-pub async fn recover() -> Result<Value> {
-    let expected: Recovery = recovery_request()?;
+pub async fn recover(seeded: bool) -> Result<Value> {
+    let (token, handoff, seed) = if seeded {
+        let expected: SeededRecovery = recovery_request()?;
+        (
+            expected.token,
+            expected.handoff_sha256,
+            Some(expected.seed.get()),
+        )
+    } else {
+        let expected: Recovery = recovery_request()?;
+        (expected.token, expected.handoff_sha256, None)
+    };
     let receipts = super::receipts::Receipts::open(32768)?;
-    let state =
-        super::grade_recovery::parse(&receipts.text, &expected.token, &expected.handoff_sha256)?;
+    let state = super::grade_recovery::parse(&receipts.text, &token, &handoff, seed)?;
     let mut lab = timeout(Duration::from_secs(90), Lab::resume_grade(&state, receipts))
         .await
         .map_err(|_| "grading reconciliation deadline")??;
