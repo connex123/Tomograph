@@ -8,7 +8,7 @@ The review at `379beae` found 6 local deliverables, 3 scoped live demonstrations
 
 ## Checkpoint consistency
 
-The [held checkpoint trials](../runs/proof/checkpoint.md) at `63ed338` establish partial G3-04 coverage for the trusted worker. A fresh generation holds the batch writer, verifies the ready Point against its barrier and boot lineage, and opens distinct sessions for the parent and each restore. The worker rejects a stale session and changed batch bytes in process tests. A [third live trial](../runs/proof/checkpoint.md#live-recovery-result) at `cfb24cd` recovered the initial capture after a lost reply. Branch grading still lacks the hold protocol. General guest freeze, independent host reproduction and adversarial guest protection remain open.
+The [held checkpoint trials](../runs/proof/checkpoint.md) at `63ed338` establish partial G3-04 coverage for the trusted worker. A fresh generation holds the batch writer, verifies the ready Point against its barrier and boot lineage, and opens distinct sessions for the parent and each restore. The worker rejects a stale session and changed batch bytes in process tests. A [third live trial](../runs/proof/checkpoint.md#live-recovery-result) at `cfb24cd` recovered the initial capture after a lost reply. The [held grading run](../runs/branch-grade/held.md) at `5c27a01` recovered that reply on both arms and completed inspection and grading. The held mode still excludes later inspector and grader interruptions. General guest freeze, independent host reproduction and adversarial guest protection remain open.
 
 ## Recording audit
 

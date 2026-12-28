@@ -13,6 +13,10 @@ python3 scripts/audit_recordings.py
 
 Expect 5,172 events and 256 verified replies. Each drill uses the same nine cases. The original passes one and the repair passes all nine. A protected test edit is rejected before execution. Add `--json` for scores, recording hashes, restart events and writer generations. [See the combined live drill](docs/runs/branch-grade/removal.md#combined-live-result) · [Replay a lost stop and four lost deletion replies](docs/runs/branch-grade/unfinished.md#live-stop-result) · [Recover a lost disk deletion reply](docs/runs/branch-grade/unfinished.md#live-right-disk-result) · [Recover a lost inspector deletion reply](docs/runs/branch-grade/unfinished.md#live-inspector-removal-result) · [Recover after repair itself crashes](docs/runs/branch-grade/inspection.md#live-repair-retries). [What this verifies](docs/implementation/audit.md#recording-audit)
 
+## Recover a checkpoint and grade both branches
+
+[Replay the 316-event run](docs/runs/branch-grade/held.md). Tomograph lost the parent capture reply twice, once on each fork. Both controllers recovered the existing Point. The original solution passed 1 of 9 cases, the repair passed all 9, and the grader refused a protected test edit before execution.
+
 ## Verify a held checkpoint
 
 Run `python3 scripts/check_checkpoints.py` after the build above. These [three Virtax runs](docs/runs/proof/checkpoint.md) hold the worker through capture, bind the parent and three restores to distinct sessions, and check a disk-only boot twice. In the [interruption trial](docs/runs/proof/checkpoint.md#live-recovery-result), the controller dies before recording the capture reply. Its replacement resumes from the same Point without sending another capture. The largest trial starts at 50,005,000. Only child A reaches 50,005,001. The late restore still answers with 50,005,000.

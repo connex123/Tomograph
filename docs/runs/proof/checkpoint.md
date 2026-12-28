@@ -16,7 +16,7 @@ The first two trials ran on one dedicated Virtax 0.1.21 host at [63ed338](https:
 | [4,093](held-4093.json) | 8,378,371 | 8,378,372 | Empty twice |
 | [10,000](held-10000.json) | 50,005,000 | 50,005,001 | Empty twice |
 
-Those two private replays rejected a substituted challenge. The lab listed no remaining machines, disks, Points or networks. These trials are separate from the sixteen grading recovery recordings. They exercise the initial parent capture only. Branch grading still uses the earlier worker protocol.
+Those two private replays rejected a substituted challenge. The lab listed no remaining machines, disks, Points or networks. These trials are separate from the sixteen grading recovery recordings. They exercise the initial parent capture only. A [later grading run](../branch-grade/held.md) uses held checkpoints on both forks.
 
 The lab compiled the worker with Rust 1.100.0 for x86_64-unknown-linux-musl. The [replay script](../../../scripts/check_checkpoints.py) pins SHA-256 `18718a6a44124810a2fdcbad0839f505046635825cdf633ff024b8f15da71681`. The local Rust 1.88.0 build produced `54f56e2b2e74f4926634ff4478d1ed7f70050b39159d6ebdf11470ebb86321b1`. Use the digest of your own reviewed binary for a new live run.
 

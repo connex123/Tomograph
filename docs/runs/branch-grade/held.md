@@ -1,5 +1,29 @@
 # Grade two forks from held checkpoints
 
+## Two lost replies in one grading run
+
+On the dedicated Virtax 0.1.21 lab, [5c27a01](https://github.com/connex123/Tomograph/commit/5c27a01c60ff7b8662aef6fa94a11080545f6ad3) recovered a lost parent capture reply on both the repair and protected-test arms. The [redacted recording](held.json) contains 316 events. Replay from the repository root with no provider credentials.
+
+```sh
+cargo build --locked -p tomo
+python3 infra/test_branch_grade.py --grader target/debug/tomo --replay docs/runs/branch-grade/held.json
+```
+
+| Evidence | Result |
+| --- | --- |
+| Each arm, events 9–12 | Held worker, capture intent, recovered receipt in generation 2, ready Point |
+| Each arm, events 13, 20, 27, 47 | Separate sessions for parent, A, B and late restore D |
+| Each arm, events 55 and 59 | Capture intents for the final A and B disks |
+| Two inspectors per arm | Matching scoped reads from independent copies |
+| Original and repair | 1/9 and 9/9 cases passed, rewards 0 and 1 |
+| Protected test edit | Rejected before execution, no reward |
+
+The live harness compared SQLite records byte for byte with the JSONL journal. In each arm the first ten records survived unchanged. The same command had one intent, one dispatch and one completion across two generations. Both wrong-challenge attempts failed, and a second resume after completion failed. The host verified 16 challenge replies offline and rejected a reversed challenge input. The lab ended with no machines, disks, Points or networks.
+
+The [recording test](../../../scripts/test_held_branch_review.py) pins the bundle, worker and scanner digests and replays the grade. The challenge inputs stay private. Public replay verifies consistency and recomputes the expected answers for all nine cases per solution. It cannot authenticate the provider, reproduce the private challenge checks or inspect the original outbox. This run is separate from the 16 recordings with public challenges.
+
+## Reproduce on a dedicated host
+
 Use a private, empty Virtax 0.1.21 lab with one operator. Follow the [adapter setup](../../../adapters/virtax/) and build the live driver with `virtax-021,fault-drills`. Use the trusted worker and task scanner. Keep the lab root at mode 0700 and the two distinct 32-byte challenges outside the repository. The fixture uses batch 317 and seed 2185029208.
 
 The following Bash commands interrupt both arms. To collect an uninterrupted pair, invoke the same command once without any disconnect or resume flags.

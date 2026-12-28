@@ -106,3 +106,27 @@ class HeldBranchReview(unittest.TestCase):
         for pair, pins in ((self.challenges[::-1], self.pins), (self.challenges, self.pins[::-1])):
             with self.assertRaises(RuntimeError):
                 branch.replay(self.bundle, CLI, pair, pins)
+
+
+class RecordedHeldBranch(unittest.TestCase):
+    def test_two_lost_capture_replies(self):
+        path = Path(__file__).resolve().parents[1]/"docs/runs/branch-grade/held.json"
+        raw = path.read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),
+                         "54b2adbf55c24c2ae9f0104602045fda57f4be1076689ff7f1d1f6ef708f3179")
+        data = json.loads(raw, object_pairs_hook=branch.live.unique)
+        report = branch.replay(data, CLI)
+        self.assertEqual(data["schema"], branch.HELD_SCHEMA)
+        self.assertEqual(len(data["grade"]), 28)
+        self.assertEqual(report["tamper"]["reason"], "forbidden_change")
+        self.assertEqual([report["decisions"][s]["reward"] for s in ("left", "right")], [0, 1])
+        pins = ("bc6510a6bae11315bb4f2c503e50bd1dc8df6e77d4a783fb53ee360142cbe23e",
+                "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744")
+        for name in ("positive", "negative"):
+            rows = data[name]
+            branch.check_pins(rows, pins)
+            self.assertEqual(len(rows), 144)
+            self.assertEqual(branch.restart_indices(rows), (10,))
+            self.assertEqual(rows[10]["writer_generation"], 2)
+            self.assertTrue(rows[10]["details"]["recovered"])
+            self.assertEqual(len(branch.details(rows, "checkpoint_bound")), 4)
