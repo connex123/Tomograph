@@ -350,13 +350,16 @@ class InspectionRecovery(CaptureRecovery):
             with self.assertRaises(ValueError):
                 self.check()
 
+            observed = iter([interrupted, interrupted, original, original])
+
             def observe(env):
-                self.assertEqual(log.read_bytes(), interrupted)
+                self.assertEqual(log.read_bytes(), next(observed))
                 return self.inventory
 
             with patch.object(branch.live, "inventory", side_effect=observe) as reads:
                 result = self.repair()
-            self.assertEqual(reads.call_count, 2)
+            self.assertEqual(reads.call_count, 4)
+            self.assertEqual(result['inventory_reads'], 4)
             self.assertEqual(result["arm"], name)
             self.assertEqual((result["events"], result["generation"]), (69, 1))
             self.assertFalse(result["published"])
@@ -434,6 +437,74 @@ class InspectionRecovery(CaptureRecovery):
             self.repair()
         self.assertEqual(log.read_bytes(), interrupted)
         self.assertEqual(len(self.commands), 1)
+
+    def test_repair_process_death_releases_locks_and_preserves_exact_prefix(self):
+        path = self.job/"positive"
+        log = path/"lab.jsonl"
+        original = log.read_bytes()
+        before = original[:-101]
+        for cut in ("partial", "before-sync", "after-sync"):
+            with self.subTest(cut=cut):
+                log.write_bytes(before)
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        self.repair(interrupt_repair=cut)
+                    finally:
+                        os._exit(1)
+                _, status = os.waitpid(pid, 0)
+                self.assertEqual(os.waitstatus_to_exitcode(status), -signal.SIGKILL)
+                remaining = 51 if cut == "partial" else 0
+                self.assertEqual(log.read_bytes(), original[:len(original)-remaining])
+                self.assertFalse((self.job/"request.json").exists())
+                with patch.object(os, "fsync", wraps=os.fsync) as sync:
+                    result = self.repair()
+                    sync.assert_called_once()
+                self.assertEqual(result["appended_bytes"], remaining)
+                self.assertEqual(result["generation"], 1)
+                self.assertEqual(log.read_bytes(), original)
+                self.assertEqual(self.repair()["appended_bytes"], 0)
+                self.assertEqual(self.check()["next_generation"], 2)
+
+    def test_repair_drill_needs_explicit_repair_and_missing_bytes(self):
+        with patch.object(os, "kill") as kill:
+            args = deepcopy(self.args)
+            args.interrupt_inspection = False
+            args.interrupt_repair = "partial"
+            with self.assertRaises(RuntimeError):
+                branch.run(args, self.secrets)
+            with self.assertRaises(ValueError):
+                self.repair(interrupt_repair="partial")
+            with self.assertRaises(RuntimeError):
+                self.repair(interrupt_repair="other")
+            kill.assert_not_called()
+
+    def test_repair_post_sync_drift_withholds_success_and_preserves_append(self):
+        path = self.job/"positive"
+        log = path/"lab.jsonl"
+        original = log.read_bytes()
+        log.write_bytes(original[:-10])
+        with patch.object(branch.live, "inventory", side_effect=[self.inventory]*2 + [self.empty]):
+            with self.assertRaisesRegex(RuntimeError, "inventory mismatch"):
+                self.repair()
+        self.assertEqual(log.read_bytes(), original)
+        self.assertEqual(self.repair()["appended_bytes"], 0)
+        calls = 0
+
+        def drift(env):
+            nonlocal calls
+            calls += 1
+            if calls == 4:
+                with closing(sqlite3.connect(path/"native.sqlite")) as db:
+                    db.execute("UPDATE runs SET policy=?", (b"x"*32,))
+                    db.commit()
+            return self.inventory
+
+        with patch.object(branch.live, "inventory", side_effect=drift), self.assertRaises(ValueError):
+            self.repair()
+        self.assertEqual(calls, 4)
+        self.assertEqual(log.read_bytes(), original)
+        self.assertFalse((self.job/"request.json").exists())
 
     def test_repair_retries_failed_sync_without_duplicating_tail(self):
         log = self.job/"positive/lab.jsonl"

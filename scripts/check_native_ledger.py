@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import sqlite3
 import stat
 import sys
@@ -789,7 +790,26 @@ def _inspection_bytes(db, raw, endpoint):
     return complete
 
 
-def inspection_projection(path, endpoint, validate, observe, *, repair):
+REPAIR_CUTS = ("partial", "before-sync", "after-sync")
+
+
+def _append_projection(out, missing, interrupt):
+    """Fault drills target only this operator process, under both locks."""
+    if interrupt is not None:
+        require(interrupt in REPAIR_CUTS and len(missing) >= 2)
+    data = missing[:len(missing)//2] if interrupt == "partial" else missing
+    if data:
+        require(out.write(data) == len(data))
+    if interrupt in ("partial", "before-sync"):
+        os.kill(os.getpid(), signal.SIGKILL)
+        raise RuntimeError("missed repair interruption")
+    os.fsync(out.fileno())
+    if interrupt == "after-sync":
+        os.kill(os.getpid(), signal.SIGKILL)
+        raise RuntimeError("missed repair interruption")
+
+
+def inspection_projection(path, endpoint, validate, observe, *, repair, interrupt=None):
     """Caller holds the exclusive lab lock. Never create, replace or truncate evidence."""
     ledger, log = path / "native.sqlite", path / "lab.jsonl"
     private(path, directory=True)
@@ -816,7 +836,7 @@ def inspection_projection(path, endpoint, validate, observe, *, repair):
             counts, events, _, complete = snapshot
             require(counts["events"] == 69)
             validate(events)
-            observe(events)
+            inventory = observe(events)
             # Inventory can block. Reopen the SQLite snapshot under the same flock.
             require(read() == raw and _snapshot(path, raw, True, endpoint) == snapshot)
             validate(events)
@@ -827,10 +847,10 @@ def inspection_projection(path, endpoint, validate, observe, *, repair):
                 written = last_size // 2 if path.name == "negative" else 0
                 require(len(missing) == last_size + 1 - written)
                 return len(missing)
-            if missing:
-                require(out.write(missing) == len(missing))
-            os.fsync(out.fileno())
-            require(read() == complete and _snapshot(path, complete, True) == snapshot)
+            _append_projection(out, missing, interrupt)
+            # Refuse acknowledgement on drift. Never truncate a completed append.
+            require(observe(events) == inventory)
+            require(read() == complete and _snapshot(path, complete, True, endpoint) == snapshot)
             validate(events)
             return len(missing)
         except sqlite3.Error:

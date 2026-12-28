@@ -120,7 +120,7 @@ capture_job --resume-capture "$JOB" --check-only
 capture_job --resume-capture "$JOB" > recovered.json
 ```
 
-The [operator](../../../infra/test_branch_grade.py) holds the lab lock. The [ledger verifier](../../../scripts/check_native_ledger.py) also takes the native writer lock. It requires a single generation, exactly 69 committed events, the pinned endpoint policy, a valid first file check and the exact bytes of events 1–68. The final line may be absent, an exact prefix or already complete. Two inventory reads must agree. The verifier checks the evidence again, appends only missing bytes, syncs the file and verifies both records. It leaves the machines and writer generation unchanged.
+The [operator](../../../infra/test_branch_grade.py) holds the lab lock. The [ledger verifier](../../../scripts/check_native_ledger.py) also takes the native writer lock. It requires a single generation, exactly 69 committed events, the pinned endpoint policy, a valid first file check and the exact bytes of events 1–68. The final line may be absent, an exact prefix or already complete. Two matching inventory reads precede the append. The verifier rechecks the evidence, appends only missing bytes, syncs the file and compares two further inventory reads against the original observations. It then verifies both records and the endpoint policy again. When the CLI supplies machine phases they must be present for every machine and show running throughout. ID-only listings still need the adapter’s full state checks. It leaves the machines and writer generation unchanged.
 
 Expect `published=false`, generation 1 and 69 events. A retry after a complete append syncs again and reports zero appended bytes. If any check fails, stop and preserve the job. Never truncate a mismatched record or infer a missing SQLite event. The subsequent resume still has to validate the retained guest and obtain a matching independent scan.
 
@@ -151,3 +151,30 @@ At `2ec104d` on Virtax 0.1.21, the operator observed these results on the dedica
 Both ordinary resume and `--check-only` refused the damaged projections. In each case the operator compared the damaged file with the committed prefix and all 69 repaired lines against the SQLite blobs plus line endings. The repaired prefix survived completion unchanged. Neither repair published a request. The completed job refused further repair. Recovery with provider credentials unset reproduced the published bytes. Final inventory showed zero machines, disks, Points and networks. EC2 confirmed shutdown.
 
 The [redacted recording](projection.json) and [public test challenges](projection.hex) cover 306 events and 16 challenge replies. Replay from the repository root with `cargo build --locked -p tomo` followed by `python3 scripts/audit_recordings.py`. The two scans agreed on each fork. The original passed one of nine cases, the repair passed nine and the protected test edit was rejected before execution.
+
+## Interrupt the repair itself
+
+A process can die after appending a newline but before syncing the journal. A read-only check sees complete bytes in this case and cannot establish durability. Retry the explicit repair even when no bytes appear missing. It syncs the original file again. On an ordinary resume from event 69 the native driver also verifies and syncs the original descriptor before advancing the writer generation.
+
+If inventory or policy changes after an append, the operator withholds success and preserves the appended bytes. Reconcile the discrepancy before retrying. Never shorten a journal to reproduce a failure.
+
+### Reproduce on the exclusive lab
+
+Start a fresh projection drill as above. Before repairing the positive fork, run each interruption in its own process and confirm SIGKILL with no success output. Keep the existing job name, pins and challenges. This procedure leaves the lab running until the final resume.
+
+```sh
+capture_job --resume-capture "$JOB" --repair-inspection-log --interrupt-repair partial
+capture_job --resume-capture "$JOB" --repair-inspection-log --interrupt-repair partial
+capture_job --resume-capture "$JOB" --repair-inspection-log
+capture_job --resume-capture "$JOB" --repair-inspection-log
+capture_job --resume-capture "$JOB" --check-only
+capture_job --resume-capture "$JOB" --interrupt-projection
+capture_job --resume-capture "$JOB" --repair-inspection-log --interrupt-repair partial
+capture_job --resume-capture "$JOB" --repair-inspection-log --interrupt-repair before-sync
+capture_job --resume-capture "$JOB" --repair-inspection-log
+capture_job --resume-capture "$JOB" --repair-inspection-log
+capture_job --resume-capture "$JOB" --check-only
+capture_job --resume-capture "$JOB" > recovered.json
+```
+
+Each partial write appends half the remaining bytes, rounded down. The drill requires at least two missing bytes. The other cuts append all remaining bytes and kill the process just before or after sync. A successful repair reports four inventory reads. Each repeated repair must append zero bytes and leave generation 1 intact. The next inspection must resume at event 70 in generation 2.

@@ -623,7 +623,7 @@ impl Lab {
 
     pub(super) async fn resume_branch(
         trace: Vec<Value>,
-        receipts: super::receipts::Receipts,
+        mut receipts: super::receipts::Receipts,
         mode: super::branch::Mode,
     ) -> R<Self> {
         use super::branch::Mode;
@@ -663,6 +663,11 @@ impl Lab {
         });
         if !proof_lineage(&machines, &disks, &trace, &expected.points) {
             return Err("wrong branch capture lineage".into());
+        }
+        if cut == 69 {
+            // Repair can die after appending the final newline but before fsync.
+            // Establish durability before Native::open advances the writer fence.
+            receipts.sync_verified_prefix()?;
         }
         let token = expected.token.to_owned();
         let native = if removed {

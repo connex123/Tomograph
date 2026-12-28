@@ -3,6 +3,7 @@ import argparse
 from contextlib import closing
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -68,17 +69,34 @@ def unique(items):
     return obj
 
 
+def finite_number(raw):
+    value = float(raw)
+    require(math.isfinite(value), "nonfinite inventory number")
+    return value
+
+
+class Inventory(dict):
+    """Keep the ID mapping for cleanup callers, which can expect stopped machines."""
+
+    def __init__(self):
+        super().__init__()
+        self.machine_phases = {}
+
+
 def inventory(env):
-    observed = {}
+    observed = Inventory()
     for kind in ("machine", "disk", "point", "network"):
         raw = subprocess.check_output(["vx", kind, "list", "--json"], env=env,
                                       stderr=subprocess.DEVNULL, timeout=30)
-        doc = json.loads(raw, object_pairs_hook=unique)
+        doc = json.loads(raw, object_pairs_hook=unique, parse_constant=finite_number,
+                         parse_float=finite_number)
         items = doc[kind + "s"]
         require(set(doc) == {kind + "s"} and type(items) is list, "incomplete CLI inventory")
         ids = [item["id"] for item in items]
         require(all(isinstance(i, str) and i.strip() for i in ids)
                 and len(set(ids)) == len(ids), "invalid inventory identity")
+        if kind == "machine":
+            observed.machine_phases = {item["id"]: item["phase"] for item in items if "phase" in item}
         observed[kind] = sorted(ids)
     return observed
 

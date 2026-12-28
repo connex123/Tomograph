@@ -382,7 +382,7 @@ def verified_prefix(path, secret, expected, name):
     return prefix, fence, writers
 
 
-def inspection_log(path, lock, env, identity, secret, expected, *, repair):
+def inspection_log(path, lock, env, identity, secret, expected, *, repair, interrupt=None):
     job = path.parent
     lock_path = job.parent/"native.lock"
     report = path/"report.json"
@@ -404,12 +404,13 @@ def inspection_log(path, lock, env, identity, secret, expected, *, repair):
     # cli_env strips the scheme and port. Native::open binds the full SDK URL.
     endpoint = "http://" + env["VIRTAX_API"] + ":7400"
     size = ledger.inspection_projection(path, endpoint, validate,
-                                        lambda rows: branch_capture.retained(rows, env), repair=repair)
+                                        lambda rows: branch_capture.retained(rows, env),
+                                        repair=repair, interrupt=interrupt)
     if not repair:
         return dict(schema="tomo.inspection-log-interrupted.v1", arm=path.name, events=69, generation=1,
                     missing_bytes=size, inventory_reads=2, challenge_replies_verified=8, published=False)
     return dict(schema="tomo.inspection-log-repair.v1", arm=path.name, events=69, generation=1,
-                appended_bytes=size, inventory_reads=2, challenge_replies_verified=8, published=False)
+                appended_bytes=size, inventory_reads=4, challenge_replies_verified=8, published=False)
 
 
 def run(args, challenges):
@@ -422,6 +423,9 @@ def run(args, challenges):
                                    (69, args.interrupt_inspection)) if requested]
     require(len(cuts) <= 1, "choose one interruption boundary")
     repair = getattr(args, "repair_inspection_log", False)
+    repair_cut = getattr(args, "interrupt_repair", None)
+    if repair_cut is not None:
+        require(repair and repair_cut in ledger.REPAIR_CUTS, "repair drill requires explicit repair")
     if repair:
         require(args.resume_capture and not (check_only or refuse or retire or cuts
                 or interrupt_retirement or args.interrupt_grade), "repair requires a separate capture resume")
@@ -462,7 +466,8 @@ def run(args, challenges):
             snapshot = None
             if pending == name:
                 if repair:
-                    return inspection_log(path, lock, env, identity, secret, expected, repair=True)
+                    return inspection_log(path, lock, env, identity, secret, expected,
+                                          repair=True, interrupt=repair_cut)
                 snapshot = verified_prefix(path, secret, expected, name)
                 prefix, fence, writers = snapshot
                 if interrupt_retirement:
@@ -560,6 +565,8 @@ def main():
     parser.add_argument("--retire-inspector", action="store_true",
                         help="retire the interrupted inspector and its disks, then run two fresh inspections")
     cut = parser.add_mutually_exclusive_group()
+    cut.add_argument("--interrupt-repair", choices=ledger.REPAIR_CUTS,
+                     help="fault drill killing this repair process during append or around fsync")
     cut.add_argument("--interrupt-projection", action="store_true",
                      help="kill after scan commit before JSONL (positive) or midway through it (negative)")
     cut.add_argument("--interrupt-retirement", action="store_true",
@@ -581,6 +588,8 @@ def main():
     os.umask(0o077)
     args.grader = args.grader.resolve(strict=True)
     interrupt = args.interrupt_capture or args.interrupt_inspection or args.interrupt_scan or args.interrupt_projection
+    if args.interrupt_repair and not args.repair_inspection_log:
+        parser.error("--interrupt-repair requires --repair-inspection-log")
     if args.repair_inspection_log and not args.resume_capture:
         parser.error("--repair-inspection-log requires --resume-capture")
     if args.interrupt_retirement and not args.retire_inspector:

@@ -54,7 +54,7 @@ impl Receipts {
         })
     }
 
-    pub fn into_journal(mut self) -> Result<File, String> {
+    fn recheck(&mut self) -> Result<(), String> {
         let meta = self
             .file
             .metadata()
@@ -81,6 +81,19 @@ impl Receipts {
         if check != self.text.as_bytes() {
             return Err("receipt log changed during inspection".into());
         }
+        Ok(())
+    }
+
+    pub(super) fn sync_verified_prefix(&mut self) -> Result<(), String> {
+        self.recheck()?;
+        self.file
+            .sync_all()
+            .map_err(|_| "cannot sync receipt prefix")?;
+        self.recheck()
+    }
+
+    pub fn into_journal(mut self) -> Result<File, String> {
+        self.recheck()?;
         Ok(self.file)
     }
 }
@@ -89,6 +102,30 @@ impl Receipts {
 mod tests {
     use super::*;
     use std::{fs, io::Write, os::unix::fs::symlink};
+
+    #[test]
+    fn prefix_sync_requires_original_bytes_and_descriptor() {
+        let dir = std::env::temp_dir().join(format!("tomo-sync-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("log");
+        fs::write(&path, b"scan\n").unwrap();
+        let mut edited = Receipts::at(&path, 5).unwrap();
+        fs::write(&path, b"edit\n").unwrap();
+        assert!(edited.sync_verified_prefix().is_err());
+        let mut swapped = Receipts::at(&path, 5).unwrap();
+        fs::rename(&path, dir.join("old")).unwrap();
+        fs::write(&path, b"edit\n").unwrap();
+        assert!(swapped.sync_verified_prefix().is_err());
+        let mut valid = Receipts::at(&path, 5).unwrap();
+        valid.sync_verified_prefix().unwrap();
+        valid.sync_verified_prefix().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"edit\n");
+        // A successful sync does not authorize a later change during inventory.
+        fs::write(&path, b"scan\n").unwrap();
+        assert!(valid.into_journal().is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn reject_link_oversize_and_swapped_or_modified_journal() {
         let dir = std::env::temp_dir().join(format!("tomo-receipt-{}", std::process::id()));

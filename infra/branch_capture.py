@@ -60,11 +60,21 @@ def retained(rows, env):
     expected = {56: (5, 5, 3), 68: (6, 8, 3), 69: (6, 8, 3), 73: (5, 8, 3)}
     require((len(machines), len(disks), len(points)) == expected.get(len(rows)), "wrong capture inventory")
     wanted = dict(machine=machines, point=sorted(p["point"] for p in points), disk=disks, network=[])
+
+    def snapshot():
+        current = live.inventory(env)
+        # An ID-only listing cannot establish phase. When exposed, phase must
+        # cover every retained machine and agree with branch_inspect.rs.
+        phases = getattr(current, "machine_phases", {})
+        require(not phases or phases == dict.fromkeys(machines, "running"),
+                "retained machine phase mismatch")
+        return current, phases
+
     # Some CLI versions hide Point-owned disks. The adapter checks each frozen boot.
-    observed = live.inventory(env)
+    observed, phases = snapshot()
     require(observed in (wanted, dict(wanted, disk=sorted(disks + frozen)))
-            and live.inventory(env) == observed, "retained capture inventory mismatch")
-    return observed
+            and snapshot() == (observed, phases), "retained capture inventory mismatch")
+    return observed, phases
 
 
 def check_retained(work, prefix, env):
