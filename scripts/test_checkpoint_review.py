@@ -103,3 +103,38 @@ class CheckpointReview(unittest.TestCase):
             journal.side_effect = [(rows, 1), (rows, 2)]
             with self.assertRaises(ValueError):
                 cp.inspect(self.work, "lab", 10, PIN, SECRET)
+
+    def test_check_only_never_launches_driver_or_accepts_substitution(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        root = self.work
+        job = root/"checkpoint-12345678"
+        job.mkdir(mode=0o700)
+        for name in ("transcript.json", "driver.log"):
+            (job/name).touch(mode=0o600)
+        worker, driver = root/"worker", root/"live"
+        worker.write_bytes(b"worker")
+        driver.write_bytes(b"driver")
+        pin = hashlib.sha256(worker.read_bytes()).hexdigest()
+        args = SimpleNamespace(root=root, worker=worker, live_disposable=driver, worker_sha256=pin,
+                               batch=10, resume_capture=job.name, disconnect_capture=False, check_only=True)
+        endpoint = "http://lab:7400"
+        cp.manifest(job, dict(job=job.name, worker=pin, driver=hashlib.sha256(b"driver").hexdigest(),
+                              challenge=hashlib.sha256(SECRET).hexdigest(), batch=10, endpoint=endpoint), True)
+        with patch.dict(cp.os.environ, VIRTAX_API=endpoint), patch.object(cp.subprocess, "run") as run, \
+                patch.object(cp, "inspect", return_value=(self.rows[:10], 1)) as inspect:
+            self.assertFalse(cp.capture(args, SECRET)["published"])
+            with self.assertRaises(ValueError):
+                cp.capture(args, SECRET[::-1])
+            driver.write_bytes(b"replacement")
+            with self.assertRaises(ValueError):
+                cp.capture(args, SECRET)
+            driver.write_bytes(b"driver")
+            (job/"transcript.json").write_bytes(b"already published")
+            with self.assertRaises(ValueError):
+                cp.capture(args, SECRET)
+            args.resume_capture = "../" + job.name
+            with self.assertRaises(ValueError):
+                cp.capture(args, SECRET)
+            inspect.assert_called_once()
+            run.assert_not_called()

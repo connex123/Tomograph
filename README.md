@@ -15,7 +15,7 @@ Expect 5,172 events and 256 verified replies. Each drill uses the same nine case
 
 ## Verify a held checkpoint
 
-Run `python3 scripts/check_checkpoints.py` after the build above. These [two separate Virtax runs](docs/runs/proof/checkpoint.md) hold the worker through capture, bind the parent and three restores to distinct sessions, and check a disk-only boot twice. The larger trial starts at 50,005,000. Only child A reaches 50,005,001. The late restore still answers with 50,005,000.
+Run `python3 scripts/check_checkpoints.py` after the build above. These [three Virtax runs](docs/runs/proof/checkpoint.md) hold the worker through capture, bind the parent and three restores to distinct sessions, and check a disk-only boot twice. In the [interruption trial](docs/runs/proof/checkpoint.md#live-recovery-result), the controller dies before recording the capture reply. Its replacement resumes from the same Point without sending another capture. The largest trial starts at 50,005,000. Only child A reaches 50,005,001. The late restore still answers with 50,005,000.
 
 ## Explore the evidence
 

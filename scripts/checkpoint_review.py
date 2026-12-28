@@ -154,7 +154,10 @@ def capture(args, challenge):
         output, log = work/"transcript.json", work/"driver.log"
         if cut or resume:
             with live.open("rb") as binary:
-                digest = hashlib.file_digest(binary, "sha256").hexdigest()
+                hasher = hashlib.sha256()
+                for block in iter(lambda: binary.read(1 << 20), b""):
+                    hasher.update(block)
+                digest = hasher.hexdigest()
             manifest(work, dict(job=work.name, endpoint=endpoint, driver=digest, worker=pin,
                                 batch=n, challenge=hashlib.sha256(challenge).hexdigest()), cut)
         pending = None

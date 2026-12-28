@@ -9,16 +9,24 @@ cargo build --locked -p tomo
 python3 scripts/check_checkpoints.py
 ```
 
-Both trials ran on one dedicated Virtax 0.1.21 host at [63ed338](https://github.com/connex123/Tomograph/commit/63ed338af7b0add69743c6d2e5c2381b18bd5bb1). Each private journal had 85 events. The public bundles contain the continuity transcript, hold acknowledgment, four bindings and final cold observation. The trial challenges remain private. Public replay checks the pinned files, continuity relationships, cold controls and session bindings. Only the private review recomputed the answers from the original challenges.
+The first two trials ran on one dedicated Virtax 0.1.21 host at [63ed338](https://github.com/connex123/Tomograph/commit/63ed338af7b0add69743c6d2e5c2381b18bd5bb1). Each private journal had 85 events. The public bundles contain the continuity transcript, hold acknowledgment, four bindings and final cold observation. The trial challenges remain private. Public replay checks the pinned files, continuity relationships, cold controls and session bindings. Only the private review recomputed the answers from the original challenges.
 
 | Batch and recording | Parent, B and late D | A after increment | Cold C |
 | --- | ---: | ---: | --- |
 | [4,093](held-4093.json) | 8,378,371 | 8,378,372 | Empty twice |
 | [10,000](held-10000.json) | 50,005,000 | 50,005,001 | Empty twice |
 
-Both private replays rejected a substituted challenge. The lab listed no remaining machines, disks, Points or networks. These trials are separate from the sixteen grading recovery recordings. They exercise the initial parent capture only. Branch grading still uses the earlier worker protocol.
+Those two private replays rejected a substituted challenge. The lab listed no remaining machines, disks, Points or networks. These trials are separate from the sixteen grading recovery recordings. They exercise the initial parent capture only. Branch grading still uses the earlier worker protocol.
 
 The lab compiled the worker with Rust 1.100.0 for x86_64-unknown-linux-musl. The [replay script](../../../scripts/check_checkpoints.py) pins SHA-256 `18718a6a44124810a2fdcbad0839f505046635825cdf633ff024b8f15da71681`. The local Rust 1.88.0 build produced `54f56e2b2e74f4926634ff4478d1ed7f70050b39159d6ebdf11470ebb86321b1`. Use the digest of your own reviewed binary for a new live run.
+
+## Live recovery result
+
+At [cfb24cd](https://github.com/connex123/Tomograph/commit/cfb24cda79ec8bd6607ea2c6f0c0a8744c39a478), the [4,093-item interruption trial](recovered-4093.json) dropped the first response data from the capture RPC before the driver could record a receipt. The wrapper observed SIGKILL and an empty transcript. The private journal stopped at event 10. A substituted challenge failed. Read-only inspection preserved the original events, command history and writer generation.
+
+The replacement controller adopted the existing Point. The original command had one intent and one dispatch in generation 1 and one completion in generation 2. The first ten SQLite records remained byte-identical through event 85. JSONL matched the database. A repeated resume failed without changing the journal. The worker SHA-256 was `bc6510a6bae11315bb4f2c503e50bd1dc8df6e77d4a783fb53ee360142cbe23e`.
+
+Only A reached 8,378,372. The parent, B and the late restore D reported 8,378,371. The disk-only control reported empty twice. Offline replay on the lab host verified eight answers and rejected a different challenge. Final inventories were empty for all four resource types. The public checker pins the redacted result and checks its consistency. It cannot independently replay private commands or verify the original challenge.
 
 ## What to inspect
 
