@@ -24,17 +24,33 @@ class StillPresent(RuntimeError):
     """An earlier dispatch may still be taking effect. Never resubmit it."""
 
 
-def check_inventory(env, wanted, prior=None):
+def check_inventory(env, wanted, prior=None, *, running=False):
     # Only tolerate a delay for the exact pending target, and only before
     # its first absence. A reappearance or any unrelated drift is a conflict.
-    for delay in (0, 0.25, 0.5, 1, 2):
+    phase_visible = None
+
+    def read():
+        nonlocal phase_visible
+        observed = live.inventory(env)
+        require(observed == wanted or (prior is not None and observed == prior),
+                "retained inventory mismatch")
+        if running:
+            phases = getattr(observed, "machine_phases", {})
+            if phase_visible is None:
+                phase_visible = bool(phases)
+            # During propagation the sole extra VM must be the stopped
+            # removal target. The surviving grader must stay running.
+            expected = {mid: "running" if mid in wanted["machine"] else "stopped"
+                        for mid in observed["machine"]}
+            require(phases == (expected if phase_visible else {}), "retained grader phase mismatch")
+        return observed
+
+    for count, delay in enumerate((0, 0.25, 0.5, 1, 2), 1):
         if delay:
             time.sleep(delay)
-        observed = live.inventory(env)
-        if observed == wanted:
-            require(live.inventory(env) == wanted, "retained inventory mismatch")
-            return
-        require(prior is not None and observed == prior, "retained inventory mismatch")
+        if read() == wanted:
+            require(read() == wanted, "retained inventory mismatch")
+            return count + 1
     raise StillPresent("removal unresolved, target still present, preserve journal")
 
 

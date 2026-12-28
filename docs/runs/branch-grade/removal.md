@@ -57,3 +57,23 @@ python3 infra/test_branch_grade.py --resume-grade "$JOB" --driver "$LIVE" \
 The [native journal](../../../adapters/virtax/src/bin/live/native.rs) checks the writer generations and original pending dispatch. The [adapter](../../../adapters/virtax/src/bin/live/platform.rs) closes operation 18 with a recovered receipt. The [independent validator](../../../scripts/check_native_ledger.py) checks the completed journal, SQLite commands and dispatch history. The grade digest covers both restart positions and their writer generations. Closed jobs can be [reconstructed offline](review.md#recover-an-interrupted-publication).
 
 This procedure covers one lost reply for the right grader after a confirmed stop. It requires both trial results and an intact journal. Other interruption points, incomplete storage and untrusted workloads require separate validation.
+
+## Check before cleanup
+
+Use the following command after both trials at event 15 and again after the lost reply at event 18. It requires the same job, signed-in lab endpoint, driver file, grader, artifact pins and reviewer inputs. It reads the provider inventory and runs the local grader to verify the saved answers. It does not start the cleanup driver, rerun guests, advance the writer generation or publish a bundle.
+
+```sh
+python3 infra/test_branch_grade.py --resume-grade "$JOB" --driver "$LIVE" \
+  --root "$LAB_ROOT" --review-stdin --grader "$TOMO" \
+  --worker-sha256 "$WORKER_SHA256" --scanner-sha256 "$SCANNER_SHA256" \
+  --check-only < "$CHALLENGES"
+```
+
+| Grade events | Expected state on a fresh drill | Required inventory |
+| --- | --- | --- |
+| 15 | Generation 1, no pending removal | Both graders running, both disks retained |
+| 18 | Generation 2, removal pending in the journal | Left grader running, right grader absent, both disks retained |
+
+Both successful checks report `published=false`. The current generation can be higher after an earlier writer took the lock and recorded no events. The next writer must advance exactly once from the observed generation. If the CLI supplies machine phases, they must remain visible on every read. A briefly visible right grader at event 18 must be stopped. Two consecutive observations must show its absence. A read-only check cannot authorize a later cleanup. The actual resume repeats the checks and uses the SDK to verify ownership, shape, disks and placement.
+
+The operator verifies SQLite events, commands and dispatch records against the private JSONL file before reading inventory and again afterward. A changed job, ledger, report, writer generation or dispatch history blocks the driver. The checks apply only to this two-grader protocol. Preserve the private evidence if a check fails.

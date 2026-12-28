@@ -11,7 +11,7 @@ use tokio::time::{sleep, timeout};
 use virtax::{Bytes, Client, Disk, DiskState, Kind, Machine, Phase};
 
 const CONFLICT: &str = "grading inventory conflict";
-const ROLES: [&str; 2] = ["gradeleft", "graderight"];
+pub(super) const ROLES: [&str; 2] = ["gradeleft", "graderight"];
 
 // Disk and role slots are aligned. A template, when present, is always
 // disk zero and must never be used as a guest's boot disk.
@@ -134,6 +134,23 @@ fn slots<'a>(expected: &[String], seen: impl Iterator<Item = &'a str>) -> Result
     Ok(slots)
 }
 
+// Reuse the inventory criteria on the live responses immediately before
+// dispatch. Resource IDs alone do not establish continued ownership.
+pub(super) fn matches_grader(m: &Machine, token: &str, role: &str, boot: &str) -> bool {
+    owns(token, role, &m.name, &m.labels)
+        && m.shape.kind == Kind::Oci
+        && m.shape.cpus == 1
+        && m.shape.memory == Bytes::mib(512)
+        && m.shape.devices.len() == 1
+        && m.shape
+            .blocks()
+            .any(|b| b.is_boot() && b.disk.as_str() == boot)
+        && m.from.is_none()
+        && m.moving.is_none()
+        && m.arriving.is_none()
+        && m.called_off.is_none()
+}
+
 async fn read(client: &Client, state: &Expected<'_>) -> Result<(Vec<Machine>, Vec<Disk>)> {
     tomo_inventory::require_runtime(
         &client
@@ -168,24 +185,12 @@ async fn read(client: &Client, state: &Expected<'_>) -> Result<(Vec<Machine>, Ve
     }
     let indices = slots(state.machines, machines.iter().map(|m| m.id.as_str()))?;
     for (m, i) in machines.iter().zip(indices) {
-        if !owns(
+        if !matches_grader(
+            m,
             state.token,
             state.roles[state.boot_offset + i],
-            &m.name,
-            &m.labels,
-        ) || m.shape.kind != Kind::Oci
-            || m.shape.cpus != 1
-            || m.shape.memory != Bytes::mib(512)
-            || m.shape.devices.len() != 1
-            || !m
-                .shape
-                .blocks()
-                .any(|b| b.is_boot() && b.disk.as_str() == state.boots()[i])
-            || !state.matches_phase(i, m.phase, m.wanted, m.on.is_some())
-            || m.from.is_some()
-            || m.moving.is_some()
-            || m.arriving.is_some()
-            || m.called_off.is_some()
+            state.boots()[i].as_str(),
+        ) || !state.matches_phase(i, m.phase, m.wanted, m.on.is_some())
         {
             return Err(CONFLICT.into());
         }

@@ -76,7 +76,7 @@ def parse(line):
     return event
 
 
-def cross_check(db, lines, events, token, *, branch_prefix=False):
+def cross_check(db, lines, events, token, *, open_prefix=False, pending_removal=False):
     require(db.execute("PRAGMA user_version").fetchone() == (3,))
     require(db.execute("PRAGMA integrity_check").fetchone() == ("ok",))
     require(db.execute("PRAGMA foreign_key_check").fetchone() is None)
@@ -149,10 +149,16 @@ def cross_check(db, lines, events, token, *, branch_prefix=False):
             kinds = ("completed",)
         for kind in kinds:
             outbox.append((run, len(outbox) + 1, cid, gen, kind))
-    require(not pending)
+    if pending_removal:
+        # Exactly the right grader removal at event 18 has been dispatched
+        # without a reply. Lifecycle binds the target to its boot receipt.
+        require(pending == {18: (len(commands), "remove_machine", None)})
+        commands[-1][-2] = "dispatching"
+    else:
+        require(not pending)
     # A refused recovery can advance the fence before emitting any events.
     # A later fence may never precede the last committed writer.
-    if branch_prefix:
+    if open_prefix:
         require(generation <= generations)
     else:
         require(generation == generations)
@@ -481,7 +487,7 @@ class Lifecycle:
             self.retired_disks.add("a")
         require(self.index == cut + int(cut in (19, 21)))
 
-    def grade(self, inventory, *, template):
+    def grade(self, inventory, *, template, seeded_cleanup=False):
         require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
         # The first event of the new writer must begin a settled teardown.
         # Template recovery is legal only immediately before or after
@@ -532,7 +538,7 @@ class Lifecycle:
             extra = dict(round=number, isolation=True) if template else {}
             result = self.take("observed", "grade_trial", side=side, uid=65534, **extra,
                                candidate_sha256=hashlib.sha256(SOURCES[side].encode()).hexdigest())
-            if self.again is not None:
+            if self.again is not None or seeded_cleanup:
                 require("seed" in result)
             if not prior and (template or "seed" in result):
                 # Seeded two-VM recovery can only begin with the first stop
@@ -558,7 +564,7 @@ class Lifecycle:
             for answer in answers:
                 require(type(answer) is str and re.fullmatch(r"0|[1-9][0-9]{0,19}", answer)
                         and int(answer) < 2**64)
-            if seed is not None and self.restart is not None:
+            if seed is not None and (self.restart is not None or seeded_cleanup):
                 # Recovery cannot rerun a trial. Recompute the pinned fixture's
                 # replies independently before accepting the recorded answers.
                 require(answers == [str(sum(v for _, v in case) if side == "left"
@@ -703,28 +709,29 @@ def private(path, directory=False):
         require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_size <= 16 << 20)
 
 
-def _verify(path, *, branch_prefix=False):
+def _verify(path, *, branch_prefix=False, seeded_endpoint=None):
     private(path, directory=True)
     ledger, log = path / "native.sqlite", path / "lab.jsonl"
     private(ledger)
     private(log)
     with ledger.open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        return _snapshot(path, log.read_bytes(), branch_prefix)[:3]
+        return _snapshot(path, log.read_bytes(), branch_prefix, seeded_endpoint=seeded_endpoint)[:3]
 
 
-def _snapshot(path, raw, branch_prefix, endpoint=None):
+def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None):
     ledger = path / "native.sqlite"
+    open_prefix = branch_prefix or seeded_endpoint is not None
     # Closed evidence must have been checkpointed. A killed writer may
     # still have committed events in the WAL, so its reader must use the
     # SQLite snapshot and validate the sidecars before opening it.
-    for suffix in (("-wal", "-shm", "-journal") if branch_prefix else ("-wal", "-journal")):
+    for suffix in (("-wal", "-shm", "-journal") if open_prefix else ("-wal", "-journal")):
         sidecar = path / (ledger.name + suffix)
         if os.path.lexists(sidecar):
             private(sidecar)
-            if not branch_prefix or suffix == "-journal":
+            if not open_prefix or suffix == "-journal":
                 require(sidecar.stat().st_size == 0)
-    uri = ledger.absolute().as_uri() + ("?mode=ro" if branch_prefix else "?mode=ro&immutable=1")
+    uri = ledger.absolute().as_uri() + ("?mode=ro" if open_prefix else "?mode=ro&immutable=1")
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
@@ -735,6 +742,11 @@ def _snapshot(path, raw, branch_prefix, endpoint=None):
         lines = raw[:-1].split(b"\n")
         require(len(lines) <= 1024 and all(0 < len(line) <= 16384 for line in lines))
         events = [parse(line) for line in lines]
+        if seeded_endpoint is not None:
+            require(len(raw) <= 32768 and len(lines) in (15, 18))
+            require(all(_canonical(event) == line for event, line in zip(events, lines, strict=True)))
+            require(db.execute("SELECT policy FROM runs").fetchall()
+                    == [(_native_policy(seeded_endpoint, events[0]["details"]),)])
         # cross_check consumes operation numbers before lifecycle validation.
         # Preserve the original private records from this exact read.
         protocol = [dict(event, details=event["details"].copy()) for event in events]
@@ -744,9 +756,20 @@ def _snapshot(path, raw, branch_prefix, endpoint=None):
         require(type(inventory["empty_reads"]) is int and inventory["empty_reads"] == 2
                 and type(inventory["rules"]) is int and RULES[inventory["build"]] == inventory["rules"])
         restart, again, operations, generations, writers = cross_check(
-            db, lines, protocol, token, branch_prefix=branch_prefix)
+            db, lines, protocol, token, open_prefix=open_prefix,
+            pending_removal=seeded_endpoint is not None and len(lines) == 18)
     lifecycle = Lifecycle(protocol, restart, again)
-    if branch_prefix:
+    if seeded_endpoint is not None:
+        require([seq for seq, _ in writers] == ([1] if len(protocol) == 15 else [1, 16]))
+        lifecycle.exact("observed", "inventory", **inventory)
+        lifecycle.grade(inventory, template=False, seeded_cleanup=True)
+        require(all(rid.isascii() and " " not in rid for rid in lifecycle.used))
+        if len(protocol) == 18:
+            right = lifecycle.machines["graderight"]
+            lifecycle.remove("stop", machine=right)
+            lifecycle.exact("intent", "remove_machine", machine=right)
+        require(lifecycle.index == len(protocol))
+    elif branch_prefix:
         if len(protocol) == 73:
             require([seq for seq, _ in writers] == [1, 69])
         else:
@@ -767,6 +790,17 @@ def _snapshot(path, raw, branch_prefix, endpoint=None):
     return counts, events, writers, raw
 
 
+def _canonical(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False,
+                      sort_keys=True, separators=(",", ":")).encode()
+
+
+def _native_policy(endpoint, inventory):
+    require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
+    policy = _canonical(["native-v1", endpoint, inventory["build"], inventory["rules"], IMAGE])
+    return hashlib.sha256(policy).digest()
+
+
 def _inspection_bytes(db, raw, endpoint):
     """Complete only an exact byte prefix of the first committed file check."""
     [(last,)] = db.execute("SELECT record FROM native_events WHERE seq=69 AND generation=1")
@@ -777,16 +811,9 @@ def _inspection_bytes(db, raw, endpoint):
     complete = b"\n".join(lines) + b"\n"
     require(len(complete) <= 32768)
 
-    def canonical(value):
-        return json.dumps(value, ensure_ascii=False, allow_nan=False,
-                          sort_keys=True, separators=(",", ":")).encode()
-
-    require(all(canonical(parse(line)) == line for line in lines))
-    first = parse(lines[0])["details"]
-    require((first["build"], first["rules"]) == ("8c7846ee18fee6db", 10))
-    policy = canonical(["native-v1", endpoint, first["build"], first["rules"], IMAGE])
-    require(db.execute("SELECT policy,generation FROM runs").fetchall()
-            == [(hashlib.sha256(policy).digest(), 1)])
+    require(all(_canonical(parse(line)) == line for line in lines))
+    policy = _native_policy(endpoint, parse(lines[0])["details"])
+    require(db.execute("SELECT policy,generation FROM runs").fetchall() == [(policy, 1)])
     return complete
 
 
@@ -855,6 +882,17 @@ def inspection_projection(path, endpoint, validate, observe, *, repair, interrup
             return len(missing)
         except sqlite3.Error:
             raise ValueError("invalid inspection ledger") from None
+
+
+def seeded_cleanup_snapshot(path: Path, endpoint: str) -> tuple[list, int, list[tuple[int, int]]]:
+    """Verify two seeded trials and an optional outstanding right VM removal."""
+    try:
+        require(type(endpoint) is str and endpoint)
+        counts, rows, writers = _verify(Path(path), seeded_endpoint=endpoint)
+        require(counts["generations"] < 2**63 - 1)
+        return rows, counts["generations"], writers
+    except (OSError, sqlite3.Error, LookupError, ValueError, TypeError, RecursionError, OverflowError):
+        raise ValueError("seeded cleanup verification failed") from None
 
 
 def verify_branch_prefix(path: Path) -> list:

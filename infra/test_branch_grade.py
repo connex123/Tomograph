@@ -135,8 +135,10 @@ def check_pins(rows, expected):
     require((plan["worker_sha256"], plan["scanner_sha256"]) == expected, "wrong artifacts")
 
 
-def collect_grade(work):
+def collect_grade(work, snapshot=None):
     counts, rows, writers = ledger.verify_writers(work)
+    if snapshot is not None:
+        check_continuation(snapshot, rows, writers)
     if counts["generations"] > 1:
         require(counts == dict(GRADE, generations=counts["generations"]), "wrong cleanup schedule")
         report = work/"report.json"
@@ -154,7 +156,7 @@ def check_continuation(snapshot, rows, writers):
     prefix, fence, prior = snapshot
     require(bench.compact(rows[:len(prefix)]) == bench.compact(prefix)
             and writers == prior + [(len(prefix) + 1, fence + 1)],
-            "capture evidence changed or unexpected writer generation")
+            "evidence changed or unexpected writer generation")
 
 
 def collect_arm(work, secret, expected, snapshot=None):
@@ -330,8 +332,8 @@ def replay(bundle, grader, challenges=None, expected=None):
     return summary
 
 
-def publish_bundle(job, arms, grader):
-    grade, recovery = collect_grade(job/"grade")
+def publish_bundle(job, arms, grader, snapshot=None):
+    grade, recovery = collect_grade(job/"grade", snapshot)
     bundle = dict(schema=SCHEMA, positive=arms[0], negative=arms[1], grade=grade,
                   summary=evaluate(*arms, grade, grader, recovery))
     if recovery:
@@ -341,9 +343,10 @@ def publish_bundle(job, arms, grader):
     return bundle
 
 
-def recover(args, challenges, driver=None, *, disconnect=False):
+def recover(args, challenges, driver=None, *, disconnect=False, check_only=False):
     """Offline unless the operator explicitly requests active cleanup."""
-    require(not disconnect or driver is not None, "missing live driver")
+    require(not (disconnect and check_only), "cannot interrupt a grade check")
+    require(not (disconnect or check_only) or driver is not None, "missing live driver")
     require(re.fullmatch(r"branch-[a-z0-9_]{8}", args.recover), "invalid branch job")
     expected = pins(args)
     root = args.root.resolve(strict=True)
@@ -351,7 +354,7 @@ def recover(args, challenges, driver=None, *, disconnect=False):
     job = root/args.recover
     lock_path = root/"native.lock"
     live.private(lock_path)
-    with lock_path.open("rb") as lock:
+    with branch_capture.private_open(lock_path, "rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         live.private(job, directory=True)
         arms = []
@@ -364,12 +367,15 @@ def recover(args, challenges, driver=None, *, disconnect=False):
         require(stat.S_IMODE(request.stat().st_mode) == 0o400
                 and request.read_bytes() == bench.compact(bench.request(handoff, SEED)),
                 "grade request mismatch")
+        snapshot = None
         if driver is not None:
-            branch_cleanup.reconcile(job, driver, lock, live.cli_env(), args.grader, handoff, SEED,
-                                     disconnect=disconnect)
+            snapshot = branch_cleanup.reconcile(job, driver, lock, live.cli_env(), args.grader, handoff, SEED,
+                                                disconnect=disconnect, check_only=check_only)
+            if check_only:
+                return snapshot
             if disconnect:
                 return dict(schema="tomo.branch-removal-pending.v1", published=False)
-        return publish_bundle(job, arms, args.grader)
+        return publish_bundle(job, arms, args.grader, snapshot)
 
 
 def verified_prefix(path, secret, expected, name):
@@ -559,7 +565,7 @@ def main():
     parser.add_argument("--repair-inspection-log", action="store_true",
                         help="append only missing bytes of committed first scan event 69, then stop")
     parser.add_argument("--check-only", action="store_true",
-                        help="verify pending capture evidence and CLI inventory without starting a driver")
+                        help="verify pending capture or grading evidence and CLI inventory without starting a driver")
     parser.add_argument("--refuse-inspection", action="store_true",
                         help="fault drill refusing the first inspection restart, leaving resources running")
     parser.add_argument("--retire-inspector", action="store_true",
@@ -598,8 +604,9 @@ def main():
         parser.error("--retire-inspector requires --resume-capture without --check-only or --refuse-inspection")
     if args.refuse_inspection and (not args.resume_capture or args.check_only or interrupt):
         parser.error("--refuse-inspection requires --resume-capture without check or interruption flags")
-    if args.check_only and (not args.resume_capture or interrupt):
-        parser.error("--check-only requires --resume-capture without interruption flags")
+    if args.check_only and (not (args.resume_capture or args.resume_grade)
+                            or interrupt or args.disconnect_removal):
+        parser.error("--check-only requires capture or grade resume without interruption flags")
     if args.resume_capture is not None or interrupt:
         if not args.live_disposable or not args.review_stdin or args.interrupt_grade:
             parser.error("capture recovery requires --live-disposable and --review-stdin without --interrupt-grade")
@@ -639,7 +646,7 @@ def main():
         result = replay(bundle, args.grader, challenges, expected)
     elif args.recover is not None:
         result = recover(args, challenges, args.driver.resolve(strict=True) if args.driver else None,
-                         disconnect=args.disconnect_removal)
+                         disconnect=args.disconnect_removal, check_only=args.check_only)
     else:
         result = run(args, challenges or (os.urandom(32), os.urandom(32)))
     print(bench.compact(result).decode())

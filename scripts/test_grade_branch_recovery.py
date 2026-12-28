@@ -1,14 +1,17 @@
 """Recover reviewer-challenged grading jobs and their publications."""
 from argparse import Namespace
+from contextlib import closing
 import fcntl
 import json
 import signal
+import sqlite3
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from infra import test_branch_grade as branch
+from infra.test_live_crash import Inventory
 import test_check_native_ledger as fixtures
 from test_grade_flow import CLI, record
 
@@ -118,17 +121,180 @@ class BranchRecovery(unittest.TestCase):
             with self.subTest(name=name):
                 self.refused(recover=name)
 
+    def write_grade(self, events, *, again=None):
+        fixtures.write_fixture(self.work, self.trials[:events], restart=16 if events >= 16 else None,
+                               again=again, endpoint="http://lab:7400")
+
     def interrupted(self):
         self.digest = json.loads(self.request.read_bytes())["handoff_sha256"]
         self.work = self.job/"grade"
         (self.work/"report.json").write_bytes(b"")
         self.trials = fixtures.grade_inspection(self.digest, branch.SEED)
-        fixtures.write_fixture(self.work, self.trials[:15])
+        self.write_grade(15)
         self.env = dict(VIRTAX_API="lab")
         attempt = branch.branch_cleanup.identity(self.job, self.request.read_bytes(), CLI, CLI, self.env)
         branch.live.publish(self.job, "attempt.json", attempt)
         self.retained = dict(machine=["machine-left", "machine-right"], disk=["disk-left", "disk-right"],
                              point=[], network=[])
+
+    def test_check_grade_before_and_after_lost_removal_preserves_evidence(self):
+        self.interrupted()
+        reduced = dict(self.retained, machine=["machine-left"])
+        for count, fence, reads in ((15, 1, [self.retained]*2), (18, 2, [self.retained, reduced, reduced])):
+            self.write_grade(count)
+            before = {p: p.read_bytes() for p in self.work.iterdir()}
+            with self.subTest(events=count), patch.object(branch.live, "cli_env", return_value=self.env), \
+                 patch.object(branch.live, "inventory", side_effect=reads) as inventory, \
+                 patch("time.sleep"), patch.object(branch.branch_cleanup, "subprocess") as process:
+                result = branch.recover(self.args, self.challenges, CLI, check_only=True)
+                self.assertEqual(result["events"], count)
+                self.assertEqual(result["generation"], fence)
+                self.assertEqual(result["next_generation"], fence + 1)
+                self.assertIs(result["pending_removal"], count == 18)
+                self.assertEqual(result["inventory_reads"], len(reads))
+                self.assertEqual(inventory.call_count, len(reads))
+                self.assertIs(result["published"], False)
+                process.run.assert_not_called()
+                self.assertFalse(self.output.exists())
+                self.assertEqual({p: p.read_bytes() for p in self.work.iterdir()}, before)
+
+    def test_check_pending_removal_reads_fence_after_no_event_retry(self):
+        self.interrupted()
+        self.write_grade(18)
+        with closing(sqlite3.connect(self.work/"native.sqlite")) as db:
+            db.execute("UPDATE runs SET generation=3")
+            db.commit()
+        reduced = dict(self.retained, machine=["machine-left"])
+        with patch.object(branch.live, "cli_env", return_value=self.env), \
+             patch.object(branch.live, "inventory", side_effect=[reduced]*2), \
+             patch.object(branch.branch_cleanup, "subprocess") as process:
+            result = branch.recover(self.args, self.challenges, CLI, check_only=True)
+            self.assertEqual((result["generation"], result["next_generation"]), (3, 4))
+            process.run.assert_not_called()
+            self.assertFalse(self.output.exists())
+
+    def test_pending_removal_requires_original_dispatch_before_inventory(self):
+        self.interrupted()
+        for sql in ("DELETE FROM outbox WHERE seq=(SELECT MAX(seq) FROM outbox)",
+                    "UPDATE outbox SET generation=1 WHERE seq=(SELECT MAX(seq) FROM outbox)",
+                    "UPDATE commands SET state='pending' WHERE request='native/18/remove_machine'",
+                    "UPDATE runs SET policy=zeroblob(32)"):
+            self.write_grade(18)
+            with closing(sqlite3.connect(self.work/"native.sqlite")) as db:
+                self.assertEqual(db.execute(sql).rowcount, 1)
+                db.commit()
+            with self.subTest(query=sql), patch.object(branch.live, "cli_env", return_value=self.env), \
+                 patch.object(branch.live, "inventory") as inventory, \
+                 patch.object(branch.branch_cleanup, "subprocess") as process:
+                with self.assertRaises((RuntimeError, ValueError)):
+                    branch.recover(self.args, self.challenges, CLI)
+                inventory.assert_not_called()
+                process.run.assert_not_called()
+                self.assertFalse(self.output.exists())
+
+    def test_pending_removal_rechecks_fence_after_inventory(self):
+        self.interrupted()
+        reduced = dict(self.retained, machine=["machine-left"])
+        for check_only in (False, True):
+            self.write_grade(18)
+            reads = 0
+
+            def advance(env):
+                nonlocal reads
+                reads += 1
+                if reads == 2:
+                    with closing(sqlite3.connect(self.work/"native.sqlite")) as db:
+                        db.execute("UPDATE runs SET generation=generation+1")
+                        db.commit()
+                return reduced
+
+            with self.subTest(check_only=check_only), patch.object(branch.live, "cli_env", return_value=self.env), \
+                 patch.object(branch.live, "inventory", side_effect=advance), \
+                 patch.object(branch.branch_cleanup, "subprocess") as process:
+                with self.assertRaises((RuntimeError, ValueError)):
+                    branch.recover(self.args, self.challenges, CLI, check_only=check_only)
+                self.assertEqual(reads, 2)
+                process.run.assert_not_called()
+                self.assertFalse(self.output.exists())
+
+    def test_cleanup_cannot_publish_a_different_writer_than_admitted(self):
+        self.interrupted()
+        self.write_grade(18)
+        reduced = dict(self.retained, machine=["machine-left"])
+
+        def skipped_fence(command, **kwargs):
+            self.assertEqual(command[1], "--resume-seeded-cleanup")
+            self.trials[18]["details"].update(recovered=True, absent_reads=2)
+            self.write_grade(28, again=19)
+            with closing(sqlite3.connect(self.work/"native.sqlite")) as db:
+                for table in ("runs", "native_events", "outbox"):
+                    db.execute(f"UPDATE {table} SET generation=4 WHERE generation=3")
+                db.commit()
+            return Namespace(stdout=branch.live._encode(dict(schema="tomo.grade-cleanup.v1",
+                                                             cut=15, inventory_empty=True)))
+
+        with patch.object(branch.live, "cli_env", return_value=self.env), \
+             patch.object(branch.live, "inventory", side_effect=[reduced]*2 + [{}, {}]), \
+             patch.object(branch.branch_cleanup, "subprocess") as process:
+            process.run.side_effect = skipped_fence
+            with self.assertRaisesRegex(RuntimeError, "unexpected writer generation"):
+                branch.recover(self.args, self.challenges, CLI)
+            process.run.assert_called_once()
+            self.assertFalse(self.output.exists())
+
+    def test_pending_removal_checks_phase_through_delayed_absence(self):
+        self.interrupted()
+        self.write_grade(18)
+
+        def listing(left, right=None):
+            view = Inventory()
+            view.update(self.retained)
+            if right is None:
+                view["machine"] = ["machine-left"]
+            else:
+                view.machine_phases["machine-right"] = right
+            view.machine_phases["machine-left"] = left
+            return view
+
+        running = listing("running")
+        stopped = listing("stopped")
+        prior = listing("running", "stopped")
+        hidden = dict(running)
+        cases = {
+            "changed": [running, stopped],
+            "stopped": [stopped, stopped],
+            "visibility lost": [running, hidden],
+            "early stopped": [listing("stopped", "stopped"), running, running],
+            "unconfirmed stop": [listing("running", "running"), running, running],
+            "visibility changed during delay": [prior, hidden, hidden],
+        }
+        for reason, reads in cases.items():
+            with self.subTest(reason=reason), patch.object(branch.live, "cli_env", return_value=self.env), \
+                 patch.object(branch.live, "inventory", side_effect=reads), patch("time.sleep"), \
+                 patch.object(branch.branch_cleanup, "subprocess") as process:
+                with self.assertRaises(RuntimeError):
+                    branch.recover(self.args, self.challenges, CLI)
+                process.run.assert_not_called()
+                self.assertFalse(self.output.exists())
+        with patch.object(branch.live, "cli_env", return_value=self.env), \
+             patch.object(branch.live, "inventory", side_effect=[prior, running, running]), \
+             patch("time.sleep"), patch.object(branch.branch_cleanup, "subprocess") as process:
+            result = branch.recover(self.args, self.challenges, CLI, check_only=True)
+            self.assertEqual(result["inventory_reads"], 3)
+            process.run.assert_not_called()
+            self.assertFalse(self.output.exists())
+
+    def test_check_pending_removal_refuses_reappearance(self):
+        self.interrupted()
+        self.write_grade(18)
+        reduced = dict(self.retained, machine=["machine-left"])
+        with patch.object(branch.live, "cli_env", return_value=self.env), \
+             patch.object(branch.live, "inventory", side_effect=[reduced, self.retained]), \
+             patch.object(branch.branch_cleanup, "subprocess") as process:
+            with self.assertRaisesRegex(RuntimeError, "inventory mismatch"):
+                branch.recover(self.args, self.challenges, CLI, check_only=True)
+            process.run.assert_not_called()
+            self.assertFalse(self.output.exists())
 
     def test_active_cleanup_and_offline_retry(self):
         self.interrupted()
@@ -137,7 +303,7 @@ class BranchRecovery(unittest.TestCase):
             self.assertEqual(command, [CLI, "--recover-seeded-grade"])
             self.assertEqual(json.loads(kwargs["input"]), dict(token=fixtures.TOKEN,
                              seed=branch.SEED, handoff_sha256=self.digest))
-            fixtures.write_fixture(self.work, self.trials, restart=16)
+            self.write_grade(28)
             return Namespace(stdout=branch.live._encode(dict(schema="tomo.grade-cleanup.v1",
                                                              cut=15, inventory_empty=True)))
 
@@ -168,7 +334,7 @@ class BranchRecovery(unittest.TestCase):
 
     def test_incomplete_grade_never_reaches_provider(self):
         self.interrupted()
-        fixtures.write_fixture(self.work, self.trials[:14])
+        self.write_grade(14)
         with patch.object(branch.live, "cli_env", return_value=self.env), \
              patch.object(branch.branch_cleanup, "subprocess") as process:
             with self.assertRaises(RuntimeError):
@@ -184,10 +350,10 @@ class BranchRecovery(unittest.TestCase):
         def driver(command, **kwargs):
             commands.append(command[1])
             if len(commands) == 1:
-                fixtures.write_fixture(self.work, self.trials[:18], restart=16)
+                self.write_grade(18)
                 return Namespace(returncode=-signal.SIGKILL, stdout=b"")
             self.trials[18]["details"].update(recovered=True, absent_reads=2)
-            fixtures.write_fixture(self.work, self.trials, restart=16, again=19)
+            self.write_grade(28, again=19)
             return Namespace(stdout=branch.live._encode(dict(schema="tomo.grade-cleanup.v1",
                                                              cut=15, inventory_empty=True)))
 
@@ -216,7 +382,7 @@ class BranchRecovery(unittest.TestCase):
 
     def test_uncertain_removal_never_reissues(self):
         self.interrupted()
-        fixtures.write_fixture(self.work, self.trials[:18], restart=16)
+        self.write_grade(18)
         reduced = dict(self.retained, machine=["machine-left"])
         for reads in ([self.retained]*5, [reduced, self.retained],
                       [dict(reduced, machine=["machine-right"])], [dict(reduced, disk=[])]):
@@ -231,7 +397,7 @@ class BranchRecovery(unittest.TestCase):
     def test_changed_pending_target_refused_before_inventory(self):
         self.interrupted()
         self.trials[17]["details"]["machine"] = "machine-left"
-        fixtures.write_fixture(self.work, self.trials[:18], restart=16)
+        self.write_grade(18)
         with patch.object(branch.live, "cli_env", return_value=self.env), \
              patch.object(branch.branch_cleanup, "subprocess") as process:
             with self.assertRaisesRegex(RuntimeError, "wrong pending removal"):

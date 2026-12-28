@@ -389,7 +389,7 @@ pub async fn recover(mode: RecoveryMode) -> Result<Value> {
         let expected: Recovery = recovery_request()?;
         (expected.token, expected.handoff_sha256, None)
     };
-    let receipts = super::receipts::Receipts::open(32768)?;
+    let mut receipts = super::receipts::Receipts::open(32768)?;
     let resume = mode == RecoveryMode::ResumeSeeded;
     let state = if resume {
         super::grade_recovery::parse_seeded_cleanup(
@@ -401,6 +401,11 @@ pub async fn recover(mode: RecoveryMode) -> Result<Value> {
     } else {
         super::grade_recovery::parse(&receipts.text, &token, &handoff, seed)?
     };
+    // A killed writer may have appended its last whole line without syncing.
+    // Both seeded paths must sync the original descriptor before taking a fence.
+    if seed.is_some() {
+        receipts.sync_verified_prefix()?;
+    }
     let mut lab = timeout(Duration::from_secs(90), async {
         if resume {
             Lab::resume_seeded_cleanup(&state, receipts).await
@@ -410,6 +415,9 @@ pub async fn recover(mode: RecoveryMode) -> Result<Value> {
     })
     .await
     .map_err(|_| "grading reconciliation deadline")??;
+    if seed.is_some() {
+        lab.bind_seeded_graders(&state)?;
+    }
     if mode == RecoveryMode::DisconnectSeeded {
         timeout(Duration::from_secs(240), lab.disconnect_seeded_removal())
             .await

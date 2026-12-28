@@ -62,6 +62,7 @@ pub(super) struct OwnedMachine {
     id: String,
     boot: String,
     attachments: Option<(Inspector, [String; 2])>,
+    seeded_role: Option<&'static str>,
 }
 
 enum StopPolicy {
@@ -78,6 +79,7 @@ impl OwnedMachine {
         Self {
             id: id.into(),
             boot: boot.into(),
+            seeded_role: None,
             attachments: None,
         }
     }
@@ -90,11 +92,17 @@ impl OwnedMachine {
         Self {
             id: id.into(),
             boot: boot.into(),
+            seeded_role: None,
             attachments: Some((Inspector::First, [left.into(), right.into()])),
         }
     }
 
     pub(super) fn confirms(&self, m: &virtax::Machine, token: &str) -> bool {
+        if let Some(role) = self.seeded_role
+            && !super::grade_inspect::matches_grader(m, token, role, &self.boot)
+        {
+            return false;
+        }
         if let Some((round, _)) = &self.attachments {
             let role = round.roles()[0];
             if m.shape.kind != virtax::Kind::Oci
@@ -109,6 +117,11 @@ impl OwnedMachine {
             }
         }
         self.confirms_blocks(m.id.as_str(), m.shape.devices.len(), m.shape.blocks())
+    }
+
+    fn seeded_phase(&self, phase: Phase, wanted: Phase, assigned: bool, expected: Phase) -> bool {
+        self.seeded_role.is_none()
+            || (phase == expected && wanted == expected && assigned == (expected == Phase::Running))
     }
 
     fn confirms_blocks<'a>(
@@ -1146,6 +1159,19 @@ impl Lab {
         self.disconnect_second_removal().await
     }
 
+    pub(super) fn bind_seeded_graders(&mut self, state: &super::grade_recovery::State) -> R<()> {
+        if state.cut != 15 || !matches!(self.machines.len(), 1 | 2) {
+            return Err("unexpected seeded machine count".into());
+        }
+        for (index, machine) in self.machines.iter_mut().enumerate() {
+            if !machine.matches(&state.machines[index], Some(&state.disks[index])) {
+                return Err("seeded grading identity mismatch".into());
+            }
+            machine.seeded_role = Some(super::grade_inspect::ROLES[index]);
+        }
+        Ok(())
+    }
+
     pub(super) async fn disconnect_seeded_removal(&mut self) -> R<()> {
         if !cfg!(feature = "fault-drills")
             || self.closed
@@ -1948,6 +1974,7 @@ impl Lab {
         let owned = OwnedMachine {
             id: id.clone(),
             boot: boot.id.to_string(),
+            seeded_role: None,
             attachments: Some((round, [left.id.to_string(), right.id.to_string()])),
         };
         self.machines.push(owned.clone());
@@ -2282,7 +2309,9 @@ impl Lab {
         let id = owned.id.as_str();
         let handle = self.client.machine(id);
         let now = sdk("inspect machine", handle.get()).await?;
-        if !owned.confirms(&now, &self.token) {
+        if !owned.confirms(&now, &self.token)
+            || !owned.seeded_phase(now.phase, now.wanted, now.on.is_some(), Phase::Running)
+        {
             return Err("machine identity or boot receipt changed".into());
         }
         if matches!(policy, StopPolicy::RequireRunning)
@@ -2296,7 +2325,11 @@ impl Lab {
             }
             self.record("intent", "stop", json!({"machine":id}))?;
             let arrival = sdk("stop", handle.stop().force().wait()).await?;
-            if !matches!(arrival,Arrival::Arrived(ref m) if owned.confirms(m,&self.token) && m.phase==Phase::Stopped && m.wanted==Phase::Stopped)
+            if !matches!(arrival, Arrival::Arrived(ref m)
+                if owned.confirms(m, &self.token)
+                    && m.phase == Phase::Stopped
+                    && m.wanted == Phase::Stopped
+                    && owned.seeded_phase(m.phase, m.wanted, m.on.is_some(), Phase::Stopped))
             {
                 return Err("stop unconfirmed".into());
             }
@@ -2415,6 +2448,27 @@ impl Lab {
 #[cfg(test)]
 mod tests {
     use super::{OwnedMachine, Removal, endpoint, ordered_cleanup, valid_branch};
+
+    #[test]
+    fn seeded_grader_requires_active_worker_before_stop_and_release_before_remove() {
+        use virtax::Phase::{Running, Stopped};
+        let mut machine = OwnedMachine::new("grader", "boot");
+        machine.seeded_role = Some("gradeleft");
+        for current in [Running, Stopped] {
+            for wanted in [Running, Stopped] {
+                for assigned in [true, false] {
+                    assert_eq!(
+                        machine.seeded_phase(current, wanted, assigned, Running),
+                        current == Running && wanted == Running && assigned
+                    );
+                    assert_eq!(
+                        machine.seeded_phase(current, wanted, assigned, Stopped),
+                        current == Stopped && wanted == Stopped && !assigned
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn unverified_capture_blocks_the_entire_cleanup_plan() {
@@ -2611,6 +2665,7 @@ mod tests {
         machines.push(OwnedMachine {
             id: "m1".into(),
             boot: "boot1".into(),
+            seeded_role: None,
             attachments: Some((First, ["d1".into(), "d2".into()])),
         });
         disks.extend(["boot1".into(), "d1".into(), "d2".into()]);
