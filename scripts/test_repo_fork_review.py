@@ -108,3 +108,108 @@ class RepositoryFork(unittest.TestCase):
         self.recording.write_bytes(source.read_bytes() + b" ")
         with self.assertRaisesRegex(RuntimeError, "digest mismatch"):
             operator.replay(self.recording, digest=operator.PIN)
+
+
+class InspectedFork(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.binary = Path(sys.executable).resolve()
+        self.scanner = self.root/"tomo-scan"
+        self.scanner.write_bytes(b"scanner"*10)
+        (self.root/"alias").hardlink_to(self.scanner)
+        self.pin = operator.live._digest(self.scanner.read_bytes())
+        self.out = self.root/"result.json"
+        self.calls = []
+
+    def driver(self, root, lock, env, command, payload=None, *, work):
+        self.calls.append(command[1])
+        with (root/"native.lock").open("rb") as probe, self.assertRaises(BlockingIOError):
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if command[1] == "--inspect-repo-fork":
+            self.assertEqual(command, [self.binary, "--inspect-repo-fork", self.scanner, self.pin])
+            self.assertIsNone(payload)
+            rows = fixtures.repo_inspected()
+            scans = operator.branch.details(rows, "file_check")
+            for scan in scans:
+                scan["scanner_sha256"] = self.pin
+            fixtures.write_fixture(work, rows)
+            trials = operator.trials(rows)
+            report = dict(schema="tomo.repo-fork.v1", inventory_empty=True, trials=trials, inspections=scans)
+            history = operator.compact(operator.branch.public_rows(rows))
+            self.expected = dict(handoff_sha256=operator.live._digest(history),
+                                 left=trials[0]["source_sha256"], right=trials[1]["source_sha256"])
+        else:
+            self.assertEqual(command, [self.binary, "--grade-repo-fork"])
+            self.assertEqual(payload, operator.compact(self.expected))
+            with patch.object(fixtures, "TOKEN", "7"*32):
+                rows = fixtures.repo_graded(self.expected["handoff_sha256"])
+                fixtures.write_fixture(work, rows)
+            report = dict(schema="tomo.repo-grade.v1", inventory_empty=True,
+                          trials=operator.trials(rows, "repo_grade"))
+        operator.live.publish(work, "report.json", operator.compact(report))
+
+    def run_lab(self, driver=None):
+        env = dict(VIRTAX_API="lab", VIRTAX_API_KEY="mock")
+        with patch.object(operator.live, "cli_env", return_value=env), \
+                patch.object(operator.live, "execute", side_effect=driver or self.driver):
+            return operator.capture(self.root, self.binary, self.scanner, self.pin)
+
+    def test_replay_two_fresh_grades(self):
+        bundle = self.run_lab()
+        self.assertEqual(self.calls, ["--inspect-repo-fork", "--grade-repo-fork"])
+        self.assertEqual(bundle["schema"], "tomo.repo-fork.recording.v2")
+        [published] = self.root.glob("repo-fork-*/bundle.json")
+        self.assertEqual(json.loads(published.read_bytes()), bundle)
+        for value in (b"vm-repo", b"machine-right", fixtures.TOKEN.encode(), b"7"*32):
+            self.assertNotIn(value, published.read_bytes())
+        summary = operator.replay(published, scanner_pin=self.pin)
+        self.assertEqual([summary[k] for k in ("events", "operations", "machines", "points", "disks",
+                                              "inspections", "clean_original", "clean_repair")],
+                         [144, 54, 8, 3, 12, 2, 6, 8])
+        self.assertEqual(summary["handoff_sha256"], self.expected["handoff_sha256"])
+        with self.assertRaises(RuntimeError):
+            operator.replay(published, scanner_pin="aa"*32)
+
+    def test_wrong_binary_stops_before_dispatch(self):
+        self.scanner.write_bytes(b"changed"*10)
+        with self.assertRaisesRegex(RuntimeError, "scanner digest"):
+            self.run_lab()
+        self.assertFalse(self.calls)
+
+    def test_wrong_scan_report_blocks_grade(self):
+        def invalid(*args, work, **kwargs):
+            self.driver(*args, work=work, **kwargs)
+            path = work/"report.json"
+            report = json.loads(path.read_bytes())
+            report["inspections"][0]["scanner_sha256"] = "1"*64
+            path.chmod(0o600)
+            path.write_bytes(operator.compact(report))
+
+        with self.assertRaisesRegex(RuntimeError, "driver report"):
+            self.run_lab(invalid)
+        self.assertEqual(self.calls, ["--inspect-repo-fork"])
+        self.assertFalse(list(self.root.glob("repo-fork-*/bundle.json")))
+
+    def test_public_journals_must_be_linked(self):
+        original = self.run_lab()
+        for change in ("history", "grade", "identity", "summary", "downgrade", "missing"):
+            bundle = deepcopy(original)
+            if change == "history":
+                bundle["rows"][-1]["elapsed_us"] += 1
+            elif change == "grade":
+                for row in operator.branch.details(bundle["grade"], "repo_grade"):
+                    row["handoff_sha256"] = "a"*64
+            elif change == "identity":
+                for i in (0, -1):
+                    bundle["grade"][i]["details"]["run_token"] = bundle["rows"][0]["details"]["run_token"]
+            elif change == "summary":
+                bundle["summary"]["clean_original"] = 8
+            elif change == "downgrade":
+                bundle["schema"] = operator.SCHEMA
+            else:
+                del bundle["grade"]
+            self.out.write_bytes(operator.compact(bundle))
+            with self.subTest(change=change), self.assertRaises((RuntimeError, ValueError)):
+                operator.replay(self.out)

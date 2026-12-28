@@ -25,6 +25,7 @@ mod receipts;
 mod recovery;
 mod reject_inspect;
 mod repo_fork;
+mod repo_scan;
 mod storage_probe;
 mod submission;
 mod template_recovery;
@@ -209,7 +210,13 @@ async fn main() -> ExitCode {
     let result = if let Some(n) = batch(&args) {
         run(n).await
     } else if args == ["--live-repo-fork"] {
-        repo_fork::run().await
+        repo_fork::run(repo_fork::Mode::Baseline).await
+    } else if let [flag, path, pin] = args.as_slice()
+        && flag == "--inspect-repo-fork"
+    {
+        repo_fork::inspect(path, pin).await
+    } else if args == ["--grade-repo-fork"] {
+        repo_fork::grade().await
     } else if let [flag, worker, pin, scanner, scan_pin] = args.as_slice()
         && let Some((mode, tamper)) = branch::mode(flag)
     {

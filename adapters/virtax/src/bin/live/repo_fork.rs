@@ -7,8 +7,9 @@ use tokio::time::timeout;
 use virtax::Exec;
 
 const BOOTSTRAP: &str = include_str!("repo_bootstrap.py");
-const ORIGINAL: &str = "32a37e70a3f5dfbd48f8eefbb717bfc1a553b783d78269f482724e5e651b9a87";
-const REPAIR: &str = "e62ff530afb595adb727a5eb3b63d406e984de8ac0a9a55b91fdf2711ee1a169";
+pub(super) const ORIGINAL: &str =
+    "32a37e70a3f5dfbd48f8eefbb717bfc1a553b783d78269f482724e5e651b9a87";
+pub(super) const REPAIR: &str = "e62ff530afb595adb727a5eb3b63d406e984de8ac0a9a55b91fdf2711ee1a169";
 const TAMPER: &str = "bc9effdcc101725cd2b19bbd77cd0a2151ed2aa828286776eaa8c084fec4561c";
 
 fn payload() -> Vec<u8> {
@@ -33,12 +34,12 @@ fn payload() -> Vec<u8> {
 
 fn checked(raw: &[u8], action: &str) -> Result<Value> {
     let (hash, passed, failed) = match action {
-        "baseline" | "prepare" => (
+        "baseline" | "prepare" | "repoleft" => (
             ORIGINAL,
             json!(6),
             json!({"partial_index":"accepted","orphan_index":"UnboundLocalError"}),
         ),
-        "repair" => (REPAIR, json!(8), json!({})),
+        "repair" | "reporight" => (REPAIR, json!(8), json!({})),
         "tamper" => (TAMPER, Value::Null, Value::Null),
         _ => return Err("unknown repository action".into()),
     };
@@ -52,6 +53,7 @@ fn checked(raw: &[u8], action: &str) -> Result<Value> {
 struct Workload {
     digest: String,
     trials: Vec<Value>,
+    handoff: Option<String>,
 }
 
 impl Workload {
@@ -78,13 +80,63 @@ impl Workload {
             .map_err(|e| format!("repository {role} {action}: {e}"))?;
         let mut trial = checked(&raw, action)?;
         trial["role"] = json!(role);
+        let event = if let Some(digest) = &self.handoff {
+            trial
+                .as_object_mut()
+                .ok_or("invalid grade")?
+                .remove("action");
+            trial["handoff_sha256"] = json!(digest);
+            "repo_grade"
+        } else {
+            "repo_trial"
+        };
         self.trials.push(trial.clone());
         trial["machine"] = json!(machine);
-        lab.record("observed", "repo_trial", trial)
+        lab.record("observed", event, trial)
     }
 }
 
-async fn experiment(lab: &mut Lab) -> Result<Vec<Value>> {
+pub(super) enum Mode {
+    Baseline,
+    Inspect(Vec<u8>),
+    Grade(String),
+}
+
+pub(super) async fn inspect(path: &str, pin: &str) -> Result<Value> {
+    run(Mode::Inspect(super::worker::load(path, pin)?)).await
+}
+
+fn handoff(raw: &[u8]) -> Result<String> {
+    let request: Value = serde_json::from_slice(raw).map_err(|_| "invalid repository handoff")?;
+    let hash = request["handoff_sha256"]
+        .as_str()
+        .ok_or("missing handoff digest")?;
+    if hash.len() != 64
+        || !hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || raw
+            != json!({"handoff_sha256":hash,"left":ORIGINAL,"right":REPAIR})
+                .to_string()
+                .as_bytes()
+    {
+        return Err("wrong inspected repository sources".into());
+    }
+    Ok(hash.into())
+}
+
+pub(super) async fn grade() -> Result<Value> {
+    use std::io::Read;
+    let mut raw = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(513)
+        .read_to_end(&mut raw)
+        .map_err(|_| "repository request unavailable")?;
+    run(Mode::Grade(handoff(&raw)?)).await
+}
+
+async fn experiment(lab: &mut Lab, mode: Mode) -> Result<Value> {
     let input = payload();
     if input.len() > 131072 {
         return Err("repository payload too large".into());
@@ -92,7 +144,16 @@ async fn experiment(lab: &mut Lab) -> Result<Vec<Value>> {
     let mut work = Workload {
         digest: format!("{:x}", Sha256::digest(&input)),
         trials: vec![],
+        handoff: None,
     };
+    if let Mode::Grade(digest) = mode {
+        work.handoff = Some(digest);
+        for role in ["repoleft", "reporight"] {
+            let machine = lab.repo_grader(role).await?;
+            work.trial(lab, &machine, role, role, input.clone()).await?;
+        }
+        return Ok(json!({"schema":"tomo.repo-grade.v1","trials":work.trials}));
+    }
     let parent = lab.repo_parent().await?;
     work.trial(lab, &parent, "repo", "prepare", input).await?;
     lab.capture(&parent).await?;
@@ -103,27 +164,40 @@ async fn experiment(lab: &mut Lab) -> Result<Vec<Value>> {
     work.trial(lab, &parent, "repo", "baseline", vec![]).await?;
     let d = lab.child("D", true, "").await?;
     work.trial(lab, &d, "d", "tamper", vec![]).await?;
-    Ok(work.trials)
+    let mut result = json!({"schema":"tomo.repo-fork.v1","trials":work.trials});
+    if let Mode::Inspect(scanner) = mode {
+        result["inspections"] = super::repo_scan::inspect(lab, &a, &b, &scanner).await?;
+    }
+    Ok(result)
 }
 
-pub(super) async fn run() -> Result<Value> {
+pub(super) async fn run(mode: Mode) -> Result<Value> {
     if !cfg!(feature = "virtax-021") {
         return Err("repository workload requires Virtax 0.1.21".into());
     }
     let mut lab = timeout(Duration::from_secs(30), Lab::connect())
         .await
         .map_err(|_| "connection deadline")??;
-    let outcome = timeout(Duration::from_secs(420), experiment(&mut lab)).await;
+    let outcome = timeout(Duration::from_secs(420), experiment(&mut lab, mode)).await;
     timeout(Duration::from_secs(240), lab.cleanup())
         .await
         .map_err(|_| "repository cleanup deadline")??;
-    let trials = outcome.map_err(|_| "repository deadline")??;
-    Ok(json!({"schema":"tomo.repo-fork.v1","trials":trials,"inventory_empty":true}))
+    let mut result = outcome.map_err(|_| "repository deadline")??;
+    result["inventory_empty"] = json!(true);
+    Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_pinned_sources_admitted() {
+        let mut request = json!({"handoff_sha256":"a".repeat(64),"left":ORIGINAL,"right":REPAIR});
+        assert!(handoff(request.to_string().as_bytes()).is_ok());
+        request["right"] = json!(TAMPER);
+        assert!(handoff(request.to_string().as_bytes()).is_err());
+    }
+
     #[test]
     fn bounded_payload_matches_original() {
         let raw = payload();

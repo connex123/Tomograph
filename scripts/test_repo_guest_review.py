@@ -91,3 +91,10 @@ class RepositoryGuest(unittest.TestCase):
         (self.stage/FILES[4]).write_bytes(b"raise RuntimeError('changed')\n")
         self.guest("prepare", reject=True)
         self.assertFalse((self.stage/"work/candidate.py").exists())
+
+    def test_clean_graders_reproduce_only_the_approved_versions(self):
+        right = shutil.copytree(self.stage, self.root/"fresh-right")
+        self.assertEqual(self.guest("repoleft")["passed"], 6)
+        self.assertEqual(self.guest("reporight", stage=right)["passed"], 8)
+        self.guest("reporight", reject=True)
+        self.guest("repoleft", stage=right, reject=True)

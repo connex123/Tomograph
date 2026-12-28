@@ -88,6 +88,44 @@ def repo_fork():
     return rows + [base[-1]]
 
 
+def repo_inspected():
+    fork, scans = repo_fork(), file_inspection()
+    for index, role in ((7, "a"), (10, "b")):
+        for row in scans[index:index+2]:
+            row["details"]["parent"] = "vm-" + role
+    for row in scans:
+        if row["action"] != "file_check":
+            continue
+        d = row["details"]
+        d["attachment"]["expected_copy_bytes"] = [16384, 16384]
+        for sample in d["attachment"]["readings"]:
+            sample["left"]["bytes"] = sample["right"]["bytes"] = 16384
+        for side, index, size in (("left", 24, 5234), ("right", 23, 5052)):
+            d["files"][side] = dict(scope="repo-v1", source_bytes=size, bytes_read=8192,
+                                    source_sha256=fork[index]["details"]["source_sha256"],
+                                    needs_recovery=False)
+    # Capture and inspect, then remove inspectors before the original
+    # machines and all disks before Points, newest first in each group.
+    return (fork[:33] + scans[7:47] + fork[33:49] + scans[51:63]
+            + fork[49:57] + scans[65:69] + fork[57:])
+
+
+def repo_graded(handoff):
+    rows, fork = grade_inspection(), repo_fork()
+    for row in rows:
+        d = row["details"]
+        if "role" in d:
+            d["role"] = "repo" + d["role"][5:]
+        if row["action"] == "grade_trial":
+            row["action"] = "repo_grade"
+            side = d["side"]
+            trial = fork[24 if side == "left" else 23]["details"]
+            row["details"] = dict(role="repo"+side, machine="machine-"+side, handoff_sha256=handoff,
+                                  source_sha256=trial["source_sha256"], passed=trial["passed"],
+                                  failed=trial["failed"])
+    return rows
+
+
 def storage():
     base = trace()
     rows = base[:7]
@@ -574,6 +612,61 @@ class Ledger(unittest.TestCase):
         self.write(rows[:33] + rows[35:])  # A stopped machine needs a stop receipt.
         self.reject()
         self.write(repo_fork(), restart=24)
+        self.reject()
+
+    def test_repo_inspected_requires_both_final_frozen_sources(self):
+        rows = repo_inspected()
+        self.write(rows)
+        self.assertEqual(verify(self.path), dict(events=116, operations=44, generations=1,
+                                                machines=6, disks=10, points=3))
+        for seq, fields in ((34, dict(parent="vm-repo")), (37, dict(parent="vm-a")),
+                            (43, dict(source="frozen")), (46, dict(source="frozen-0")),
+                            (56, dict(source="disk-left")), (59, dict(source="disk-b")),
+                            (62, dict(left="disk-left")), (65, dict(scanner_sha256="ce"*32)),
+                            (52, dict(round=True)), (65, dict(round=1))):
+            with self.subTest(seq=seq, fields=fields):
+                changed = deepcopy(rows)
+                changed[seq-1]["details"].update(fields)
+                self.write(changed)
+                self.reject()
+        self.write(repo_inspected(), restart=53)
+        self.reject()
+
+    def test_repo_inspection_rejects_consistent_false_reports(self):
+        for fields in (dict(source_sha256="1"*64), dict(source_bytes=5234.0), dict(source_bytes=5052),
+                       dict(scope="task-v1"), dict(bytes_read=True), dict(bytes_read=1),
+                       dict(bytes_read=(16 << 20)+1), dict(needs_recovery=0), dict(unexpected=0)):
+            with self.subTest(fields=fields):
+                rows = repo_inspected()
+                for i in (51, 64):
+                    rows[i]["details"]["files"]["left"].update(fields)
+                self.write(rows)
+                self.reject()
+        rows = repo_inspected()
+        rows[64]["details"]["attachment"]["readings"][1]["right"]["writes"] = 1
+        self.write(rows)
+        self.reject()
+
+    def test_repo_grades_require_two_fresh_boots_with_one_handoff(self):
+        rows = repo_graded("ef"*32)
+        self.write(rows)
+        self.assertEqual(verify(self.path), dict(events=28, operations=10, generations=1,
+                                                machines=2, disks=2, points=0))
+        for seq, fields in ((2, dict(source=IMAGE)), (8, dict(handoff_sha256="a"*64)),
+                            (8, dict(passed=6.0)), (8, dict(failed={})), (9, dict(source="disk-left")),
+                            (12, dict(restore=True)), (15, dict(role="repoleft")),
+                            (15, dict(machine="machine-left")), (15, dict(unexpected=0)),
+                            (15, dict(source_sha256=rows[7]["details"]["source_sha256"]))):
+            with self.subTest(seq=seq, fields=fields):
+                changed = deepcopy(rows)
+                changed[seq-1]["details"].update(fields)
+                self.write(changed)
+                self.reject()
+        self.write(repo_graded("ABC"))
+        self.reject()
+        self.write(rows[:15] + rows[17:])
+        self.reject()
+        self.write(repo_graded("ef"*32), restart=16)
         self.reject()
 
     def test_schedules(self):

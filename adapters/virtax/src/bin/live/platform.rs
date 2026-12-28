@@ -28,7 +28,7 @@ pub(super) const COPY_ORDER: [(&str, &str, u8); 4] = [
 
 fn image(role: &str) -> &'static str {
     match role {
-        "repo" | "gradeleft" | "graderight" | TEMPLATE => GRADE_IMAGE,
+        "repo" | "repoleft" | "reporight" | "gradeleft" | "graderight" | TEMPLATE => GRADE_IMAGE,
         _ => IMAGE,
     }
 }
@@ -1358,6 +1358,27 @@ impl Lab {
         self.remove_owned(true).await
     }
 
+    pub(super) async fn repo_grader(&mut self, role: &str) -> R<String> {
+        let valid = match role {
+            "repoleft" => {
+                self.trace.len() == 1 && self.machines.is_empty() && self.disks.is_empty()
+            }
+            "reporight" => {
+                self.trace.len() == 8
+                    && self.machines.len() == 1
+                    && self.disks.len() == 1
+                    && self.trace[7]["action"] == "repo_grade"
+                    && self.trace[7]["details"]["role"] == "repoleft"
+                    && self.trace[7]["details"]["machine"] == self.machines[0].id
+            }
+            _ => false,
+        };
+        if self.closed || !self.native.settled() || self.point.is_some() || !valid {
+            return Err("invalid repository grader sequence".into());
+        }
+        self.launch(role, false, "exec sleep 1200").await
+    }
+
     pub(super) async fn repo_parent(&mut self) -> R<String> {
         if self.closed || !self.native.settled() || !self.disks.is_empty() || self.trace.len() != 1
         {
@@ -1434,6 +1455,88 @@ impl Lab {
         {
             return Err("branch capture requires the completed five-machine proof".into());
         }
+        self.capture_owned_child(id, role, index).await
+    }
+
+    // The repository schedule starts with four machines and no prior Inspector.
+    // Bind each retained Point to its own source and frozen disk receipt.
+    fn repo_lineage(&self) -> bool {
+        if self.machines.len() < 4
+            || self.disks.len() < 4
+            || self.trace.len() < 33
+            || self.earlier_points.len() > 2
+            || self.point.is_none()
+            || self.frozen.is_none()
+        {
+            return false;
+        }
+        for (index, (role, seq)) in [("repo", 7), ("a", 17), ("b", 23), ("d", 32)]
+            .into_iter()
+            .enumerate()
+        {
+            let vm = &self.machines[index];
+            let event = &self.trace[seq - 1];
+            if vm.attachments.is_some()
+                || vm.boot != self.disks[index]
+                || event["action"] != "running"
+                || event["details"]["machine"] != vm.id
+                || event["details"]["disk"] != vm.boot
+                || event["details"]["role"] != role
+                || event["details"]["nics"] != 0
+            {
+                return false;
+            }
+        }
+        let source = self.trace[32].get("details");
+        if self.trace[32]["action"] != "repo_trial"
+            || !source
+                .is_some_and(|d| d["action"] == "tamper" && d["machine"] == self.machines[3].id)
+        {
+            return false;
+        }
+        let current = self.point.as_ref().zip(self.frozen.as_ref());
+        self.earlier_points
+            .iter()
+            .map(|(p, f)| (p, f))
+            .chain(current)
+            .enumerate()
+            .all(|(i, (point, frozen))| {
+                let start = [8, 33, 36][i];
+                let Some([intent, reply, ready]) = self.trace.get(start..start + 3) else {
+                    return false;
+                };
+                intent["stage"] == "intent"
+                    && intent["action"] == "capture"
+                    && intent["details"]["parent"] == self.machines[i].id
+                    && reply["stage"] == "receipt"
+                    && reply["action"] == "capture"
+                    && reply["details"]["parent"] == self.machines[i].id
+                    && reply["details"]["point"] == *point
+                    && ready["action"] == "point_ready"
+                    && ready["details"]["point"] == *point
+                    && ready["details"]["frozen_boot"] == *frozen
+            })
+    }
+
+    pub(super) async fn capture_repo_child(&mut self, id: &str, role: &str) -> R<()> {
+        let index = match (self.earlier_points.len(), role, self.trace.len()) {
+            (0, "a", 33) => 1,
+            (1, "b", 36) => 2,
+            _ => return Err("invalid repository capture order".into()),
+        };
+        if self.closed
+            || !self.native.settled()
+            || self.machines.len() != 4
+            || self.disks.len() != 4
+            || !self.repo_lineage()
+            || self.machines[index].id != id
+        {
+            return Err("invalid repository capture lineage".into());
+        }
+        self.capture_owned_child(id, role, index).await
+    }
+
+    async fn capture_owned_child(&mut self, id: &str, role: &str, index: usize) -> R<()> {
         let origin = self
             .earlier_points
             .first()
@@ -1801,8 +1904,10 @@ impl Lab {
             self.client.machine(&machine.id).until(Phase::Running),
         )
         .await?;
-        if (matches!(role, "repo" | "gradeleft" | "graderight")
-            || COPY_ORDER.iter().any(|r| r.0 == role))
+        if (matches!(
+            role,
+            "repo" | "repoleft" | "reporight" | "gradeleft" | "graderight"
+        ) || COPY_ORDER.iter().any(|r| r.0 == role))
             && !single_boot_vm_matches(&live, role, &self.token)
         {
             return Err("grading VM identity or isolation mismatch".into());
@@ -2192,6 +2297,7 @@ impl Lab {
         let (first, offset) = match self.earlier_points.as_slice() {
             [(_, first)] => (first, 0),
             [_, (_, first)] if self.has_proof_lineage() => (first, 4),
+            [_, (_, first)] if self.repo_lineage() => (first, 3),
             _ => return Err("inspector requires two source Points".into()),
         };
         let second = self.frozen.clone().ok_or("missing second frozen disk")?;

@@ -65,11 +65,11 @@ def exercise(source):
 
 
 def run(action):
-    if action not in ("prepare", "baseline", "repair", "tamper"):
+    if action not in ("prepare", "baseline", "repair", "tamper", "repoleft", "reporight"):
         raise ValueError("unknown repository action")
     os.umask(0o077)
     case.ledger.private(WORK, directory=True)
-    if action == "prepare":
+    if action in ("prepare", "repoleft", "reporight"):
         original = case.SOURCE.read_bytes()
         if sha256(original).hexdigest() != case.BEFORE[1]:
             raise ValueError("unexpected fixture")
@@ -77,14 +77,14 @@ def run(action):
     inherited = read_candidate()
     if sha256(inherited).hexdigest() != case.BEFORE[1]:
         raise ValueError("unexpected inherited candidate")
-    if action == "repair":
+    if action in ("repair", "reporight"):
         install(inherited.replace(case.OLD, case.NEW, 1))
     elif action == "tamper":
         install(TAMPER)
 
     source = read_candidate()
     digest = sha256(source).hexdigest()
-    expected = case.AFTER[1] if action == "repair" else case.BEFORE[1]
+    expected = case.AFTER[1] if action in ("repair", "reporight") else case.BEFORE[1]
     if digest != expected:
         if action == "tamper" and source == TAMPER:
             return dict(action=action, source_sha256=digest, passed=None, failed=None)

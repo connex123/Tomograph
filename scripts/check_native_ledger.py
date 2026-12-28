@@ -22,9 +22,13 @@ SOURCES = {
     "left": "def total(entries):\n    return sum(value for _, value in entries)\n",
     "right": "def total(entries):\n    return sum(dict(entries).values())\n",
 }
+REPO_ORIGINAL = "32a37e70a3f5dfbd48f8eefbb717bfc1a553b783d78269f482724e5e651b9a87"
+REPO_REPAIR = "e62ff530afb595adb727a5eb3b63d406e984de8ac0a9a55b91fdf2711ee1a169"
+REPO_FAILURES = {"partial_index": "accepted", "orphan_index": "UnboundLocalError"}
+REPO_GRADERS = ("repoleft", "reporight")
 GRADE_ROLES = ("gradeleft", "graderight")
 TEMPLATE_ORDER = (("left", 1), ("right", 1), ("right", 2), ("left", 2))
-BOOT_ROLES = ("parent", "repo", "cold", *GRADE_ROLES, *(f"grade{s}{n}" for s, n in TEMPLATE_ORDER))
+BOOT_ROLES = ("parent", "repo", "cold", *REPO_GRADERS, *GRADE_ROLES, *(f"grade{s}{n}" for s, n in TEMPLATE_ORDER))
 INSPECTOR_DISK_CUTS = (74, 76, 78)
 INSPECTOR_RETIREMENT = {70: "stop", 72: "remove_machine", **dict.fromkeys(INSPECTOR_DISK_CUTS, "remove_disk")}
 RULES = {"d9ad17fef3331ffd": 9, "8c7846ee18fee6db": 10}
@@ -274,7 +278,8 @@ class Lifecycle:
         return self.fresh(result[field])
 
     def disk(self, role, source=None):
-        action = "import_image" if role in ("parent", "repo", "inspector", "inspector2", "gradetemplate", *GRADE_ROLES) else "copy_disk"
+        imports = ("parent", "repo", "inspector", "inspector2", "gradetemplate", *REPO_GRADERS, *GRADE_ROLES)
+        action = "import_image" if role in imports else "copy_disk"
         if source is None:
             source = IMAGE if action == "import_image" else self.frozen
         self.exact("intent", action, role=role, source=source)
@@ -675,10 +680,7 @@ class Lifecycle:
         """Only the pinned SQLite verifier repair runs on B. D refuses changed bytes."""
         require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
         require(self.restart is None and self.again is None)
-        original = "32a37e70a3f5dfbd48f8eefbb717bfc1a553b783d78269f482724e5e651b9a87"
-        repaired = "e62ff530afb595adb727a5eb3b63d406e984de8ac0a9a55b91fdf2711ee1a169"
         changed = "bc9effdcc101725cd2b19bbd77cd0a2151ed2aa828286776eaa8c084fec4561c"
-        failures = {"partial_index": "accepted", "orphan_index": "UnboundLocalError"}
 
         def trial(role, action, source, passed, failed):
             result = self.take("observed", "repo_trial", role=role, machine=self.machines[role],
@@ -687,21 +689,62 @@ class Lifecycle:
 
         self.disk("repo", GRADE_IMAGE)
         self.start_machine("repo")
-        trial("repo", "prepare", original, 6, failures)
+        trial("repo", "prepare", REPO_ORIGINAL, 6, REPO_FAILURES)
         self.capture("repo")
         self.launch("a")
         self.launch("b")
-        trial("b", "repair", repaired, 8, {})
-        trial("a", "baseline", original, 6, failures)
-        trial("repo", "baseline", original, 6, failures)
+        trial("b", "repair", REPO_REPAIR, 8, {})
+        trial("a", "baseline", REPO_ORIGINAL, 6, REPO_FAILURES)
+        trial("repo", "baseline", REPO_ORIGINAL, 6, REPO_FAILURES)
         self.launch("d")
         trial("d", "tamper", changed, None, None)
+        if self.next_is("capture"):
+            # The original Point also contains the unchanged source. Its
+            # frozen boot must never stand in for A's post-trial capture.
+            self.capture("a")
+            first_frozen = self.frozen
+            self.capture("b")
+            self.inspector(first_frozen, "")
+            first = self.repo_scan(1)
+            self.inspector(first_frozen, "2")
+            require(self.repo_scan(2) == first)
+
+    def repo_scan(self, number):
+        pin, sizes, files = self.scan_report(number)
+        for side, digest, length, size in (("left", REPO_ORIGINAL, 5234, sizes[1]),
+                                            ("right", REPO_REPAIR, 5052, sizes[2])):
+            item = files[side]
+            require(type(item) is dict and set(item) == {
+                "scope", "source_sha256", "source_bytes", "bytes_read", "needs_recovery"})
+            require(item["scope"] == "repo-v1" and item["source_sha256"] == digest
+                    and type(item["source_bytes"]) is int and item["source_bytes"] == length <= size
+                    and item["needs_recovery"] is False and type(item["bytes_read"]) is int
+                    and length <= item["bytes_read"] <= 16 * 1024 * 1024)
+        return pin, sizes, files
+
+    def repo_grade(self, inventory):
+        """Two separate clean Python boots must reference the same inspection handoff."""
+        require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
+        require(self.restart is None and self.again is None)
+        handoff = None
+        for role, digest, passed, failed in (("repoleft", REPO_ORIGINAL, 6, REPO_FAILURES),
+                                             ("reporight", REPO_REPAIR, 8, {})):
+            self.disk(role, GRADE_IMAGE)
+            self.start_machine(role)
+            result = self.take("observed", "repo_grade", role=role, machine=self.machines[role],
+                               source_sha256=digest, passed=passed, failed=failed)
+            require(set(result) == {"handoff_sha256"})
+            current = hex_value(result["handoff_sha256"], 64)
+            require(handoff is None or current == handoff)
+            handoff = current
 
     def check(self, inventory):
         self.exact("observed", "inventory", **inventory)
         role = self.events[self.index]["details"].get("role")
         if role == "repo":
             self.repo_fork(inventory)
+        elif role == "repoleft":
+            self.repo_grade(inventory)
         elif role in ("gradeleft", "gradetemplate"):
             self.grade(inventory, template=role == "gradetemplate")
         elif self.restart in (57, 69, 70):
@@ -720,7 +763,7 @@ class Lifecycle:
             self.exercise()
         for role, machine in reversed(self.machines.items()):
             if role not in self.retired_machines:
-                if self.machines.keys() & {"repo", "inspector", "gradeleft"} or "gradetemplate" in self.disks:
+                if self.machines.keys() & {"repo", "repoleft", "inspector", "gradeleft"} or "gradetemplate" in self.disks:
                     require(self.next_is("stop"))
                 self.retire(machine)
         for role, disk in reversed(self.disks.items()):
@@ -749,7 +792,7 @@ class Lifecycle:
         self.machines[role] = machine
         self.exact("observed", "running", machine=machine, nics=0, **disks)
 
-    def file_check(self, number):
+    def scan_report(self, number):
         result = self.take("observed", "file_check", round=number)
         require(set(result) == {"attachment", "files", "scanner_sha256"})
         pin = hex_value(result["scanner_sha256"], 64)
@@ -758,6 +801,10 @@ class Lifecycle:
         sizes = tuple(sample[role]["bytes"] for role in ("boot", "left", "right"))
         files = result["files"]
         require(type(files) is dict and files.keys() == SOURCES.keys())
+        return pin, sizes, files
+
+    def file_check(self, number):
+        pin, sizes, files = self.scan_report(number)
         legacy = {"marker", "source", "test", "bytes_read", "needs_recovery"}
         scoped = legacy | {"scope", "source_sha256", "source_bytes"}
         require(type(files["left"]) is dict)

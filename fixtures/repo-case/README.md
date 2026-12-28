@@ -31,3 +31,21 @@ python3 scripts/review_repo_fork.py --replay "$LAB/repository.json"
 Only the parent receives the staged sources. Each invocation checks the inherited bundle against the driver digest, drops to UID 65534 and runs isolated Python. The parent completes its baseline before capture. A and B restore from separate copies of the same frozen boot disk. B applies the pinned repair, then A and the original parent rerun without receiving a patch. A late restore D checks the inherited original and replaces it with a fixed unapproved file. The guest must refuse that file before compilation.
 
 The operator compares the driver report with SQLite and JSONL, verifies every operation through cleanup and reruns the local oracle. Public replay checks aliases, recorded state transitions and outcomes. This experiment covers a trusted staged repository subset and guest-reported results. It does not test in-flight Python memory continuity, independent disk inspection, arbitrary agent patches or a separate clean grader.
+
+## Inspect frozen copies and grade in fresh VMs
+
+In the same empty lab, use the adapter built above and a reviewed static scanner. Keep both the scanner digest and the resulting recording digest for independent replay.
+
+```sh
+cargo build --locked --release -p tomo-inspector --bin tomo-scan --target x86_64-unknown-linux-musl
+SCANNER=target/x86_64-unknown-linux-musl/release/tomo-scan
+SCANNER_SHA256=$(sha256sum "$SCANNER" | cut -d' ' -f1)
+python3 scripts/review_repo_fork.py --live-disposable adapters/virtax/target/debug/live \
+  --root "$LAB" --scanner "$SCANNER" --scanner-sha256 "$SCANNER_SHA256" > "$LAB/inspected.json"
+sha256sum "$LAB/inspected.json"
+python3 scripts/review_repo_fork.py --replay "$LAB/inspected.json" --scanner-sha256 "$SCANNER_SHA256"
+```
+
+The driver remounts each candidate guest root read-only before capture. Two inspector VMs read separate unmounted copies of the final A and B disks. Each scan checks the candidate directory and one source file, with an 8192-byte file limit and a 16 MiB read budget. Both scans must agree and match the approved original on A and repair on B.
+
+After cleanup the operator binds the public inspection history to two source digests. Two fresh graders reconstruct the matching reviewed revisions and rerun all eight cases. The graders never execute arbitrary disk contents. This check covers the scoped source file, not a full checkout or an untrusted patch.

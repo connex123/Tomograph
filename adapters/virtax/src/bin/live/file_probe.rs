@@ -133,7 +133,7 @@ pub(super) fn validate_recorded(details: &Value, scan_pin: &str, tamper: bool) -
 
 // Bind this inspector and its serials to the ordered, private Point
 // lineage. No provider IDs are added to the public report.
-fn check_lineage(trace: &[Value], id: &str, round: u8, branch: bool) -> Result<()> {
+pub(super) fn check_lineage(trace: &[Value], id: &str, round: u8, branch: bool) -> Result<()> {
     let bad = "inspector source mismatch";
     let (role, roles) = match round {
         1 => ("inspector", ["left", "right"]),

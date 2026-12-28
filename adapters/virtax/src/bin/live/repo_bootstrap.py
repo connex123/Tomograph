@@ -9,7 +9,7 @@ import sys
 root = Path("/tomo-repository")
 action, expected = sys.argv[1:]
 os.umask(0o022)
-if action == "prepare":
+if action in ("prepare", "repoleft", "reporight"):
     raw = sys.stdin.buffer.read(131073)
     if len(raw) > 131072 or hashlib.sha256(raw).hexdigest() != expected:
         raise ValueError("wrong repository payload")

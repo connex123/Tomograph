@@ -1,4 +1,4 @@
-//! Check the exact task-v1 tree from a quiescent, trusted inspector attachment.
+//! Check task-v1 or hash the repo-v1 candidate from a quiescent, trusted inspector attachment.
 //! The CLI only accepts whole virtio block devices. Never mount or execute input.
 use ext4_view::{Ext4, Ext4Read, FileType};
 use serde::Serialize;
@@ -26,6 +26,15 @@ struct Report {
     source_bytes: usize,
     scope: &'static str,
     test: String,
+    bytes_read: u64,
+    needs_recovery: bool,
+}
+
+#[derive(Serialize, Debug)]
+struct RepoReport {
+    scope: &'static str,
+    source_sha256: String,
+    source_bytes: usize,
     bytes_read: u64,
     needs_recovery: bool,
 }
@@ -140,11 +149,21 @@ fn device(path: &str, slot: &str, size: u64) -> Result<File> {
     Ok(file)
 }
 
-// Check each parent before looking up any child. The root and /opt may
-// contain unrelated system files. Only the two protected trees are closed.
+// Check each parent before looking up any child. Only directories
+// with an explicit list of children are closed to other entries.
 fn directory(fs: &Ext4, path: &str, children: Option<&[&str]>) -> Result<()> {
+    owned_directory(fs, path, 0o755, 0, children)
+}
+
+fn owned_directory(
+    fs: &Ext4,
+    path: &str,
+    mode: u16,
+    owner: u32,
+    children: Option<&[&str]>,
+) -> Result<()> {
     let meta = fs.symlink_metadata(path).map_err(|_| "lookup")?;
-    if !meta.is_dir() || meta.mode() != 0o755 || meta.uid() != 0 || meta.gid() != 0 {
+    if !meta.is_dir() || meta.mode() != mode || meta.uid() != owner || meta.gid() != owner {
         return Err("metadata");
     }
     if let Some(children) = children {
@@ -303,7 +322,7 @@ impl Links {
     }
 }
 
-fn scan(file: File, size: u64) -> Result<Report> {
+fn filesystem(file: File, size: u64) -> Result<(Ext4, Links)> {
     let count = Rc::new(Cell::new(0));
     let mut reader = Reader {
         file,
@@ -360,7 +379,7 @@ fn scan(file: File, size: u64) -> Result<Report> {
     {
         return Err("layout");
     }
-    let mut links = Links {
+    let links = Links {
         reader: Reader {
             file: reader.file.try_clone().map_err(|_| "device")?,
             size: blocks * block,
@@ -374,6 +393,48 @@ fn scan(file: File, size: u64) -> Result<Report> {
         inodes: word(0),
     };
     let fs = Ext4::load(Box::new(reader)).map_err(|_| "filesystem")?;
+    Ok((fs, links))
+}
+
+fn scan_repo(file: File, size: u64) -> Result<RepoReport> {
+    const CANDIDATE: &str = "/tomo-repository/work/candidate.py";
+    const OWNER: u32 = 65534;
+    let (fs, mut links) = filesystem(file, size)?;
+    directory(&fs, "/tomo-repository", None)?;
+    owned_directory(
+        &fs,
+        "/tomo-repository/work",
+        0o700,
+        OWNER,
+        Some(&["candidate.py"]),
+    )?;
+    let meta = fs.symlink_metadata(CANDIDATE).map_err(|_| "lookup")?;
+    if meta.file_type() != FileType::Regular
+        || meta.mode() != 0o600
+        || meta.uid() != OWNER
+        || meta.gid() != OWNER
+        || !(1..=8192).contains(&meta.len())
+    {
+        return Err("metadata");
+    }
+    let root = links.find(2, b"tomo-repository")?;
+    let work = links.find(root, b"work")?;
+    links.single(work, b"candidate.py")?;
+    let bytes = fs.read(CANDIDATE).map_err(|_| "content")?;
+    if bytes.len() as u64 != meta.len() {
+        return Err("content");
+    }
+    Ok(RepoReport {
+        scope: "repo-v1",
+        source_sha256: format!("{:x}", Sha256::digest(&bytes)),
+        source_bytes: bytes.len(),
+        bytes_read: links.reader.count.get(),
+        needs_recovery: false,
+    })
+}
+
+fn scan(file: File, size: u64) -> Result<Report> {
+    let (fs, mut links) = filesystem(file, size)?;
     directory(&fs, "/testbed", Some(&["solution.py", "tests", ".policy"]))?;
     directory(&fs, "/testbed/tests", Some(&["test_solution.py"]))?;
     directory(&fs, "/opt", None)?;
@@ -397,15 +458,17 @@ fn scan(file: File, size: u64) -> Result<Report> {
         source_bytes: source.len(),
         source,
         test,
-        bytes_read: count.get(),
+        bytes_read: links.reader.count.get(),
         needs_recovery: false,
     })
 }
 
 fn run() -> Result<String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let [path, slot, size] = args.as_slice() else {
-        return Err("arguments");
+    let (path, slot, size, repo) = match args.as_slice() {
+        [path, slot, size] => (path, slot, size, false),
+        [path, slot, size, flag] if flag == "--repo" => (path, slot, size, true),
+        _ => return Err("arguments"),
     };
     let size = size
         .to_str()
@@ -417,7 +480,12 @@ fn run() -> Result<String> {
         slot.to_str().ok_or("arguments")?,
         size,
     )?;
-    serde_json::to_string(&scan(file, size)?).map_err(|_| "output")
+    if repo {
+        serde_json::to_string(&scan_repo(file, size)?)
+    } else {
+        serde_json::to_string(&scan(file, size)?)
+    }
+    .map_err(|_| "output")
 }
 
 fn main() -> ExitCode {
@@ -510,6 +578,105 @@ mod tests {
         assert_eq!(scan(reader.file, 2048).unwrap_err(), "geometry");
     }
 
+    fn edit_image(image: &Path, commands: &str) {
+        let script = image.with_extension("commands");
+        fs::write(&script, commands).unwrap();
+        let output = Command::new("debugfs")
+            .args(["-w", "-f"])
+            .arg(script)
+            .arg(image)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+    }
+
+    fn build_image(tree: &Path, image: &Path, block_size: &str) {
+        let status = Command::new("mkfs.ext4")
+            .args(["-q", "-F", "-b", block_size, "-d"])
+            .arg(tree)
+            .arg(image)
+            .arg("32M")
+            .output()
+            .unwrap();
+        assert!(status.status.success());
+    }
+
+    #[test]
+    fn repository_candidate() {
+        let tmp = Temp::new("repository");
+        let tree = tmp.0.join("tree");
+        let image = tmp.0.join("fixture.ext4");
+        let root = tree.join("tomo-repository");
+        let work = root.join("work");
+        let source = work.join("candidate.py");
+        fs::create_dir_all(&work).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&work, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(root.join("manifest"), b"unrelated").unwrap();
+        let write = |bytes: &[u8]| {
+            fs::write(&source, bytes).unwrap();
+            fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        let load = || scan_repo(File::open(&image).unwrap(), 32 * MIB);
+        let build = |block: &str| {
+            build_image(&tree, &image, block);
+            edit_image(
+                &image,
+                "set_inode_field /tomo-repository uid 0
+set_inode_field /tomo-repository gid 0
+set_inode_field /tomo-repository/work uid 65534
+set_inode_field /tomo-repository/work gid 65534
+set_inode_field /tomo-repository/work/candidate.py uid 65534
+set_inode_field /tomo-repository/work/candidate.py gid 65534
+",
+            );
+            load()
+        };
+        for n in [1, 5234, 8192] {
+            let bytes = vec![b'X'; n];
+            write(&bytes);
+            let report = build(if n == 1 { "1024" } else { "4096" }).unwrap();
+            assert!((1024..=LIMIT).contains(&report.bytes_read));
+            assert_eq!(
+                serde_json::to_value(&report).unwrap(),
+                serde_json::json!({
+                    "scope":"repo-v1",
+                    "source_sha256":format!("{:x}", Sha256::digest(&bytes)),
+                    "source_bytes":n,
+                    "bytes_read":report.bytes_read,
+                    "needs_recovery":false
+                })
+            );
+        }
+        assert!(scan(File::open(&image).unwrap(), 32 * MIB).is_err());
+        for command in [
+            "set_inode_field /tomo-repository uid 1",
+            "set_inode_field /tomo-repository mode 040777",
+            "set_inode_field /tomo-repository/work mode 040755",
+            "set_inode_field /tomo-repository/work gid 0",
+            "set_inode_field /tomo-repository/work/candidate.py uid 0",
+            "set_inode_field /tomo-repository/work/candidate.py mode 0100644",
+        ] {
+            edit_image(&image, command);
+            assert_eq!(load().unwrap_err(), "metadata");
+            build("4096").unwrap();
+        }
+        for n in [0, 8193] {
+            write(&vec![b'x'; n]);
+            assert_eq!(build("4096").unwrap_err(), "metadata");
+        }
+        write(b"candidate");
+        let extra = work.join(".extra");
+        fs::write(&extra, b"extra").unwrap();
+        assert_eq!(build("4096").unwrap_err(), "membership");
+        fs::remove_file(extra).unwrap();
+        fs::hard_link(&source, tree.join("alias")).unwrap();
+        assert_eq!(build("4096").unwrap_err(), "links");
+        fs::remove_file(&source).unwrap();
+        symlink("../../alias", &source).unwrap();
+        assert_eq!(build("4096").unwrap_err(), "metadata");
+    }
+
     #[test]
     fn controlled_ext4() {
         let tmp = Temp::new("ext4");
@@ -535,26 +702,9 @@ mod tests {
         write(&policy, b"frozen\n", 0o600);
         write(&source, &[b'x'; 512], 0o644);
         let load = || scan(File::open(&image).unwrap(), 32 * MIB);
-        let edit = |commands: &str| {
-            let script = tmp.0.join("commands");
-            fs::write(&script, commands).unwrap();
-            let output = Command::new("debugfs")
-                .args(["-w", "-f"])
-                .arg(script)
-                .arg(&image)
-                .output()
-                .unwrap();
-            assert!(output.status.success());
-        };
+        let edit = |commands: &str| edit_image(&image, commands);
         let build = |block_size: &str| {
-            let status = Command::new("mkfs.ext4")
-                .args(["-q", "-F", "-b", block_size, "-d"])
-                .arg(&tree)
-                .arg(&image)
-                .arg("32M")
-                .output()
-                .unwrap();
-            assert!(status.status.success());
+            build_image(&tree, &image, block_size);
             // mkfs -d copies host ownership even for unprivileged CI users.
             let mut commands = String::new();
             for path in [
