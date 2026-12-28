@@ -150,3 +150,11 @@ Start a fresh job with `capture_job --interrupt-scan` on the exclusive disposabl
 The five original machines, their boot disks, three Points and frozen disks must survive throughout. The old inspector VM must remain absent. A repeated or earlier cut must fail. To exercise a subset, omit rows. Each omitted removal completes normally in the same writer and does not consume another generation.
 
 After the positive fork, run `capture_job --resume-capture "$JOB" --retire-inspector --interrupt-scan` to begin the negative fork. Repeat the table there. Finish with `capture_job --resume-capture "$JOB" --retire-inspector > recovered.json`. For a full chain expect writer changes at events 69, 73, 75, 77 and 79 on each fork. Generations can skip if an unsuccessful attempt acquired a fence without writing events. Do not retry automatically when ownership or provider state is uncertain.
+
+### Live consecutive removal result
+
+At `8de199c` on Virtax 0.1.21, the driver lost all four replies in order on both forks. Each interruption preserved the prior journal prefix. At each boundary a repeat attempt and a resume without explicit retirement failed. A read-only check left the journal, run, commands, outbox and provider inventory unchanged. No grading request existed at any of the eight pending states.
+
+Each of the eight affected commands had one dispatch and one completion under the next writer. The replacement inspections agreed on both forks. Closed recovery reproduced the published bytes with provider credentials unset. The machine, disk, Point and network inventories were empty before EC2 shutdown.
+
+The [v10 recording](chain.json) and [public challenges](chain.hex) add 352 events and 16 challenge replies to the offline audit. Run `python3 scripts/audit_recordings.py` and inspect the chain row. Both forks show generations 2 through 6 at events 69, 73, 75, 77 and 79. Replay verifies the recorded identities, order, writer changes and grading decisions. The private dispatch counts and live inventory checks require separate evidence. This drill covers a confirmed stop followed by four lost deletion replies. It does not cover a missing stop receipt.
