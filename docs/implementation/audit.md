@@ -8,9 +8,9 @@ The review at `379beae` found 6 local deliverables, 3 scoped live demonstrations
 
 ## Recording audit
 
-[The offline audit](../../scripts/audit_recordings.py) checks the eight challenge-backed recordings from publication recovery through interrupted inspector removal. The earlier `run.json` lacks public challenges and stays outside this count. Each replay checks the pinned recording, worker and scanner hashes, the challenge responses, the journal order and the Rust grading decisions. The audit rejects repeated run tokens, markers, reviewer inputs and cross-fork nonce reuse. The protocol deliberately repeats a question across machines within a fork.
+[The offline audit](../../scripts/audit_recordings.py) checks the nine challenge-backed recordings from publication recovery through interrupted journal writes. The earlier `run.json` lacks public challenges and stays outside this count. Each replay checks the pinned recording, worker and scanner hashes, the challenge responses, the journal order and the Rust grading decisions. The audit rejects repeated run tokens, markers, reviewer inputs and cross-fork nonce reuse. The protocol deliberately repeats a question across machines within a fork.
 
-Restart numbers identify the first event in each new writer generation. The publication drill has no writer transition in its journals. The other seven recordings cover grade event 16, grade events 16 and 19, both forks at event 57, two runs at event 70 with different writer generations, retirement at event 69 and a second restart at event 74. These are repeated trials of one trusted fixture. The recordings cannot establish independent host identity, real-time inventory or behavior on new workloads.
+Restart numbers identify the first event in each new writer generation. The publication drill has no writer transition in its journals. Two recordings restart grading at event 16, one with another restart at 19. Six restart both forks. Capture restarts at 57, three inspection drills restart at 70 and two retirement drills restart at 69. One retirement drill also restarts at 74. These are repeated trials of one trusted fixture. The recordings cannot establish independent host identity, real-time inventory or behavior on new workloads.
 
 ### Recovery review after `c047345`
 
@@ -35,12 +35,14 @@ The [refusal drill](../runs/branch-grade/inspection.md#refuse-admission-once-per
 | Capture dispatch without receipt | Do not redispatch on absence. Bind future captures to a unique operation, source and prepared lease. Reconcile one matching Point and frozen boot before releasing the barrier. |
 | Capture receipt without verified readiness | Retain the source and earlier Points. A completed command can precede readiness and disk checks. The cleanup planner now refuses an unmatched Point and frozen boot. |
 | Inspector running at 68 | Installation, scanning and result collection can all leave this prefix. No listing proves the scanner stopped. Keep automatic resume disabled. |
-| SQLite file check at 69, missing or torn JSONL projection | Quarantine the mismatch. Any future repair must verify the exact prefix under lock, validate the committed row, sync and revalidate both histories. |
+| SQLite file check at 69, missing or torn JSONL projection | Ordinary resume refuses. [Explicit repair](../runs/branch-grade/inspection.md#repair-a-committed-first-scan) requires generation 1 and an exact byte prefix. Quarantine any conflict. |
 | Matching event 69 and retained state | Recheck identity, device geometry and source lineage. Resume only the second scan. Require independent agreement before grading. |
 
 At `36aff9a`, [explicit retirement](../runs/branch-grade/unfinished.md) succeeded on both forks. The operator required a new writer, confirmed removal of the old inspector and its disks, rechecked the original graph and required two fresh inspections. The 352-event history includes the abandoned attempts.
 
 At `a1eed49`, the [second interruption](../runs/branch-grade/unfinished.md#two-crashes-per-fork) followed the machine removal receipt on each fork. Recovery required matching private dispatches, receipts and inventory. The third writer began disk cleanup at event 74. The offline audit now reports both writer transitions per fork. A missing removal receipt or an extra disk operation remains outside this recovery path.
+
+At `2ec104d`, [two interrupted writes](../runs/branch-grade/inspection.md#live-projection-result) recovered the first scan from the committed native event. The second writer continued at event 70. This covers controller death during one observation. Power loss, missing SQLite rows and lost provider receipts require separate evidence.
 
 ## Engineering evidence by revision
 

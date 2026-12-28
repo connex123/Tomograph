@@ -138,3 +138,16 @@ capture_job --resume-capture "$JOB" > recovered.json
 ```
 
 Match each interruption's `missing_bytes` against its repair's `appended_bytes`. Verify that the second writer starts at event 70 on each fork. The public recording preserves the completed histories. Proving the original byte gaps requires the private before-and-after observations.
+
+### Live projection result
+
+At `2ec104d` on Virtax 0.1.21, the operator observed these results on the dedicated lab.
+
+| Fork | First scan bytes present in JSONL | Bytes appended | Bytes appended on retry | Next writer |
+| --- | --- | ---: | ---: | --- |
+| Positive | None | 1,475 | 0 | Event 70, generation 2 |
+| Negative | First half of the record | 742 | 0 | Event 70, generation 2 |
+
+Both ordinary resume and `--check-only` refused the damaged projections. In each case the operator compared the damaged file with the committed prefix and all 69 repaired lines against the SQLite blobs plus line endings. The repaired prefix survived completion unchanged. Neither repair published a request. The completed job refused further repair. Recovery with provider credentials unset reproduced the published bytes. Final inventory showed zero machines, disks, Points and networks. EC2 confirmed shutdown.
+
+The [redacted recording](projection.json) and [public test challenges](projection.hex) cover 306 events and 16 challenge replies. Replay from the repository root with `cargo build --locked -p tomo` followed by `python3 scripts/audit_recordings.py`. The two scans agreed on each fork. The original passed one of nine cases, the repair passed nine and the protected test edit was rejected before execution.

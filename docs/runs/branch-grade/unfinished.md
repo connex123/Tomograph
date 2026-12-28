@@ -62,7 +62,7 @@ Each check must identify the expected fork (positive then negative), exactly 68 
 
 The [drill scanner](../../../crates/inspector/src/bin/tomo-scan.rs) signals after reading and validating ext4 superblock geometry on the left copy. It then pauses for up to 60 seconds and returns an error if still running. The controller kills itself upon receiving the signal. A disconnect may end the guest process early. Recovery relies on stopping and removing its VM, regardless of whether that process survives the disconnect. The flag is unnecessary for ordinary scans.
 
-A committed SQLite event 69 missing from JSONL is a different failure. Quarantine conflicting records. Other interruptions during retirement, lost capture receipts and untrusted workloads remain outside this procedure.
+A committed first scan at SQLite event 69 missing from JSONL has a [separate repair procedure](inspection.md#repair-a-committed-first-scan). Quarantine conflicting records. Other interruptions during retirement, lost capture receipts and untrusted workloads remain outside this procedure.
 
 ## Two crashes per fork
 
