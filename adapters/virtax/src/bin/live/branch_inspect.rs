@@ -29,7 +29,9 @@ pub(super) struct FirstInspector<'a> {
     pub disks: [&'a str; 3],
     // Both inventory snapshots must agree on each dispatched removal.
     require_absence: bool,
-    right_absent: bool,
+    // Disks retire from the end. The suffix includes any pending removal
+    // and must be absent from both inventories.
+    pub retained_disks: usize,
     // Sizes from the guest exist only for a completed file check.
     sampled: Option<[u64; 3]>,
 }
@@ -73,14 +75,19 @@ impl FirstInspector<'_> {
     }
 
     fn sizes_match(&self, sources: [&str; 2], actual: &BTreeMap<&str, u64>) -> bool {
-        if self.right_absent {
-            let [boot, left, right] = self.disks;
-            return !actual.contains_key(right)
-                && self.sampled.is_none()
-                && [boot, left, sources[0], sources[1]]
+        if self.retained_disks < self.disks.len() {
+            let (retained, removed) = self.disks.split_at(self.retained_disks);
+            return self.sampled.is_none()
+                && removed.iter().all(|id| !actual.contains_key(id))
+                && retained
                     .iter()
+                    .chain(&sources)
                     .all(|id| actual.get(id).is_some_and(|size| *size > 0))
-                && actual.get(left) == actual.get(sources[0]);
+                && retained
+                    .iter()
+                    .skip(1)
+                    .zip(sources)
+                    .all(|(copy, source)| actual.get(copy) == actual.get(source));
         }
         let [Some(boot), Some(left), Some(right)] = self.disks.map(|id| actual.get(id).copied())
         else {
@@ -133,7 +140,7 @@ fn slots<'a>(expected: &[&str], actual: impl Iterator<Item = &'a str>) -> Result
 
 impl<'a> Expected<'a> {
     pub fn from_trace(trace: &'a [Value]) -> Result<Self> {
-        if !matches!(trace.len(), 56 | 68 | 69 | 72..=74) {
+        if !matches!(trace.len(), 56 | 68 | 69 | 72..=74 | 76 | 78) {
             return Err(INVALID.into());
         }
         let token = trace[0]["details"]["run_token"].as_str().ok_or(INVALID)?;
@@ -188,14 +195,19 @@ impl<'a> Expected<'a> {
             match trace.len() {
                 72 => super::branch_recovery::validate_pending_retirement_tail(trace)?,
                 73 => super::branch_recovery::validate_retirement_tail(trace)?,
-                74 => super::branch_recovery::validate_pending_disk_tail(trace)?,
+                74 | 76 | 78 => super::branch_recovery::validate_pending_disk_tail(trace)?,
                 _ => {}
             }
             let first = FirstInspector {
                 id: id(67, "machine")?,
                 disks: [id(67, "disk")?, id(67, "left")?, id(67, "right")?],
-                require_absence: matches!(trace.len(), 72..=74),
-                right_absent: trace.len() == 74,
+                require_absence: trace.len() >= 72,
+                retained_disks: match trace.len() {
+                    74 => 2,
+                    76 => 1,
+                    78 => 0,
+                    _ => 3,
+                },
                 sampled: if trace.len() == 69 {
                     Some(FirstInspector::sample(&trace[68])?)
                 } else {
@@ -273,10 +285,11 @@ impl<'a> Expected<'a> {
             expected.insert(frozen, None);
         }
         if let Some(first) = &self.inspector {
-            for (id, role) in first.disks.into_iter().zip(["inspector", "left", "right"]) {
-                if first.right_absent && id == first.disks[2] {
-                    continue;
-                }
+            for (id, role) in first.disks.into_iter().take(first.retained_disks).zip([
+                "inspector",
+                "left",
+                "right",
+            ]) {
                 expected.insert(id, Some(role));
             }
         }
@@ -469,7 +482,7 @@ mod tests {
         for arm in ["positive", "negative"] {
             let rows = bundle[arm].as_array().unwrap();
             let running = Expected::from_trace(&rows[..68]).unwrap();
-            for cut in [72, 73, 74] {
+            for (cut, retained) in [(72, 3), (73, 3), (74, 2), (76, 1), (78, 0)] {
                 let removed = Expected::from_trace(&rows[..cut]).unwrap();
                 assert_eq!(removed.machine_ids(), ["r02", "r06", "r08", "r10", "r12"]);
                 assert!(slots(&removed.machine_ids(), running.machine_ids().into_iter()).is_err());
@@ -480,7 +493,7 @@ mod tests {
                 assert_eq!(prior.disks, ["r17", "r18", "r19"]);
                 assert_eq!(prior.copy_sizes(), None);
                 assert!(prior.require_absence);
-                assert_eq!(prior.right_absent, cut == 74);
+                assert_eq!(prior.retained_disks, retained);
                 assert!(!removed.disks_match(&[]));
                 for n in 68..cut {
                     let mut wrong = rows[..cut].to_vec();
@@ -493,7 +506,7 @@ mod tests {
                     assert!(Expected::from_trace(&wrong).is_err());
                 }
             }
-            for n in [70, 71, 75] {
+            for n in [70, 71, 75, 77, 79] {
                 assert!(Expected::from_trace(&rows[..n]).is_err());
             }
         }
@@ -505,7 +518,7 @@ mod tests {
             id: "inspector",
             disks: ["boot", "left", "right"],
             require_absence: false,
-            right_absent: false,
+            retained_disks: 3,
             sampled: None,
         };
         let sources = ["a", "b"];
@@ -525,22 +538,30 @@ mod tests {
             changed.insert(*disk, 0);
             assert!(!first.sizes_match(sources, &changed));
         }
-        let pending = FirstInspector {
-            require_absence: true,
-            right_absent: true,
-            ..first
-        };
-        assert!(!pending.sizes_match(sources, &sizes));
         let mut remaining = sizes.clone();
-        remaining.remove("right");
-        assert!(pending.sizes_match(sources, &remaining));
-        assert!(!pending.sizes_match(["b", "a"], &remaining));
-        for disk in remaining.keys() {
-            let mut changed = remaining.clone();
-            changed.remove(disk);
-            assert!(!pending.sizes_match(sources, &changed));
-            changed.insert(*disk, 0);
-            assert!(!pending.sizes_match(sources, &changed));
+        for retained_disks in (0..3).rev() {
+            let pending = FirstInspector {
+                require_absence: true,
+                retained_disks,
+                ..first
+            };
+            remaining.remove(first.disks[retained_disks]);
+            assert!(pending.sizes_match(sources, &remaining));
+            if retained_disks == 2 {
+                assert!(!pending.sizes_match(["b", "a"], &remaining));
+            }
+            for id in &first.disks[retained_disks..] {
+                let mut reappeared = remaining.clone();
+                reappeared.insert(*id, sizes[id]);
+                assert!(!pending.sizes_match(sources, &reappeared));
+            }
+            for disk in remaining.keys() {
+                let mut changed = remaining.clone();
+                changed.remove(disk);
+                assert!(!pending.sizes_match(sources, &changed));
+                changed.insert(*disk, 0);
+                assert!(!pending.sizes_match(sources, &changed));
+            }
         }
         let scanned = FirstInspector {
             sampled: Some([4096, 8192, 16384]),

@@ -65,12 +65,28 @@ class CaptureRecovery(unittest.TestCase):
             if retirement:
                 self.assertEqual(self.stage, "scan")
                 self.assertEqual(kwargs["timeout"], 1300)
+                prior = (cwd/"lab.jsonl").read_bytes().splitlines()
+                source = len(prior)
+                transitions = [i for i, line in enumerate(prior, 1)
+                               if json.loads(line)["details"].get("recovered")]
+                if source != 68:
+                    transitions.append(source+1)
+                for event in transitions:
+                    if event != 74:
+                        rows[event-1]["details"].update(recovered=True, absent_reads=2)
+                again = transitions[0] if transitions else None
+                more = tuple(transitions[1:])
                 if flag.startswith(("--interrupt-", "--disconnect-")):
-                    count = 74 if flag.startswith("--disconnect-disk-") else 72 if flag.startswith("--disconnect-") else 73
-                    fixtures.write_fixture(cwd, rows[:count], restart=69, endpoint="http://lab:7400")
-                    if count == 74:
-                        self.inventory["disk"].remove(rows[73]["details"]["id"])
-                    self.inventory["machine"].remove(rows[72]["details"]["machine"])
+                    count = {"--interrupt-retirement": 73, "--disconnect-retirement": 72,
+                             "--disconnect-disk-retirement": 74, "--disconnect-left-retirement": 76,
+                             "--disconnect-boot-retirement": 78}[flag.rsplit("-", 1)[0]]
+                    fixtures.write_fixture(cwd, rows[:count], restart=69, again=again, more=more,
+                                           endpoint="http://lab:7400")
+                    for op in (74, 76, 78):
+                        if source < op <= count:
+                            self.inventory["disk"].remove(rows[op-1]["details"]["id"])
+                    if source == 68:
+                        self.inventory["machine"].remove(rows[72]["details"]["machine"])
                     return Namespace(returncode=-signal.SIGKILL)
             elif flag.startswith("--interrupt-projection-"):
                 self.assertEqual(self.stage, "inspection")
@@ -106,13 +122,10 @@ class CaptureRecovery(unittest.TestCase):
             if getattr(self, "mismatch", False):
                 branch.details(rows, "file_check")[1]["files"]["right"]["bytes_read"] += 1
             start = self.cut + 1
-            again = start if getattr(self, "retry", False) else None
-            if retirement:
-                pending = flag.startswith("--resume-pending-")
-                again = 75 if flag.startswith("--resume-disk-") else 73 if pending else 74
-                if again in (73, 75):
-                    rows[again-1]["details"].update(recovered=True, absent_reads=2)
-            fixtures.write_fixture(cwd, rows, restart=start, again=again)
+            if not retirement:
+                again = start if getattr(self, "retry", False) else None
+                more = ()
+            fixtures.write_fixture(cwd, rows, restart=start, again=again, more=more)
             if retirement and getattr(self, "skip_fence", False):
                 with closing(sqlite3.connect(cwd/"native.sqlite")) as db:
                     for table in ("runs", "native_events", "outbox"):
@@ -710,6 +723,52 @@ class UnfinishedScanRecovery(CaptureRecovery):
         args.disconnect_inspector = not disk
         args.disconnect_disk = disk
         return branch.run(args, self.secrets)
+
+    def test_consecutive_lost_vm_and_disk_replies(self):
+        self.exercise_removals((72, 74, 76, 78), (72, 76, 78))
+
+    def test_lost_left_and_boot_replies_after_ordinary_deletions(self):
+        self.exercise_removals((76,), (78,))
+
+    def exercise_removals(self, positive, negative):
+        schedules = {"positive": positive, "negative": negative}
+        for name, cuts in schedules.items():
+            log = self.job/name/"lab.jsonl"
+            for generation, op in enumerate(cuts, 2):
+                original = log.read_bytes()
+                old = deepcopy(self.inventory)
+                args = deepcopy(self.args)
+                args.interrupt_scan = False
+                flag = next(k for k, (cut, _) in branch.RETIREMENT_CUTS.items() if cut == op)
+                setattr(args, flag, True)
+                result = branch.run(args, self.secrets)
+                self.assertEqual((result["arm"], result["events"], result["generation"]),
+                                 (name, op, generation))
+                self.assertEqual(self.check()["next_generation"], generation+1)
+                pending = log.read_bytes()
+                self.assertTrue(pending.startswith(original))
+                with self.assertRaisesRegex(RuntimeError, "requires an unfinished scan"):
+                    branch.run(args, self.secrets)
+                with patch.object(branch.live, "inventory", side_effect=[self.inventory, old]):
+                    with self.assertRaisesRegex(RuntimeError, "inventory mismatch"):
+                        branch.run(self.args, self.secrets)
+                self.assertEqual(log.read_bytes(), pending)
+                self.assertFalse((self.job/"request.json").exists())
+            self.args.interrupt_scan = name == "positive"
+            bundle = branch.run(self.args, self.secrets)
+            self.assertTrue(log.read_bytes().startswith(pending))
+        self.assertEqual(bundle["schema"], branch.RETIREMENT_CHAIN)
+        self.assertEqual(branch.replay(bundle, CLI), bundle["summary"])
+        for name, cuts in schedules.items():
+            rows = bundle[name]
+            self.assertEqual(branch.restart_indices(rows), (68, *cuts))
+            for generation, op in enumerate(cuts, 3):
+                self.assertEqual(rows[op]["writer_generation"], generation)
+                self.assertEqual(rows[op]["details"], dict(rows[op-1]["details"], recovered=True, absent_reads=2))
+                changed = deepcopy(bundle)
+                del changed[name][op]["writer_generation"]
+                with self.assertRaises((RuntimeError, ValueError)):
+                    branch.replay(changed, CLI)
 
     def test_lost_disk_reply_reconciles_only_the_right_copy(self):
         for name in ("positive", "negative"):

@@ -34,7 +34,7 @@ pub struct Native {
     next: i64,
     pending: BTreeMap<String, (i64, Command)>,
     poisoned: bool,
-    mode: Mode,
+    needs_disk_receipt: bool,
     #[cfg(feature = "fault-drills")]
     pub(super) interrupt_projection: Option<bool>,
 }
@@ -166,6 +166,22 @@ fn seeded_tail(events: &[Vec<u8>]) -> Result<()> {
     super::grade_recovery::seeded_removal_tail(machine, events[15..].iter().map(Vec::as_slice))
 }
 
+// Recover writer boundaries from the private outbox. Replay below checks
+// the exact sequence, operation IDs and kinds against the native events.
+fn disk_writer(
+    history: &[tomo_journal::Event],
+    op: usize,
+    action: &str,
+    kind: &str,
+) -> Result<i64> {
+    let request = format!("native/{op}/{action}");
+    history
+        .iter()
+        .find(|e| e.request == request && e.kind == kind)
+        .map(|e| e.generation)
+        .ok_or_else(|| ERROR.into())
+}
+
 impl Native {
     pub fn open(token: &str, log: Option<&str>) -> Result<Self> {
         Self::at(
@@ -201,7 +217,7 @@ impl Native {
         .map(|(native, _)| native)
     }
 
-    /// Reopen only the right inspector disk dispatch. Live absence and
+    /// Reopen only the pending inspector disk dispatch. Live absence and
     /// ownership checks must succeed before recording its recovered receipt.
     pub(super) fn open_pending_disk(token: &str, log: &str) -> Result<Self> {
         Self::load(
@@ -317,14 +333,13 @@ impl Native {
             next: 1,
             pending: BTreeMap::new(),
             poisoned: false,
-            mode,
+            needs_disk_receipt: mode == Mode::DiskRemovalPending,
             #[cfg(feature = "fault-drills")]
             interrupt_projection: None,
         };
         if let Some(raw) = log {
             let history = ledger.db.events_after(&ledger.run, 0).map_err(failed)?;
-            let mut restart = None;
-            let events = if matches!(
+            let (events, generations) = if matches!(
                 mode,
                 Mode::Resolved
                     | Mode::TemplateCleanup(_)
@@ -338,8 +353,8 @@ impl Native {
                 }
                 let count = raw.lines().count();
                 // Refused attempts may advance the fence without writing.
-                // Each cleanup suffix contains a dispatch. Bind its last outbox
-                // generation to all suffix rows, then check every outbox entry.
+                // Single-writer cleanup suffixes share their last dispatch's
+                // generation. Disk recovery can span several verified writers.
                 let cleanup_generation = || -> Result<i64> {
                     let generation = history.last().ok_or(ERROR)?.generation;
                     if !(2..ledger.run.generation()).contains(&generation) {
@@ -348,7 +363,9 @@ impl Native {
                     Ok(generation)
                 };
                 let (cut, generation) = match mode {
-                    Mode::DiskRemovalPending if count == 74 => (68, cleanup_generation()?),
+                    Mode::DiskRemovalPending if matches!(count, 74 | 76 | 78) => {
+                        (68, disk_writer(&history, 70, "stop", "dispatch")?)
+                    }
                     Mode::InspectorRemoved if count == 73 => (68, cleanup_generation()?),
                     Mode::InspectorRemovalPending if count == 72 => (68, cleanup_generation()?),
                     Mode::SeededCleanup if count == 18 => (15, cleanup_generation()?),
@@ -364,9 +381,23 @@ impl Native {
                     }
                     _ => return Err(ERROR.into()),
                 };
-                restart = Some((cut as i64, generation));
                 let mut expected = vec![1; count];
                 expected[cut..].fill(generation);
+                if mode == Mode::DiskRemovalPending {
+                    if generation < 2 {
+                        return Err(ERROR.into());
+                    }
+                    // Each removal completion and the next dispatch must
+                    // share a writer. The journal checks monotonicity.
+                    for op in (72..count).step_by(2) {
+                        let action = if op == 72 {
+                            "remove_machine"
+                        } else {
+                            "remove_disk"
+                        };
+                        expected[op..op + 2].fill(disk_writer(&history, op, action, "completed")?);
+                    }
+                }
                 let events = ledger
                     .db
                     .native_events_for_generations(&ledger.run, &expected)
@@ -387,6 +418,12 @@ impl Native {
                         .collect::<Result<Vec<Value>>>()?;
                     if mode == Mode::DiskRemovalPending {
                         super::branch_recovery::validate_pending_disk_tail(&trace)?;
+                        for op in (72..count).step_by(2) {
+                            let recovered = trace[op]["details"]["recovered"] == true;
+                            if recovered != (expected[op] > expected[op - 1]) {
+                                return Err(ERROR.into());
+                            }
+                        }
                     } else if mode == Mode::InspectorRemovalPending {
                         super::branch_recovery::validate_pending_retirement_tail(&trace)?;
                     } else {
@@ -401,12 +438,14 @@ impl Native {
                         return Err(ERROR.into());
                     }
                 }
-                events
+                (events, expected)
             } else {
-                ledger
+                let events = ledger
                     .db
                     .initial_native_events(&ledger.run)
-                    .map_err(failed)?
+                    .map_err(failed)?;
+                let generations = vec![1; events.len()];
+                (events, generations)
             };
             let projected = if mode == Mode::Repair {
                 missing = missing_line(&events, raw.len())?;
@@ -435,11 +474,7 @@ impl Native {
                 }
                 Ok(())
             };
-            for bytes in events {
-                let generation = match restart {
-                    Some((cut, generation)) if ledger.next > cut => generation,
-                    _ => 1,
-                };
+            for (bytes, generation) in events.into_iter().zip(generations) {
                 let row: Value = serde_json::from_slice(&bytes).map_err(failed)?;
                 let d = &row["details"];
                 let action = row["action"].as_str().ok_or(ERROR)?;
@@ -522,7 +557,7 @@ impl Native {
                 let (seq, prefix) = match mode {
                     Mode::SeededCleanup => (18, "remove_machine/"),
                     Mode::InspectorRemovalPending => (72, "remove_machine/"),
-                    _ => (74, "remove_disk/"),
+                    _ => (ledger.next - 1, "remove_disk/"),
                 };
                 if !matches!(ledger.pending.first_key_value(), Some((action, (op, _))) if *op == seq && action.starts_with(prefix))
                 {
@@ -600,8 +635,7 @@ impl Native {
         let action = row["action"].as_str().ok_or(ERROR)?.to_owned();
         let stage = row["stage"].as_str().ok_or(ERROR)?.to_owned();
         let seq = self.next;
-        if self.mode == Mode::DiskRemovalPending
-            && seq == 75
+        if self.needs_disk_receipt
             && (stage != "receipt"
                 || action != "remove_disk"
                 || row["details"]["recovered"] != true
@@ -673,6 +707,7 @@ impl Native {
                 }
             })?;
         self.next += 1;
+        self.needs_disk_receipt = false;
         self.poisoned = false;
         Ok(row)
     }
@@ -760,6 +795,8 @@ mod tests {
                     "machine",
                 ),
                 (Mode::DiskRemovalPending, 74, "remove_disk", "id"),
+                (Mode::DiskRemovalPending, 76, "remove_disk", "id"),
+                (Mode::DiskRemovalPending, 78, "remove_disk", "id"),
             ] {
                 for case in ["ok", "wrong_target", "wrong_cut", "missing", "receipt"] {
                     let mut rows = bundle[arm].as_array().unwrap()[..=op_seq].to_vec();
@@ -832,6 +869,78 @@ mod tests {
                     });
                 }
             }
+        }
+    }
+
+    #[test]
+    fn pending_boot_requires_matching_writers_for_each_recovered_reply() {
+        let bundle: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/branch-grade/unfinished.json"
+        ))
+        .unwrap();
+        // Bits correspond to VM, right and left. Exercise every combination
+        // before boot removal, plus false claims and an unmarked takeover.
+        for (writers, markers) in
+            (0..8)
+                .map(|mask| (mask, mask))
+                .chain([(0, 1), (0, 2), (0, 4), (1, 0)])
+        {
+            let mut rows = bundle["positive"].as_array().unwrap()[..79].to_vec();
+            rows[68]
+                .as_object_mut()
+                .unwrap()
+                .remove("writer_generation");
+            with_ledger(|mut n, f, db, log, id| {
+                for row in &rows[1..68] {
+                    n.record(f, row.clone()).unwrap();
+                }
+                drop(n);
+                let prefix = fs::read_to_string(log).unwrap();
+                let mut writer = Native::at(db, id, "endpoint", Some(&prefix)).unwrap();
+                for row in &rows[68..72] {
+                    writer.record(f, row.clone()).unwrap();
+                }
+                for (bit, op) in [72, 74, 76, 78].into_iter().enumerate() {
+                    if op == 78 || writers & (1 << bit) != 0 {
+                        drop(writer);
+                        let raw = fs::read_to_string(log).unwrap();
+                        let mode = if op == 72 {
+                            Mode::InspectorRemovalPending
+                        } else {
+                            Mode::DiskRemovalPending
+                        };
+                        let reopen = || Native::load(db, id, "endpoint", Some(&raw), mode);
+                        if op == 78 && writers != markers {
+                            assert!(reopen().is_err());
+                            assert_eq!(fs::read_to_string(log).unwrap(), raw);
+                            return;
+                        }
+                        drop(reopen().unwrap());
+                        writer = reopen().unwrap().0;
+                    }
+                    let mut receipt = rows[op].clone();
+                    if op == 78 || markers & (1 << bit) != 0 {
+                        receipt["details"]["recovered"] = json!(true);
+                        receipt["details"]["absent_reads"] = json!(2);
+                    }
+                    writer.record(f, receipt).unwrap();
+                    if op < 78 {
+                        writer.record(f, rows[op + 1].clone()).unwrap();
+                    }
+                }
+                assert_eq!(writers, markers);
+                assert!(writer.settled());
+                let history = writer.db.events_after(&writer.run, 0).unwrap();
+                for op in [74, 76, 78] {
+                    let request = format!("native/{op}/remove_disk");
+                    let kinds = history
+                        .iter()
+                        .filter(|e| e.request == request)
+                        .map(|e| e.kind.as_str())
+                        .collect::<Vec<_>>();
+                    assert_eq!(kinds, ["intent", "dispatch", "completed"]);
+                }
+            });
         }
     }
 

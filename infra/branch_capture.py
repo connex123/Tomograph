@@ -53,13 +53,14 @@ def retained(rows, env):
     disks = sorted(r["details"]["disk"] for r in rows if r["action"] == "disk_ready")
     points = [r["details"] for r in rows if r["action"] == "point_ready"]
     frozen = [p["frozen_boot"] for p in points]
-    if len(rows) in (72, 73, 74):
+    if len(rows) in (72, 73, 74, 76, 78):
         inspector = rows[67]["details"]
         machines.remove(inspector["machine"])
-        if len(rows) == 74:
-            disks.remove(inspector["right"])
+        for cut, key in ((74, "right"), (76, "left"), (78, "disk")):
+            if len(rows) >= cut:
+                disks.remove(inspector[key])
     expected = {56: (5, 5, 3), 68: (6, 8, 3), 69: (6, 8, 3), 72: (5, 8, 3), 73: (5, 8, 3),
-                74: (5, 7, 3)}
+                74: (5, 7, 3), 76: (5, 6, 3), 78: (5, 5, 3)}
     require((len(machines), len(disks), len(points)) == expected.get(len(rows)), "wrong capture inventory")
     wanted = dict(machine=machines, point=sorted(p["point"] for p in points), disk=disks, network=[])
 
@@ -140,7 +141,8 @@ def drive(work, lock, env, command, secret, prior_report=None):
     mode = "ab" if resuming else "xb"
     # Retirement adds a separate reconciliation deadline before fresh scans.
     interrupted = command[1].startswith(("--interrupt-retirement-", "--disconnect-retirement-",
-                                         "--disconnect-disk-retirement-"))
+                                         "--disconnect-disk-retirement-", "--disconnect-left-retirement-",
+                                         "--disconnect-boot-retirement-"))
     retiring = interrupted or command[1].startswith(("--resume-scan-", "--resume-retirement-",
                                                       "--resume-pending-retirement-", "--resume-disk-retirement-"))
     timeout = 1300 if retiring else 980

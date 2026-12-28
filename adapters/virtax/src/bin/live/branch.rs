@@ -60,7 +60,7 @@ pub(super) enum Mode {
     RefuseInspection,
     InterruptScan,
     ResumeScan,
-    DisconnectDisk,
+    DisconnectDisk(usize),
     ResumePendingDisk,
     DisconnectRetirement,
     ResumePendingRetirement,
@@ -71,7 +71,9 @@ pub(super) enum Mode {
 pub(super) fn mode(flag: &str) -> Option<(Mode, bool)> {
     let (prefix, side) = flag.rsplit_once('-')?;
     let mode = match prefix {
-        "--disconnect-disk-retirement" => Mode::DisconnectDisk,
+        "--disconnect-disk-retirement" => Mode::DisconnectDisk(74),
+        "--disconnect-left-retirement" => Mode::DisconnectDisk(76),
+        "--disconnect-boot-retirement" => Mode::DisconnectDisk(78),
         "--resume-disk-retirement" => Mode::ResumePendingDisk,
         "--disconnect-retirement" => Mode::DisconnectRetirement,
         "--resume-pending-retirement" => Mode::ResumePendingRetirement,
@@ -110,7 +112,7 @@ pub(super) async fn run(
         mode,
         Mode::Interrupt
             | Mode::InterruptScan
-            | Mode::DisconnectDisk
+            | Mode::DisconnectDisk(_)
             | Mode::DisconnectRetirement
             | Mode::InterruptRetirement
             | Mode::InterruptProjection
@@ -129,7 +131,7 @@ pub(super) async fn run(
         Mode::ResumeScan
             | Mode::InterruptRetirement
             | Mode::ResumeRetirement
-            | Mode::DisconnectDisk
+            | Mode::DisconnectDisk(_)
             | Mode::DisconnectRetirement
             | Mode::ResumePendingDisk
             | Mode::ResumePendingRetirement
@@ -137,9 +139,18 @@ pub(super) async fn run(
     let (mut lab, prior) =
         if retire || mode == Mode::Resume || mode == Mode::ResumeInspection || refuse {
             let receipts = super::receipts::Receipts::open(32768)?;
-            let parse = if mode == Mode::ResumePendingDisk {
+            // A later cut can be injected while recovering a previous lost reply.
+            let source = match mode {
+                Mode::DisconnectDisk(_) => match receipts.text.lines().count() {
+                    72 => Mode::ResumePendingRetirement,
+                    74 | 76 => Mode::ResumePendingDisk,
+                    _ => Mode::ResumeScan,
+                },
+                other => other,
+            };
+            let parse = if source == Mode::ResumePendingDisk {
                 super::branch_recovery::parse_pending_disk
-            } else if mode == Mode::ResumePendingRetirement {
+            } else if source == Mode::ResumePendingRetirement {
                 super::branch_recovery::parse_pending_retirement
             } else if mode == Mode::ResumeRetirement {
                 super::branch_recovery::parse_retirement
@@ -228,8 +239,14 @@ mod tests {
             );
             assert!(
                 mode(&format!("--disconnect-disk-retirement-{side}"))
-                    == Some((Mode::DisconnectDisk, tamper))
+                    == Some((Mode::DisconnectDisk(74), tamper))
             );
+            for (role, cut) in [("left", 76), ("boot", 78)] {
+                assert!(
+                    mode(&format!("--disconnect-{role}-retirement-{side}"))
+                        == Some((Mode::DisconnectDisk(cut), tamper))
+                );
+            }
             assert!(
                 mode(&format!("--resume-disk-retirement-{side}"))
                     == Some((Mode::ResumePendingDisk, tamper))

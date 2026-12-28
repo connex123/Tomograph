@@ -643,11 +643,13 @@ impl Lab {
         let cut = match mode {
             Mode::Resume => 56,
             Mode::ResumeInspection | Mode::RefuseInspection => 69,
-            Mode::ResumeScan
-            | Mode::InterruptRetirement
-            | Mode::DisconnectRetirement
-            | Mode::DisconnectDisk => 68,
-            Mode::ResumePendingDisk => 74,
+            Mode::ResumeScan | Mode::InterruptRetirement | Mode::DisconnectRetirement => 68,
+            Mode::DisconnectDisk(next @ (74 | 76 | 78))
+                if matches!(trace.len(), 68 | 72 | 74 | 76) && trace.len() < next =>
+            {
+                trace.len()
+            }
+            Mode::ResumePendingDisk if matches!(trace.len(), 74 | 76 | 78) => trace.len(),
             Mode::ResumePendingRetirement => 72,
             Mode::ResumeRetirement => 73,
             _ => return Err("invalid branch resume mode".into()),
@@ -655,8 +657,8 @@ impl Lab {
         if trace.len() != cut {
             return Err("wrong inspector recovery mode".into());
         }
-        let pending = mode == Mode::ResumePendingRetirement;
-        let disk_pending = mode == Mode::ResumePendingDisk;
+        let pending = cut == 72;
+        let disk_pending = matches!(cut, 74 | 76 | 78);
         let removed = disk_pending || pending || mode == Mode::ResumeRetirement;
         let retire = cut == 68 || removed;
         let expected = super::branch_inspect::Expected::from_trace(&trace)?;
@@ -678,7 +680,7 @@ impl Lab {
             if !removed {
                 machines.push(OwnedMachine::first_inspector(prior.id, prior.disks));
             }
-            let retained = if disk_pending { 2 } else { 3 };
+            let retained = prior.retained_disks;
             disks.extend(prior.disks[..retained].iter().copied().map(str::to_owned));
             prior.copy_sizes()
         });
@@ -692,7 +694,9 @@ impl Lab {
         }
         let token = expected.token.to_owned();
         let target = match &expected.inspector {
-            Some(first) if disk_pending => Some(("remove_disk", first.disks[2].to_owned())),
+            Some(first) if disk_pending => {
+                Some(("remove_disk", first.disks[first.retained_disks].to_owned()))
+            }
             Some(first) if pending => Some(("remove_machine", first.id.to_owned())),
             _ if pending || disk_pending => return Err("missing inspector".into()),
             _ => None,
@@ -771,8 +775,11 @@ impl Lab {
                     return super::unsealed::kill();
                 }
             }
-            lab.retire_inspector_disks(mode == Mode::DisconnectDisk)
-                .await?;
+            let interrupt_at = match mode {
+                Mode::DisconnectDisk(next) => Some(next),
+                _ => None,
+            };
+            lab.retire_inspector_disks(interrupt_at).await?;
             lab.closed = false;
         }
         Ok(lab)
@@ -818,10 +825,13 @@ impl Lab {
     }
 
     // All paths require a complete removal receipt. A new writer has
-    // already verified the surviving graph, including all three disks.
-    async fn retire_inspector_disks(&mut self, disconnect: bool) -> R<()> {
+    // already verified the surviving graph and remaining disks.
+    async fn retire_inspector_disks(&mut self, interrupt_at: Option<usize>) -> R<()> {
         if !self.closed
-            || !matches!((self.trace.len(), self.disks.len()), (73, 8) | (75, 7))
+            || !matches!(
+                (self.trace.len(), self.disks.len()),
+                (73, 8) | (75, 7) | (77, 6) | (79, 5)
+            )
             || self.machines.len() != 5
             || !self.native.settled()
         {
@@ -833,20 +843,21 @@ impl Lab {
                 return Err("retained disk identity changed".into());
             }
         }
-        if disconnect {
-            #[cfg(feature = "fault-drills")]
-            if self.trace.len() == 73 {
-                let id = self.disks[7].clone();
-                self.record("intent", "remove_disk", json!({"id":id}))?;
-                super::transport_fault::disconnect_remove_disk(&id).await?;
-                if self.trace.len() == 74 && self.native.pending_target("remove_disk", &id) {
-                    return super::unsealed::kill();
-                }
-            }
-            return Err("unverified inspector disk disconnect".into());
-        }
         while self.disks.len() > 5 {
             let id = self.disks.last().ok_or("missing inspector disk")?.clone();
+            if interrupt_at == Some(self.trace.len() + 1) {
+                #[cfg(feature = "fault-drills")]
+                {
+                    self.record("intent", "remove_disk", json!({"id":id}))?;
+                    super::transport_fault::disconnect_remove_disk(&id).await?;
+                    if Some(self.trace.len()) == interrupt_at
+                        && self.native.pending_target("remove_disk", &id)
+                    {
+                        return super::unsealed::kill();
+                    }
+                }
+                return Err("unverified inspector disk disconnect".into());
+            }
             self.remove_storage(&id, false).await?;
             self.disks.pop();
         }

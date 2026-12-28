@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from copy import deepcopy
+from itertools import combinations
 from unittest.mock import patch
 
 if __package__:
@@ -332,7 +333,7 @@ def rejected_pair(reverse=False):
     return rows[:20] + [running, confirmed] + rows[26:]
 
 
-def write_fixture(path, rows, restart=None, swap=False, *, again=None, endpoint=None):
+def write_fixture(path, rows, restart=None, swap=False, *, again=None, more=(), endpoint=None):
     database = path / "native.sqlite"
     projection = path / "lab.jsonl"
     database.unlink(missing_ok=True)
@@ -346,16 +347,15 @@ def write_fixture(path, rows, restart=None, swap=False, *, again=None, endpoint=
             inventory = rows[0]["details"]
             values = ["native-v1", endpoint, inventory["build"], inventory["rules"], IMAGE]
             policy = hashlib.sha256(json.dumps(values, separators=(",", ":")).encode()).digest()
+        changes = tuple(i for i in (restart, again, *more) if i is not None)
         db.execute("INSERT INTO runs VALUES(1,'tomograph-lab',?,?,?)",
-                   (TOKEN, policy, 3 if again else 2 if restart else 1))
+                   (TOKEN, policy, 1 + len(changes)))
         pending = {}
         cid = out = 0
         for seq, row in enumerate(rows, 1):
-            gen = 2 if restart and seq >= restart else 1
-            row["elapsed_us"] = seq if gen == 1 else seq - restart
-            if again and seq >= again:
-                gen = 3
-                row["elapsed_us"] = seq - again
+            starts = [i for i in changes if i <= seq]
+            gen = 1 + len(starts)
+            row["elapsed_us"] = seq - (starts[-1] if starts else 0)
             stage, action, d = row["stage"], row["action"], row["details"]
             role = d.get("role")
             if stage == "intent":
@@ -624,7 +624,7 @@ class Ledger(unittest.TestCase):
 
     def test_pending_inspector_only_exact_dispatch_on_original_endpoint(self):
         endpoint = "http://lab:7400"
-        for cut, action in ((72, "remove_machine"), (74, "remove_disk")):
+        for cut, action in ((72, "remove_machine"), (74, "remove_disk"), (76, "remove_disk"), (78, "remove_disk")):
             with self.subTest(cut=cut):
                 self.check_pending_dispatch(endpoint, cut, action)
 
@@ -680,6 +680,59 @@ class Ledger(unittest.TestCase):
                                                            absent_reads=2))
             self.assertEqual(counts["operations"], 58)
             self.assertEqual(verified[75]["details"]["id"], prefix[67]["details"]["left"])
+
+    def test_every_subset_of_lost_retirement_replies_preserves_all_prefixes(self):
+        endpoint = "http://lab:7400"
+        for tamper in (False, True):
+            for count in range(1, 5):
+                for changes in combinations((73, 75, 77, 79), count):
+                    with self.subTest(tamper=tamper, changes=changes):
+                        rows = unfinished_branch(tamper)
+                        starts = []
+                        writers = [(1, 1), (69, 2)]
+                        prior = []
+                        for seq in changes:
+                            write_fixture(self.path, rows[:seq-1], restart=69, endpoint=endpoint,
+                                          again=starts[0] if starts else None, more=starts[1:])
+                            prefix, fence, actual = branch_snapshot_with_writers(self.path, endpoint=endpoint)
+                            self.assertEqual((actual, fence), (writers, len(writers)))
+                            self.assertEqual(prefix[:len(prior)], prior)
+                            self.assertEqual(prefix[-1]["details"]["operation"], seq-1)
+                            rows[seq-1]["details"].update(recovered=True, absent_reads=2)
+                            prior = prefix
+                            starts.append(seq)
+                            writers.append((seq, fence+1))
+                        write_fixture(self.path, rows, restart=69, again=changes[0], more=changes[1:])
+                        counts, verified, actual = verify_writers(self.path)
+                        self.assertEqual(actual, writers)
+                        self.assertEqual(verified[:len(prior)], prior)
+                        self.assertEqual(counts["operations"], 58)
+
+    def test_compound_pending_requires_exact_disk_order_and_evidence(self):
+        endpoint = "http://lab:7400"
+        for cut in (76, 78):
+            for index, fields in ((cut-1, dict(id="disk-right")), (74, dict(absent_reads=1)),
+                                  (72, dict(recovered=1)), (73, dict(id="disk-left")),
+                                  (cut-2, dict(id="disk-inspector")), (cut-1, dict(extra=False))):
+                with self.subTest(cut=cut, index=index, fields=fields):
+                    rows = unfinished_branch()[:cut]
+                    for op in range(72, cut, 2):
+                        rows[op]["details"].update(recovered=True, absent_reads=2)
+                    rows[index]["details"].update(fields)
+                    write_fixture(self.path, rows, restart=69, again=73, more=range(75, cut, 2),
+                                  endpoint=endpoint)
+                    with self.assertRaises(ValueError):
+                        branch_snapshot_with_writers(self.path, endpoint=endpoint)
+
+    def test_compound_writer_must_complete_pending_operation(self):
+        for changes in ((73, 74), (74, 75), (74, 77), (75, 76), (77, 78), (79, 80)):
+            with self.subTest(changes=changes):
+                rows = unfinished_branch()
+                for seq in changes:
+                    if seq % 2:
+                        rows[seq-1]["details"].update(recovered=True, absent_reads=2)
+                write_fixture(self.path, rows, restart=69, again=changes[0], more=changes[1:])
+                self.reject()
 
     def test_pending_disk_requires_confirmed_machine_and_original_right_disk(self):
         endpoint = "http://lab:7400"

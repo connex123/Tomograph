@@ -261,7 +261,8 @@ pub(super) fn parse_retirement(
     parse_prefix(raw, worker_pin, scan_pin, tamper, secret, 73)
 }
 
-/// Only the ordinary removal receipt may precede the first disk dispatch.
+/// The journal must end at a disk intent. Earlier removals may have
+/// recovered receipts, each with its own writer in the native ledger.
 pub(super) fn parse_pending_disk(
     raw: &str,
     worker_pin: &str,
@@ -269,24 +270,44 @@ pub(super) fn parse_pending_disk(
     tamper: bool,
     secret: &[u8; 32],
 ) -> Result<(Vec<Value>, Value)> {
-    parse_prefix(raw, worker_pin, scan_pin, tamper, secret, 74)
+    let count = raw.lines().take(79).count();
+    if !matches!(count, 74 | 76 | 78) {
+        return Err(INVALID.into());
+    }
+    parse_prefix(raw, worker_pin, scan_pin, tamper, secret, count)
+}
+
+fn removal_receipt(tail: &mut Prefix<'_>, action: &str) -> Result<()> {
+    let mut details = tail.rows[tail.next - 1]["details"].clone();
+    if tail.rows.get(tail.next).ok_or(INVALID)?["details"]["recovered"] == true {
+        details["recovered"] = json!(true);
+        details["absent_reads"] = json!(2);
+    }
+    tail.take("receipt", action, details)
 }
 
 pub(super) fn validate_pending_disk_tail(trace: &[Value]) -> Result<()> {
-    if trace.len() != 74 {
+    if !matches!(trace.len(), 74 | 76 | 78) {
         return Err(INVALID.into());
     }
-    validate_retirement_tail(&trace[..73])?;
-    let right = trace[67]["details"]["right"]
-        .as_str()
-        .filter(|id| !id.is_empty())
-        .ok_or(INVALID)?;
-    Prefix {
-        rows: trace,
-        next: 73,
-        used: BTreeSet::new(),
+    let mut tail = retirement_intent(trace)?;
+    removal_receipt(&mut tail, "remove_machine")?;
+    for role in ["right", "left", "disk"] {
+        let id = trace[67]["details"][role]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or(INVALID)?;
+        tail.take(
+            "intent",
+            "remove_disk",
+            json!({"id":id,"operation":tail.next+1}),
+        )?;
+        if tail.next == trace.len() {
+            return Ok(());
+        }
+        removal_receipt(&mut tail, "remove_disk")?;
     }
-    .take("intent", "remove_disk", json!({"id":right,"operation":74}))
+    Err(INVALID.into())
 }
 
 /// The journal alone cannot establish that the removal succeeded.
@@ -366,11 +387,16 @@ fn parse_prefix(
     let mut rows = Vec::with_capacity(count);
     let mut elapsed = 0;
     for line in raw.split_terminator('\n') {
-        // Only the retirement prefix spans two writer-local clocks.
-        if matches!(count, 72..=74) && rows.len() == 68 {
+        let row: Value = serde_json::from_str(line).map_err(|_| INVALID)?;
+        // Writer clocks restart only at abandonment and reconciled receipts.
+        // The exact receipt and corresponding writer change are checked below
+        // and by the native ledger respectively.
+        if count >= 72
+            && (rows.len() == 68
+                || matches!(rows.len(), 72 | 74 | 76) && row["details"]["recovered"] == true)
+        {
             elapsed = 0;
         }
-        let row: Value = serde_json::from_str(line).map_err(|_| INVALID)?;
         let time = row["elapsed_us"].as_u64().ok_or(INVALID)?;
         // Reject duplicate keys, noncanonical representations and extra fields.
         if row.as_object().is_none_or(|obj| obj.len() != 4)
@@ -425,7 +451,7 @@ fn parse_prefix(
     match (count, prefix.next) {
         (72, 68) => validate_pending_retirement_tail(&rows)?,
         (73, 68) => validate_retirement_tail(&rows)?,
-        (74, 68) => validate_pending_disk_tail(&rows)?,
+        (74 | 76 | 78, 68) => validate_pending_disk_tail(&rows)?,
         (_, consumed) if consumed == rows.len() => {}
         _ => return Err(INVALID.into()),
     }
@@ -572,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_disk_requires_original_retirement_and_only_the_right_intent() {
+    fn pending_right_disk_requires_exact_retirement_and_intent() {
         let bundle: Value = serde_json::from_str(include_str!(
             "../../../../../docs/runs/branch-grade/unfinished.json"
         ))
@@ -620,6 +646,70 @@ mod tests {
             ] {
                 let mut wrong = rows.clone();
                 wrong[73]["details"][key] = value;
+                assert!(parse(&wrong).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn every_pending_disk_accepts_only_the_matching_prior_receipts() {
+        let bundle: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/branch-grade/unfinished.json"
+        ))
+        .unwrap();
+        let pair = include_str!("../../../../../docs/runs/branch-grade/unfinished.hex").trim();
+        for (arm, tamper, input) in [
+            ("positive", false, &pair[..64]),
+            ("negative", true, &pair[64..]),
+        ] {
+            let secret = decode(input).unwrap();
+            let trace = bundle[arm].as_array().unwrap();
+            let scanner = trace[47]["details"]["scanner_sha256"].as_str().unwrap();
+            let parse =
+                |rows: &[Value]| parse_pending_disk(&log(rows), WORKER, scanner, tamper, &secret);
+            let mut base = trace[..79].to_vec();
+            base[68]
+                .as_object_mut()
+                .unwrap()
+                .remove("writer_generation");
+            for cut in [74, 76, 78] {
+                assert!(parse(&base[..cut + 1]).is_err());
+                let receipts: Vec<_> = (72..cut).step_by(2).collect();
+                for mask in 0..(1 << receipts.len()) {
+                    let mut rows = base[..cut].to_vec();
+                    for (bit, &i) in receipts.iter().enumerate() {
+                        if mask & (1 << bit) != 0 {
+                            rows[i]["details"]["recovered"] = json!(true);
+                            rows[i]["details"]["absent_reads"] = json!(2);
+                            rows[i]["elapsed_us"] = json!(0);
+                        }
+                    }
+                    assert_eq!(parse(&rows).unwrap().0, rows);
+                    for &i in &receipts {
+                        for (field, value) in [
+                            ("recovered", json!(false)),
+                            ("absent_reads", json!(1)),
+                            ("operation", json!(70)),
+                            ("extra", json!(true)),
+                        ] {
+                            let mut bad = rows.clone();
+                            bad[i]["details"][field] = value;
+                            assert!(validate_pending_disk_tail(&bad).is_err());
+                        }
+                    }
+                }
+                for i in (73..cut).step_by(2) {
+                    let mut wrong = base[..cut].to_vec();
+                    wrong[i]["details"]["id"] = json!("r20");
+                    if i + 1 < cut {
+                        wrong[i + 1]["details"]["id"] = json!("r20");
+                    }
+                    assert!(parse(&wrong).is_err());
+                }
+                let mut wrong = base[..cut].to_vec();
+                wrong[cut - 2]["elapsed_us"] = json!(0);
+                assert!(parse(&wrong).is_err());
+                wrong[cut - 2]["details"]["recovered"] = json!(true);
                 assert!(parse(&wrong).is_err());
             }
         }

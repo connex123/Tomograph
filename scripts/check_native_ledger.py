@@ -1,4 +1,4 @@
-"""Offline consistency checks for closed lifecycles and a settled branch prefix.
+"""Offline consistency checks for closed lifecycles and interrupted branch prefixes.
 
 This checks the two private records against each other and the driver's
 protocol. Neither is a signature, a guest verdict or independent inventory.
@@ -25,6 +25,8 @@ SOURCES = {
 GRADE_ROLES = ("gradeleft", "graderight")
 TEMPLATE_ORDER = (("left", 1), ("right", 1), ("right", 2), ("left", 2))
 BOOT_ROLES = ("parent", "cold", *GRADE_ROLES, *(f"grade{s}{n}" for s, n in TEMPLATE_ORDER))
+INSPECTOR_DISK_CUTS = (74, 76, 78)
+INSPECTOR_REMOVALS = (72, *INSPECTOR_DISK_CUTS)
 RULES = {"d9ad17fef3331ffd": 9, "8c7846ee18fee6db": 10}
 
 
@@ -101,16 +103,17 @@ def cross_check(db, lines, events, token, *, open_prefix=False, pending_removal=
                 # Refused recoveries may acquire a generation without writing.
                 restart = seq
             elif restart == 69 and events[1]["details"].get("role") == "parent":
-                # A new writer may close the exact pending removal, or
-                # begin disk cleanup after a confirmed removal.
-                require(again is None and seq in (73, 74, 75))
-                expected = {
-                    73: {72: (len(commands), "remove_machine", None)},
-                    74: {},
-                    75: {74: (len(commands), "remove_disk", None)},
-                }
-                require(pending == expected[seq])
-                again = seq
+                # A confirmed VM handoff at 74 is a separate schedule.
+                # Otherwise every new writer closes the last dispatch.
+                if seq == 74:
+                    require(again is None and not pending)
+                else:
+                    op = seq - 1
+                    require(again != 74 and op in INSPECTOR_REMOVALS)
+                    action = "remove_machine" if op == 72 else "remove_disk"
+                    require(pending == {op: (len(commands), action, None)})
+                if again is None:
+                    again = seq
             elif events[1]["details"].get("role") == "gradeleft":
                 # Two seeded trials, then one stop and an outstanding VM
                 # removal. The next writer must close that same operation.
@@ -157,8 +160,8 @@ def cross_check(db, lines, events, token, *, open_prefix=False, pending_removal=
             outbox.append((run, len(outbox) + 1, cid, gen, kind))
     if pending_removal is not None:
         # Lifecycle binds each dispatched removal to the original boot receipt.
-        require(open_prefix and pending_removal == len(events) and pending_removal in (18, 72, 74))
-        action = "remove_disk" if pending_removal == 74 else "remove_machine"
+        require(open_prefix and pending_removal == len(events) and pending_removal in (18, *INSPECTOR_REMOVALS))
+        action = "remove_disk" if pending_removal in INSPECTOR_DISK_CUTS else "remove_machine"
         require(pending == {pending_removal: (len(commands), action, None)})
         commands[-1][-2] = "dispatching"
     else:
@@ -208,8 +211,16 @@ def check_attachment(report):
 class Lifecycle:
     """Consume the exact supported driver schedules, including reverse cleanup."""
 
-    def __init__(self, events, restart, again=None):
+    def __init__(self, events, restart, again=None, more=()):
         self.events, self.restart, self.again = events, restart, again
+        self.transitions = (restart, again, *more)
+        if restart == 69 and again is not None:
+            # Only an ordered subset of recovered receipts may switch writers.
+            # A standalone restart before disk cleanup has no recovered reply.
+            receipts = tuple(op + 1 for op in INSPECTOR_REMOVALS if op + 1 in self.transitions)
+            require(self.transitions[1:] in ((74,), receipts))
+        else:
+            require(not more)
         self.index = 0
         self.used = set()
         self.machines, self.disks, self.points = {}, {}, []
@@ -309,7 +320,7 @@ class Lifecycle:
         if action == "stop" and self.index + 1 == self.again:
             # The retained VM must be confirmed stopped, never absent.
             fields.update(recovered=True, stopped_reads=2)
-        elif self.index + 1 in (self.restart, self.again):
+        elif self.index + 1 in self.transitions:
             require(action in ("remove_machine", "remove_disk", "remove_point"))
             fields.update(recovered=True, absent_reads=2)
         self.exact("receipt", action, **fields)
@@ -437,9 +448,12 @@ class Lifecycle:
         self.retired_machines.add("abandoned")
         require(self.index == 73)
 
-    def abandon_inspector(self, first_frozen):
+    def abandon_inspector(self, first_frozen, *, pending_disk=None):
         self.abandon_machine(first_frozen)
         for role in ("right", "left", "inspector"):
+            if self.index + 1 == pending_disk:
+                self.exact("intent", "remove_disk", id=self.disks[role])
+                return
             disk = self.disks.pop(role)
             self.remove("remove_disk", id=disk)
             name = "abandoned_" + role
@@ -593,7 +607,7 @@ class Lifecycle:
             self.grade(inventory, template=role == "gradetemplate")
         elif self.restart in (57, 69, 70):
             # Event 69 starts abandonment. Events 57 and 70 start imports.
-            require(self.again is None or (self.restart == 69 and self.again in (73, 74, 75)))
+            require(self.again is None or self.restart == 69)
             self.branch_inspection(*self.branch_prefix())
         elif self.restart:
             self.recovery()
@@ -759,7 +773,7 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, 
             require(len(lines) in (15, 18))
             if len(lines) == 18:
                 pending_removal = 18
-        elif branch_prefix and len(lines) in (72, 74):
+        elif branch_prefix and len(lines) in INSPECTOR_REMOVALS:
             require(type(branch_endpoint) is str and branch_endpoint)
             pending_removal = len(lines)
         if seeded_endpoint is not None or pending_removal is not None:
@@ -779,7 +793,7 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, 
         restart, again, operations, generations, writers = cross_check(
             db, lines, protocol, token, open_prefix=open_prefix,
             pending_removal=pending_removal)
-    lifecycle = Lifecycle(protocol, restart, again)
+    lifecycle = Lifecycle(protocol, restart, again, tuple(seq for seq, _ in writers[3:]))
     if seeded_endpoint is not None:
         require([seq for seq, _ in writers] == ([1] if len(protocol) == 15 else [1, 16]))
         lifecycle.exact("observed", "inventory", **inventory)
@@ -791,7 +805,9 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, 
             lifecycle.exact("intent", "remove_machine", machine=right)
         require(lifecycle.index == len(protocol))
     elif branch_prefix:
-        if len(protocol) in (72, 73, 74):
+        if len(protocol) in INSPECTOR_DISK_CUTS:
+            require(restart == 69 and again != 74)
+        elif len(protocol) in (72, 73):
             require([seq for seq, _ in writers] == [1, 69])
         else:
             require(len(protocol) in (56, 68, 69) and writers == [(1, 1)])
@@ -801,10 +817,10 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, 
             lifecycle.inspector(points[0], "")
         elif len(protocol) == 69:
             lifecycle.first_branch_scan(*points)
-        elif len(protocol) in (72, 73, 74):
+        elif len(protocol) in (72, 73):
             lifecycle.abandon_machine(points[0], pending=len(protocol) == 72)
-            if len(protocol) == 74:
-                lifecycle.exact("intent", "remove_disk", id=lifecycle.disks["right"])
+        elif len(protocol) in INSPECTOR_DISK_CUTS:
+            lifecycle.abandon_inspector(points[0], pending_disk=len(protocol))
         require(lifecycle.index == len(protocol))
     else:
         lifecycle.check(inventory)
@@ -930,7 +946,7 @@ def branch_snapshot(path: Path) -> tuple[list, int]:
 
 
 def branch_snapshot_with_writers(path: Path, *, endpoint=None) -> tuple[list, int, list[tuple[int, int]]]:
-    """A pending removal at 72 or 74 also requires the original SDK endpoint."""
+    """A pending VM or disk removal also requires the original SDK endpoint."""
     try:
         counts, rows, writers = _verify(Path(path), branch_prefix=True, branch_endpoint=endpoint)
         return rows, counts["generations"], writers

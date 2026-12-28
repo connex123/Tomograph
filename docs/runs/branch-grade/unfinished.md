@@ -38,7 +38,7 @@ Expect 16 verified challenge replies. To compare with [recovery after a complete
 
 The [driver](../../../adapters/virtax/src/bin/live/platform.rs) checks the complete graph twice before retirement. It requires the precise inspector identity, labels, serial attachments, source Points and disk sizes. A stop must confirm the stopped machine before removal. The replacement path opens only after two more inventory reads confirm the original five machines and three Points with no extra resources. It rejects reuse of retired identities.
 
-The [ledger](../../../scripts/check_native_ledger.py) validates the retirement sequence and both new inspections. The [operator](../../../infra/test_branch_grade.py) includes the entire history in the grade digest. Only the replacement copies supply grading inputs. If verification fails, retain evidence and reconcile the provider state. A restart during retirement requires explicit authorization after event 72, 73 or 74. These boundaries have distinct admission checks.
+The [ledger](../../../scripts/check_native_ledger.py) validates the retirement sequence and both new inspections. The [operator](../../../infra/test_branch_grade.py) includes the entire history in the grade digest. Only the replacement copies supply grading inputs. If verification fails, retain evidence and reconcile the provider state. A restart during retirement requires explicit authorization after event 72, 73, 74, 76 or 78. These boundaries have distinct admission checks.
 
 ## Reproduce on an exclusive disposable lab
 
@@ -124,7 +124,7 @@ The [v8 recording](lost.json) and [public challenges](lost.hex) replay in the `l
 
 This recovery requires a normal VM removal receipt at event 73 followed by exactly one pending removal of the right copy at event 74. The old VM and right copy must be absent. The five original machines, their boot disks, three Points with frozen disks, the inspector boot disk and left copy must still match. A different target, missing survivor or reappearing resource blocks recovery. Preserve the job for investigation if any check fails.
 
-Start a fresh job using the [dropped reply procedure](#reproduce-the-dropped-reply). Substitute `--disconnect-disk` for `--disconnect-inspector` on both forks. Expect 74 events at generation 2. Run the read-only checks before continuing with explicit `--retire-inspector` authorization. Two matching CLI inventories precede two full SDK graph checks. Generation 3 records the recovered receipt for operation 74 at event 75 without resubmitting it. Only then may the controller remove the left copy and boot disk. A lost response during either later deletion remains outside this procedure.
+Start a fresh job using the [dropped reply procedure](#reproduce-the-dropped-reply). Substitute `--disconnect-disk` for `--disconnect-inspector` on both forks. Expect 74 events at generation 2. Run the read-only checks before continuing with explicit `--retire-inspector` authorization. Two matching CLI inventories precede two full SDK graph checks. Generation 3 records the recovered receipt for operation 74 at event 75 without resubmitting it. Only then may the controller remove the left copy and boot disk. For a later loss, follow the [consecutive reply procedure](#consecutive-lost-replies).
 
 ### Live right disk result
 
@@ -133,3 +133,20 @@ At `f47aa5e` on Virtax 0.1.21, both forks lost the response to the right copy de
 Each private outbox recorded one dispatch under generation 2 and one completion under generation 3 for the same command. Both 74-event prefixes survived byte for byte. The replacement file checks agreed at events 92 and 105. Recovery with provider credentials unset reproduced the published bytes. The final machine, disk, Point and network inventories were empty and EC2 confirmed shutdown.
 
 Replay the [v9 recording](disk.json) with its [public challenges](disk.hex) using `python3 scripts/audit_recordings.py` after `cargo build --locked -p tomo`. The disk row covers 352 events and 16 replies. Replay checks the writer transitions at 69 and 75, the identity of the recovered disk and the remaining removal order. The response loss and dispatch count rely on the live observations and private ledger.
+
+## Consecutive lost replies
+
+Each interruption below drops one response and kills the driver. The next writer must match the original dispatch, the exact journal prefix and two complete SDK reads before it can record a recovery receipt. A receipt marked recovered requires a writer transition. A normal removal receipt must stay with its original writer. A stopped VM must have a normal stop receipt. The separate event 73 drill for a confirmed VM removal cannot be combined with these cuts.
+
+Start a fresh job with `capture_job --interrupt-scan` on the exclusive disposable lab. Save its private name as `JOB`. Run each row in order using `capture_job --resume-capture "$JOB" --retire-inspector FLAG`, replacing FLAG with the indicated option. After each row run `capture_job --resume-capture "$JOB" --check-only`. Stop if the event count, surviving inventory or writer generation differs.
+
+| Flag | Pending operation | Expected writer on a fresh drill | Surviving inspector disks |
+| --- | ---: | ---: | --- |
+| `--disconnect-inspector` | 72 | 2 | Boot, left and right |
+| `--disconnect-disk` | 74 | 3 | Boot and left |
+| `--disconnect-left` | 76 | 4 | Boot |
+| `--disconnect-boot` | 78 | 5 | None |
+
+The five original machines, their boot disks, three Points and frozen disks must survive throughout. The old inspector VM must remain absent. A repeated or earlier cut must fail. To exercise a subset, omit rows. Each omitted removal completes normally in the same writer and does not consume another generation.
+
+After the positive fork, run `capture_job --resume-capture "$JOB" --retire-inspector --interrupt-scan` to begin the negative fork. Repeat the table there. Finish with `capture_job --resume-capture "$JOB" --retire-inspector > recovered.json`. For a full chain expect writer changes at events 69, 73, 75, 77 and 79 on each fork. Generations can skip if an unsuccessful attempt acquired a fence without writing events. Do not retry automatically when ownership or provider state is uncertain.
