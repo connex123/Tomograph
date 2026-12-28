@@ -68,6 +68,10 @@ pub(super) struct OwnedMachine {
 enum StopPolicy {
     #[cfg(feature = "fault-drills")]
     Disconnect,
+    #[cfg(feature = "fault-drills")]
+    DisconnectStop,
+    #[cfg(feature = "fault-drills")]
+    DisconnectStoppedRemoval,
     Normal,
     RequireRunning,
     AlreadyStopped,
@@ -643,9 +647,11 @@ impl Lab {
         let cut = match mode {
             Mode::Resume => 56,
             Mode::ResumeInspection | Mode::RefuseInspection => 69,
-            Mode::ResumeScan | Mode::InterruptRetirement | Mode::DisconnectRetirement => 68,
+            Mode::ResumeScan | Mode::InterruptRetirement | Mode::DisconnectStop => 68,
+            Mode::DisconnectRetirement if matches!(trace.len(), 68 | 70) => trace.len(),
+            Mode::ResumePendingStop => 70,
             Mode::DisconnectDisk(next @ (74 | 76 | 78))
-                if matches!(trace.len(), 68 | 72 | 74 | 76) && trace.len() < next =>
+                if matches!(trace.len(), 68 | 70 | 72 | 74 | 76) && trace.len() < next =>
             {
                 trace.len()
             }
@@ -657,10 +663,11 @@ impl Lab {
         if trace.len() != cut {
             return Err("wrong inspector recovery mode".into());
         }
+        let stopped = cut == 70;
         let pending = cut == 72;
         let disk_pending = matches!(cut, 74 | 76 | 78);
         let removed = disk_pending || pending || mode == Mode::ResumeRetirement;
-        let retire = cut == 68 || removed;
+        let retire = cut == 68 || stopped || removed;
         let expected = super::branch_inspect::Expected::from_trace(&trace)?;
         if !receipts.text.ends_with('\n')
             || !trace
@@ -687,7 +694,7 @@ impl Lab {
         if !proof_lineage(&machines, &disks, &trace, &expected.points) {
             return Err("wrong branch capture lineage".into());
         }
-        if cut == 69 || removed {
+        if cut == 69 || stopped || removed {
             // A prior writer can die after the final newline but before fsync.
             // Establish durability before Native::open advances the writer fence.
             receipts.sync_verified_prefix()?;
@@ -697,11 +704,14 @@ impl Lab {
             Some(first) if disk_pending => {
                 Some(("remove_disk", first.disks[first.retained_disks].to_owned()))
             }
+            Some(first) if stopped => Some(("stop", first.id.to_owned())),
             Some(first) if pending => Some(("remove_machine", first.id.to_owned())),
-            _ if pending || disk_pending => return Err("missing inspector".into()),
+            _ if stopped || pending || disk_pending => return Err("missing inspector".into()),
             _ => None,
         };
-        let native = if disk_pending {
+        let native = if stopped {
+            super::native::Native::open_pending_stop(&token, &receipts.text)?
+        } else if disk_pending {
             super::native::Native::open_pending_disk(&token, &receipts.text)?
         } else if pending {
             super::native::Native::open_pending_retirement(&token, &receipts.text)?
@@ -736,7 +746,7 @@ impl Lab {
         let journal = receipts.into_journal()?;
         if cut == 68 {
             native.admit_retirement()?;
-        } else if !removed {
+        } else if !retire {
             native.admit_branch(mode == Mode::RefuseInspection)?;
         }
         let [origin, left, (point, frozen)] =
@@ -760,7 +770,14 @@ impl Lab {
         // Keep normal cleanup disarmed until the old scanner and its private
         // disks are gone and two fresh reads confirm the original graph.
         if retire {
-            if let Some((action, id)) = target {
+            if let Some(("stop", id)) = target {
+                lab.record(
+                    "receipt",
+                    "stop",
+                    json!({"machine":id,"recovered":true,"stopped_reads":2}),
+                )?;
+                lab.retire_inspector(mode).await?;
+            } else if let Some((action, id)) = target {
                 // Both SDK inventories already exclude this target. Never reissue its deletion.
                 let key = if disk_pending { "id" } else { "machine" };
                 lab.record(
@@ -769,8 +786,7 @@ impl Lab {
                     json!({(key): id, "recovered": true, "absent_reads": 2}),
                 )?;
             } else if !removed {
-                lab.retire_inspector(mode == Mode::DisconnectRetirement)
-                    .await?;
+                lab.retire_inspector(mode).await?;
                 if mode == Mode::InterruptRetirement {
                     return super::unsealed::kill();
                 }
@@ -785,40 +801,56 @@ impl Lab {
         Ok(lab)
     }
 
-    async fn retire_inspector(&mut self, disconnect: bool) -> R<()> {
+    async fn retire_inspector(&mut self, mode: super::branch::Mode) -> R<()> {
+        use super::branch::Mode;
+        let stopped = self.trace.len() == 71;
         let machine = self.machines.last().cloned().ok_or("missing inspector")?;
         let Some((Inspector::First, [left, right])) = &machine.attachments else {
             return Err("wrong retirement target".into());
         };
         if !self.closed
             || self.inspector_sizes.is_some()
-            || self.trace.len() != 68
+            || !matches!(self.trace.len(), 68 | 71)
+            || !self.native.settled()
             || self.machines.len() != 6
             || self.disks.len() != 8
             || self.disks[5..] != [machine.boot.as_str(), left.as_str(), right.as_str()]
         {
             return Err("invalid inspector retirement".into());
         }
-        self.record(
-            "observed",
-            "scan_abandoned",
-            json!({"machine":machine.id,"round":1}),
-        )?;
-        if disconnect {
+        if !stopped {
+            self.record(
+                "observed",
+                "scan_abandoned",
+                json!({"machine":machine.id,"round":1}),
+            )?;
+        }
+        if matches!(mode, Mode::DisconnectStop | Mode::DisconnectRetirement) {
             #[cfg(feature = "fault-drills")]
             {
-                self.submit_removal(&machine, StopPolicy::Disconnect)
-                    .await?;
-                if self.trace.len() == 72
-                    && self.native.pending_target("remove_machine", &machine.id)
-                {
+                let (policy, cut, action) = match (mode, stopped) {
+                    (Mode::DisconnectStop, false) => (StopPolicy::DisconnectStop, 70, "stop"),
+                    (Mode::DisconnectRetirement, true) => {
+                        (StopPolicy::DisconnectStoppedRemoval, 72, "remove_machine")
+                    }
+                    (Mode::DisconnectRetirement, false) => {
+                        (StopPolicy::Disconnect, 72, "remove_machine")
+                    }
+                    _ => return Err("invalid retirement disconnect".into()),
+                };
+                self.submit_removal(&machine, policy).await?;
+                if self.trace.len() == cut && self.native.pending_target(action, &machine.id) {
                     return super::unsealed::kill();
                 }
             }
-            return Err("unverified inspector removal disconnect".into());
+            return Err("unverified inspector disconnect".into());
         }
-        self.submit_removal(&machine, StopPolicy::RequireRunning)
-            .await?;
+        let policy = if stopped {
+            StopPolicy::AlreadyStopped
+        } else {
+            StopPolicy::RequireRunning
+        };
+        self.submit_removal(&machine, policy).await?;
         self.record("receipt", "remove_machine", json!({"machine":machine.id}))?;
         self.machines.pop();
         Ok(())
@@ -2384,7 +2416,7 @@ impl Lab {
         let require_running = match policy {
             StopPolicy::RequireRunning => true,
             #[cfg(feature = "fault-drills")]
-            StopPolicy::Disconnect => true,
+            StopPolicy::Disconnect | StopPolicy::DisconnectStop => true,
             _ => false,
         };
         if require_running
@@ -2392,11 +2424,36 @@ impl Lab {
         {
             return Err("removal target no longer running".into());
         }
+        let require_stopped = match policy {
+            StopPolicy::AlreadyStopped => true,
+            #[cfg(feature = "fault-drills")]
+            StopPolicy::DisconnectStoppedRemoval => true,
+            _ => false,
+        };
+        if require_stopped
+            && (now.phase != Phase::Stopped || now.wanted != Phase::Stopped || now.on.is_some())
+        {
+            return Err("confirmed stop changed before removal".into());
+        }
         if now.phase != Phase::Stopped || now.wanted != Phase::Stopped {
-            if matches!(policy, StopPolicy::AlreadyStopped) {
-                return Err("confirmed stop changed before removal".into());
-            }
             self.record("intent", "stop", json!({"machine":id}))?;
+            #[cfg(feature = "fault-drills")]
+            if matches!(policy, StopPolicy::DisconnectStop) {
+                super::transport_fault::disconnect_stop(id).await?;
+                // Stop returns a desired phase. Observe convergence without
+                // acknowledging the command or sending another stop.
+                for _ in 0..120 {
+                    let m = sdk("observe stop", handle.get()).await?;
+                    if !owned.confirms(&m, &self.token) {
+                        return Err("stop identity changed".into());
+                    }
+                    if m.phase == Phase::Stopped && m.wanted == Phase::Stopped && m.on.is_none() {
+                        return Ok(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                return Err("stop did not converge".into());
+            }
             let arrival = sdk("stop", handle.stop().force().wait()).await?;
             if !matches!(arrival, Arrival::Arrived(ref m)
                 if owned.confirms(m, &self.token)
@@ -2414,12 +2471,15 @@ impl Lab {
             if matches!(policy, StopPolicy::Drill(at) if self.trace.len() == at) {
                 return super::unsealed::kill();
             }
-        } else if !matches!(policy, StopPolicy::Normal | StopPolicy::AlreadyStopped) {
+        } else if !require_stopped && !matches!(policy, StopPolicy::Normal) {
             return Err("drill guest stopped prematurely".into());
         }
         self.record("intent", "remove_machine", json!({"machine":id}))?;
         #[cfg(feature = "fault-drills")]
-        if matches!(policy, StopPolicy::Disconnect) {
+        if matches!(
+            policy,
+            StopPolicy::Disconnect | StopPolicy::DisconnectStoppedRemoval
+        ) {
             return super::transport_fault::disconnect_remove(id).await;
         }
         let receipt = sdk("remove machine", handle.remove()).await?;

@@ -59,17 +59,21 @@ def retained(rows, env):
         for cut, key in ((74, "right"), (76, "left"), (78, "disk")):
             if len(rows) >= cut:
                 disks.remove(inspector[key])
-    expected = {56: (5, 5, 3), 68: (6, 8, 3), 69: (6, 8, 3), 72: (5, 8, 3), 73: (5, 8, 3),
+    expected = {56: (5, 5, 3), 68: (6, 8, 3), 69: (6, 8, 3), 70: (6, 8, 3), 72: (5, 8, 3), 73: (5, 8, 3),
                 74: (5, 7, 3), 76: (5, 6, 3), 78: (5, 5, 3)}
     require((len(machines), len(disks), len(points)) == expected.get(len(rows)), "wrong capture inventory")
     wanted = dict(machine=machines, point=sorted(p["point"] for p in points), disk=disks, network=[])
+
+    expected_phases = dict.fromkeys(machines, "running")
+    if len(rows) == 70:
+        expected_phases[rows[67]["details"]["machine"]] = "stopped"
 
     def snapshot():
         current = live.inventory(env)
         # An ID-only listing cannot establish phase. When exposed, phase must
         # cover every retained machine and agree with branch_inspect.rs.
         phases = getattr(current, "machine_phases", {})
-        require(not phases or phases == dict.fromkeys(machines, "running"),
+        require(not phases or phases == expected_phases,
                 "retained machine phase mismatch")
         return current, phases
 
@@ -142,9 +146,9 @@ def drive(work, lock, env, command, secret, prior_report=None):
     # Retirement adds a separate reconciliation deadline before fresh scans.
     interrupted = command[1].startswith(("--interrupt-retirement-", "--disconnect-retirement-",
                                          "--disconnect-disk-retirement-", "--disconnect-left-retirement-",
-                                         "--disconnect-boot-retirement-"))
+                                         "--disconnect-boot-retirement-", "--disconnect-stop-retirement-"))
     retiring = interrupted or command[1].startswith(("--resume-scan-", "--resume-retirement-",
-                                                      "--resume-pending-retirement-", "--resume-disk-retirement-"))
+                                                      "--resume-stop-retirement-", "--resume-pending-retirement-", "--resume-disk-retirement-"))
     timeout = 1300 if retiring else 980
     with private_open(report, mode, prior_report=prior_report) as out, private_open(log, mode) as err:
         done = subprocess.run(command, cwd=work, input=secret, stdout=out, stderr=err,

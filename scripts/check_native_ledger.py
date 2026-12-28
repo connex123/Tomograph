@@ -26,7 +26,7 @@ GRADE_ROLES = ("gradeleft", "graderight")
 TEMPLATE_ORDER = (("left", 1), ("right", 1), ("right", 2), ("left", 2))
 BOOT_ROLES = ("parent", "cold", *GRADE_ROLES, *(f"grade{s}{n}" for s, n in TEMPLATE_ORDER))
 INSPECTOR_DISK_CUTS = (74, 76, 78)
-INSPECTOR_REMOVALS = (72, *INSPECTOR_DISK_CUTS)
+INSPECTOR_RETIREMENT = {70: "stop", 72: "remove_machine", **dict.fromkeys(INSPECTOR_DISK_CUTS, "remove_disk")}
 RULES = {"d9ad17fef3331ffd": 9, "8c7846ee18fee6db": 10}
 
 
@@ -78,7 +78,7 @@ def parse(line):
     return event
 
 
-def cross_check(db, lines, events, token, *, open_prefix=False, pending_removal=None):
+def cross_check(db, lines, events, token, *, open_prefix=False, pending_operation=None):
     require(db.execute("PRAGMA user_version").fetchone() == (3,))
     require(db.execute("PRAGMA integrity_check").fetchone() == ("ok",))
     require(db.execute("PRAGMA foreign_key_check").fetchone() is None)
@@ -109,8 +109,8 @@ def cross_check(db, lines, events, token, *, open_prefix=False, pending_removal=
                     require(again is None and not pending)
                 else:
                     op = seq - 1
-                    require(again != 74 and op in INSPECTOR_REMOVALS)
-                    action = "remove_machine" if op == 72 else "remove_disk"
+                    require(again != 74 and op in INSPECTOR_RETIREMENT)
+                    action = INSPECTOR_RETIREMENT[op]
                     require(pending == {op: (len(commands), action, None)})
                 if again is None:
                     again = seq
@@ -158,11 +158,11 @@ def cross_check(db, lines, events, token, *, open_prefix=False, pending_removal=
             kinds = ("completed",)
         for kind in kinds:
             outbox.append((run, len(outbox) + 1, cid, gen, kind))
-    if pending_removal is not None:
-        # Lifecycle binds each dispatched removal to the original boot receipt.
-        require(open_prefix and pending_removal == len(events) and pending_removal in (18, *INSPECTOR_REMOVALS))
-        action = "remove_disk" if pending_removal in INSPECTOR_DISK_CUTS else "remove_machine"
-        require(pending == {pending_removal: (len(commands), action, None)})
+    if pending_operation is not None:
+        # Lifecycle binds each pending operation to the original boot receipt.
+        require(open_prefix and pending_operation == len(events) and pending_operation in (18, *INSPECTOR_RETIREMENT))
+        action = "remove_machine" if pending_operation == 18 else INSPECTOR_RETIREMENT[pending_operation]
+        require(pending == {pending_operation: (len(commands), action, None)})
         commands[-1][-2] = "dispatching"
     else:
         require(not pending)
@@ -217,7 +217,7 @@ class Lifecycle:
         if restart == 69 and again is not None:
             # Only an ordered subset of recovered receipts may switch writers.
             # A standalone restart before disk cleanup has no recovered reply.
-            receipts = tuple(op + 1 for op in INSPECTOR_REMOVALS if op + 1 in self.transitions)
+            receipts = tuple(op + 1 for op in INSPECTOR_RETIREMENT if op + 1 in self.transitions)
             require(self.transitions[1:] in ((74,), receipts))
         else:
             require(not more)
@@ -429,19 +429,18 @@ class Lifecycle:
         require(self.index == (92 if self.restart == 69 else 69))
         return first
 
-    def abandon_machine(self, first_frozen, *, pending=False):
+    def abandon_machine(self, first_frozen, *, pending=None):
         # A running observation cannot establish whether a scanner is still
         # active. Require the entire retirement before the next image import.
         self.inspector(first_frozen, "")
         require(self.index == 68)
         machine = self.machines["inspector"]
         self.exact("observed", "scan_abandoned", machine=machine, round=1)
-        self.remove("stop", machine=machine)
-        if pending:
-            self.exact("intent", "remove_machine", machine=machine)
-            require(self.index == 72)
-            return
-        self.remove("remove_machine", machine=machine)
+        for action in ("stop", "remove_machine"):
+            if self.index + 1 == pending:
+                self.exact("intent", action, machine=machine)
+                return
+            self.remove(action, machine=machine)
         # Keep the original IDs in the lifetime counts and freshness set,
         # freeing only their role names for the replacement inspector.
         self.machines["abandoned"] = self.machines.pop("inspector")
@@ -768,15 +767,15 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, 
         lines = raw[:-1].split(b"\n")
         require(len(lines) <= 1024 and all(0 < len(line) <= 16384 for line in lines))
         events = [parse(line) for line in lines]
-        pending_removal = None
+        pending_operation = None
         if seeded_endpoint is not None:
             require(len(lines) in (15, 18))
             if len(lines) == 18:
-                pending_removal = 18
-        elif branch_prefix and len(lines) in INSPECTOR_REMOVALS:
+                pending_operation = 18
+        elif branch_prefix and len(lines) in INSPECTOR_RETIREMENT:
             require(type(branch_endpoint) is str and branch_endpoint)
-            pending_removal = len(lines)
-        if seeded_endpoint is not None or pending_removal is not None:
+            pending_operation = len(lines)
+        if seeded_endpoint is not None or pending_operation is not None:
             policy_endpoint = seeded_endpoint or branch_endpoint
             require(len(raw) <= 32768)
             require(all(_canonical(event) == line for event, line in zip(events, lines, strict=True)))
@@ -792,7 +791,7 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, 
                 and type(inventory["rules"]) is int and RULES[inventory["build"]] == inventory["rules"])
         restart, again, operations, generations, writers = cross_check(
             db, lines, protocol, token, open_prefix=open_prefix,
-            pending_removal=pending_removal)
+            pending_operation=pending_operation)
     lifecycle = Lifecycle(protocol, restart, again, tuple(seq for seq, _ in writers[3:]))
     if seeded_endpoint is not None:
         require([seq for seq, _ in writers] == ([1] if len(protocol) == 15 else [1, 16]))
@@ -805,9 +804,9 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, 
             lifecycle.exact("intent", "remove_machine", machine=right)
         require(lifecycle.index == len(protocol))
     elif branch_prefix:
-        if len(protocol) in INSPECTOR_DISK_CUTS:
+        if len(protocol) in INSPECTOR_RETIREMENT:
             require(restart == 69 and again != 74)
-        elif len(protocol) in (72, 73):
+        elif len(protocol) == 73:
             require([seq for seq, _ in writers] == [1, 69])
         else:
             require(len(protocol) in (56, 68, 69) and writers == [(1, 1)])
@@ -817,8 +816,8 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, 
             lifecycle.inspector(points[0], "")
         elif len(protocol) == 69:
             lifecycle.first_branch_scan(*points)
-        elif len(protocol) in (72, 73):
-            lifecycle.abandon_machine(points[0], pending=len(protocol) == 72)
+        elif len(protocol) in (70, 72, 73):
+            lifecycle.abandon_machine(points[0], pending=pending_operation)
         elif len(protocol) in INSPECTOR_DISK_CUTS:
             lifecycle.abandon_inspector(points[0], pending_disk=len(protocol))
         require(lifecycle.index == len(protocol))
@@ -946,7 +945,7 @@ def branch_snapshot(path: Path) -> tuple[list, int]:
 
 
 def branch_snapshot_with_writers(path: Path, *, endpoint=None) -> tuple[list, int, list[tuple[int, int]]]:
-    """A pending VM or disk removal also requires the original SDK endpoint."""
+    """A pending stop or removal also requires the original SDK endpoint."""
     try:
         counts, rows, writers = _verify(Path(path), branch_prefix=True, branch_endpoint=endpoint)
         return rows, counts["generations"], writers

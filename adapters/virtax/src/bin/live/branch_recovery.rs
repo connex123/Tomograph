@@ -237,6 +237,17 @@ pub(super) fn parse_unfinished(
     parse_prefix(raw, worker_pin, scan_pin, tamper, secret, 68)
 }
 
+/// A pending stop requires fresh evidence of a stopped, still attached VM.
+pub(super) fn parse_pending_stop(
+    raw: &str,
+    worker_pin: &str,
+    scan_pin: &str,
+    tamper: bool,
+    secret: &[u8; 32],
+) -> Result<(Vec<Value>, Value)> {
+    parse_prefix(raw, worker_pin, scan_pin, tamper, secret, 70)
+}
+
 /// The stop is confirmed but the removal has no recorded outcome. Only
 /// reconciliation of the original dispatch is legal at this boundary.
 pub(super) fn parse_pending_retirement(
@@ -277,11 +288,15 @@ pub(super) fn parse_pending_disk(
     parse_prefix(raw, worker_pin, scan_pin, tamper, secret, count)
 }
 
-fn removal_receipt(tail: &mut Prefix<'_>, action: &str) -> Result<()> {
+fn retirement_receipt(tail: &mut Prefix<'_>, action: &str) -> Result<()> {
     let mut details = tail.rows[tail.next - 1]["details"].clone();
     if tail.rows.get(tail.next).ok_or(INVALID)?["details"]["recovered"] == true {
         details["recovered"] = json!(true);
-        details["absent_reads"] = json!(2);
+        details[if action == "stop" {
+            "stopped_reads"
+        } else {
+            "absent_reads"
+        }] = json!(2);
     }
     tail.take("receipt", action, details)
 }
@@ -291,7 +306,7 @@ pub(super) fn validate_pending_disk_tail(trace: &[Value]) -> Result<()> {
         return Err(INVALID.into());
     }
     let mut tail = retirement_intent(trace)?;
-    removal_receipt(&mut tail, "remove_machine")?;
+    retirement_receipt(&mut tail, "remove_machine")?;
     for role in ["right", "left", "disk"] {
         let id = trace[67]["details"][role]
             .as_str()
@@ -305,7 +320,7 @@ pub(super) fn validate_pending_disk_tail(trace: &[Value]) -> Result<()> {
         if tail.next == trace.len() {
             return Ok(());
         }
-        removal_receipt(&mut tail, "remove_disk")?;
+        retirement_receipt(&mut tail, "remove_disk")?;
     }
     Err(INVALID.into())
 }
@@ -327,7 +342,14 @@ pub(super) fn validate_retirement_tail(trace: &[Value]) -> Result<()> {
     tail.take("receipt", "remove_machine", trace[71]["details"].clone())
 }
 
-fn retirement_intent(trace: &[Value]) -> Result<Prefix<'_>> {
+pub(super) fn validate_pending_stop_tail(trace: &[Value]) -> Result<()> {
+    if trace.len() != 70 {
+        return Err(INVALID.into());
+    }
+    stop_intent(trace).map(|_| ())
+}
+
+fn stop_intent(trace: &[Value]) -> Result<Prefix<'_>> {
     let running = &trace[67];
     let id = running["details"]["machine"].as_str().ok_or(INVALID)?;
     if id.is_empty()
@@ -347,8 +369,19 @@ fn retirement_intent(trace: &[Value]) -> Result<Prefix<'_>> {
         "scan_abandoned",
         json!({"machine":id,"round":1}),
     )?;
-    let target = json!({"machine":id});
-    tail.operation("stop", target.clone(), target)?;
+    tail.take("intent", "stop", json!({"machine":id,"operation":70}))?;
+    Ok(tail)
+}
+
+fn retirement_intent(trace: &[Value]) -> Result<Prefix<'_>> {
+    let mut tail = stop_intent(trace)?;
+    if trace.len() == 73 {
+        // The confirmed-removal restart uses a single retirement writer.
+        tail.take("receipt", "stop", trace[69]["details"].clone())?;
+    } else {
+        retirement_receipt(&mut tail, "stop")?;
+    }
+    let id = &trace[67]["details"]["machine"];
     tail.take(
         "intent",
         "remove_machine",
@@ -391,9 +424,9 @@ fn parse_prefix(
         // Writer clocks restart only at abandonment and reconciled receipts.
         // The exact receipt and corresponding writer change are checked below
         // and by the native ledger respectively.
-        if count >= 72
+        if count >= 70
             && (rows.len() == 68
-                || matches!(rows.len(), 72 | 74 | 76) && row["details"]["recovered"] == true)
+                || matches!(rows.len(), 70 | 72 | 74 | 76) && row["details"]["recovered"] == true)
         {
             elapsed = 0;
         }
@@ -449,6 +482,7 @@ fn parse_prefix(
         prefix.file_check(scan_pin, tamper)?;
     }
     match (count, prefix.next) {
+        (70, 68) => validate_pending_stop_tail(&rows)?,
         (72, 68) => validate_pending_retirement_tail(&rows)?,
         (73, 68) => validate_retirement_tail(&rows)?,
         (74 | 76 | 78, 68) => validate_pending_disk_tail(&rows)?,
@@ -532,6 +566,66 @@ mod tests {
             assert!(parse_unfinished(&raw, WORKER, SCANNER, tamper, &[0; 32]).is_err());
             assert!(parse_unfinished(&raw, WORKER, SCANNER, !tamper, &secret).is_err());
             assert!(parse_unfinished(&raw, SCANNER, WORKER, tamper, &secret).is_err());
+        }
+    }
+
+    #[test]
+    fn pending_stop_requires_the_original_inspector_and_two_stopped_reads_to_continue() {
+        let bundle: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/branch-grade/unfinished.json"
+        ))
+        .unwrap();
+        let pair = include_str!("../../../../../docs/runs/branch-grade/unfinished.hex").trim();
+        for (arm, tamper, input) in [
+            ("positive", false, &pair[..64]),
+            ("negative", true, &pair[64..]),
+        ] {
+            let secret = decode(input).unwrap();
+            let trace = bundle[arm].as_array().unwrap();
+            let scanner = trace[47]["details"]["scanner_sha256"].as_str().unwrap();
+            let parse =
+                |rows: &[Value]| parse_pending_stop(&log(rows), WORKER, scanner, tamper, &secret);
+            let mut rows = trace[..73].to_vec();
+            assert!(parse(&rows[..70]).is_err());
+            rows[68]
+                .as_object_mut()
+                .unwrap()
+                .remove("writer_generation");
+            for n in [68, 69, 71, 72, 73] {
+                assert!(parse(&rows[..n]).is_err());
+                assert!(validate_pending_stop_tail(&rows[..n]).is_err());
+            }
+            let (parsed, header) = parse(&rows[..70]).unwrap();
+            assert_eq!(parsed, rows[..70]);
+            super::super::proof::verify_branch(header, trace).unwrap();
+            for (index, key, value) in [
+                (68, "round", json!(2)),
+                (69, "operation", json!(72)),
+                (69, "machine", json!("r06")),
+                (69, "recovered", json!(true)),
+            ] {
+                let mut wrong = rows[..70].to_vec();
+                wrong[index]["details"][key] = value;
+                assert!(parse(&wrong).is_err());
+            }
+            rows[70]["elapsed_us"] = json!(0);
+            rows[70]["details"]["recovered"] = json!(true);
+            rows[70]["details"]["stopped_reads"] = json!(2);
+            let pending = |rows: &[Value]| {
+                parse_pending_retirement(&log(rows), WORKER, scanner, tamper, &secret)
+            };
+            assert_eq!(pending(&rows[..72]).unwrap().0, rows[..72]);
+            assert!(validate_retirement_tail(&rows).is_err());
+            for (key, value) in [
+                ("stopped_reads", json!(1)),
+                ("absent_reads", json!(2)),
+                ("recovered", json!(1)),
+                ("machine", json!("r06")),
+            ] {
+                let mut wrong = rows[..72].to_vec();
+                wrong[70]["details"][key] = value;
+                assert!(pending(&wrong).is_err());
+            }
         }
     }
 
@@ -674,13 +768,17 @@ mod tests {
                 .remove("writer_generation");
             for cut in [74, 76, 78] {
                 assert!(parse(&base[..cut + 1]).is_err());
-                let receipts: Vec<_> = (72..cut).step_by(2).collect();
+                let receipts: Vec<_> = (70..cut).step_by(2).collect();
                 for mask in 0..(1 << receipts.len()) {
                     let mut rows = base[..cut].to_vec();
                     for (bit, &i) in receipts.iter().enumerate() {
                         if mask & (1 << bit) != 0 {
                             rows[i]["details"]["recovered"] = json!(true);
-                            rows[i]["details"]["absent_reads"] = json!(2);
+                            rows[i]["details"][if i == 70 {
+                                "stopped_reads"
+                            } else {
+                                "absent_reads"
+                            }] = json!(2);
                             rows[i]["elapsed_us"] = json!(0);
                         }
                     }
@@ -689,7 +787,7 @@ mod tests {
                         for (field, value) in [
                             ("recovered", json!(false)),
                             ("absent_reads", json!(1)),
-                            ("operation", json!(70)),
+                            ("operation", json!(71)),
                             ("extra", json!(true)),
                         ] {
                             let mut bad = rows.clone();

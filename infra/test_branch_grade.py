@@ -30,6 +30,7 @@ REPLACED = "tomo.branch-grade.v6"
 RETIRED = "tomo.branch-grade.v7"
 RECONCILED_INSPECTOR = "tomo.branch-grade.v8"
 DISK_RECONCILED = "tomo.branch-grade.v9"
+STOP_RECONCILED = "tomo.branch-grade.v11"
 RETIREMENT_CHAIN = "tomo.branch-grade.v10"
 # A stopped and retired first inspector adds 12 launch events, one
 # abandonment, and five pairs of lifecycle intents and receipts.
@@ -37,10 +38,12 @@ REPLACEMENT = dict(events=162, operations=58, generations=1, machines=8, disks=1
 BOUNDARIES = {56: ("branch", "tomo.capture-interrupted.v1"),
               68: ("scan", "tomo.scan-interrupted.v1"),
               69: ("inspection", "tomo.inspection-interrupted.v1"),
+              70: ("stop-retirement", "tomo.inspector-stop-pending.v1"),
               72: ("pending-retirement", "tomo.inspector-removal-pending.v1"),
               73: ("retirement", "tomo.retirement-interrupted.v1"),
               **{cut: ("disk-retirement", "tomo.inspector-disk-pending.v1") for cut in (74, 76, 78)}}
 RETIREMENT_CUTS = {
+    "disconnect_stop": (70, "--disconnect-stop-retirement-"),
     "disconnect_inspector": (72, "--disconnect-retirement-"),
     "interrupt_retirement": (73, "--interrupt-retirement-"),
     "disconnect_disk": (74, "--disconnect-disk-retirement-"),
@@ -78,10 +81,9 @@ def protocol(rows, expected, restart=None, again=None, *more):
             require(not pending, "operation spans restart")
             elapsed = 0
         if i in (again, *more):
-            if (restart, i) == (69, 73):
-                require(pending == {72: ("remove_machine", None)}, "wrong pending inspector removal")
-            elif restart == 69 and i in (75, 77, 79):
-                require(pending == {i-1: ("remove_disk", None)}, "wrong pending inspector disk removal")
+            if restart == 69 and i-1 in ledger.INSPECTOR_RETIREMENT:
+                require(pending == {i-1: (ledger.INSPECTOR_RETIREMENT[i-1], None)},
+                        "wrong pending inspector operation")
             elif (restart, i) == (69, 74):
                 require(not pending, "operation spans retirement restart")
             else:
@@ -224,9 +226,9 @@ def valid_markers(rows, markers):
     if len(rows) != REPLACEMENT["events"]:
         return markers in ((), (56,), (69,))
     # The confirmed VM restart is its own drill. Other writer changes
-    # correspond exactly to pending removals in the retirement sequence.
+    # correspond exactly to pending operations in the retirement sequence.
     return markers == (68, 73) or (markers[:1] == (68,)
-            and markers[1:] == tuple(i for i in (72, 74, 76, 78) if i in markers))
+            and markers[1:] == tuple(i for i in ledger.INSPECTOR_RETIREMENT if i in markers))
 
 
 def restart_indices(rows):
@@ -259,6 +261,8 @@ def arm_protocol(rows):
 def resumed_schema(arms):
     histories = [restart_indices(rows) for rows in arms]
     starts = {index for markers in histories for index in markers}
+    if 70 in starts:
+        return STOP_RECONCILED
     if starts.intersection((76, 78)) or any(len(markers) > 2 for markers in histories):
         return RETIREMENT_CHAIN
     if 74 in starts:
@@ -519,13 +523,13 @@ def run(args, challenges):
                 snapshot = verified_prefix(path, secret, expected, name, env)
                 prefix, fence, writers = snapshot
                 if retirement_cut:
-                    require(len(prefix) == 68 or (retirement_cut >= 74 and len(prefix) in (72, 74, 76)
+                    require(len(prefix) == 68 or (retirement_cut in ledger.INSPECTOR_RETIREMENT and len(prefix) in ledger.INSPECTOR_RETIREMENT
                             and len(prefix) < retirement_cut),
                             "retirement interruption requires an unfinished scan or earlier pending removal")
                 if refuse:
                     require(len(prefix) == 69 and fence == 1, "refusal requires first inspection restart")
                 if not check_only:
-                    require(retire == (len(prefix) in (68, 72, 73, 74, 76, 78)),
+                    require(retire == (len(prefix) in (68, 73, *ledger.INSPECTOR_RETIREMENT)),
                             "--retire-inspector required exclusively for an unfinished scan")
 
                 def recheck(generation, history=prefix, transitions=writers):
@@ -618,6 +622,8 @@ def main():
                      help="fault drill killing this repair process during append or around fsync")
     cut.add_argument("--interrupt-projection", action="store_true",
                      help="kill after scan commit before JSONL (positive) or midway through it (negative)")
+    cut.add_argument("--disconnect-stop", action="store_true",
+                     help="drop the inspector stop reply before removal")
     cut.add_argument("--disconnect-disk", action="store_true",
                      help="drop the right inspector disk removal reply after confirmed VM removal")
     cut.add_argument("--disconnect-left", action="store_true",

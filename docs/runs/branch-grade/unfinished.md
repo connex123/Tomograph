@@ -38,7 +38,7 @@ Expect 16 verified challenge replies. To compare with [recovery after a complete
 
 The [driver](../../../adapters/virtax/src/bin/live/platform.rs) checks the complete graph twice before retirement. It requires the precise inspector identity, labels, serial attachments, source Points and disk sizes. A stop must confirm the stopped machine before removal. The replacement path opens only after two more inventory reads confirm the original five machines and three Points with no extra resources. It rejects reuse of retired identities.
 
-The [ledger](../../../scripts/check_native_ledger.py) validates the retirement sequence and both new inspections. The [operator](../../../infra/test_branch_grade.py) includes the entire history in the grade digest. Only the replacement copies supply grading inputs. If verification fails, retain evidence and reconcile the provider state. A restart during retirement requires explicit authorization after event 72, 73, 74, 76 or 78. These boundaries have distinct admission checks.
+The [ledger](../../../scripts/check_native_ledger.py) validates the retirement sequence and both new inspections. The [operator](../../../infra/test_branch_grade.py) includes the entire history in the grade digest. Only the replacement copies supply grading inputs. If verification fails, retain evidence and reconcile the provider state. A restart during retirement requires explicit authorization after event 70, 72, 73, 74, 76 or 78. These boundaries have distinct admission checks.
 
 ## Reproduce on an exclusive disposable lab
 
@@ -136,7 +136,7 @@ Replay the [v9 recording](disk.json) with its [public challenges](disk.hex) usin
 
 ## Consecutive lost replies
 
-Each interruption below drops one response and kills the driver. The next writer must match the original dispatch, the exact journal prefix and two complete SDK reads before it can record a recovery receipt. A receipt marked recovered requires a writer transition. A normal removal receipt must stay with its original writer. A stopped VM must have a normal stop receipt. The separate event 73 drill for a confirmed VM removal cannot be combined with these cuts.
+Each interruption below drops one response and kills the driver. The next writer must match the original dispatch, the exact journal prefix and two complete SDK reads before it can record a recovery receipt. A receipt marked recovered requires a writer transition. A normal removal receipt must stay with its original writer. This four-reply drill uses a normal stop receipt. For a lost stop reply, see the [five-reply procedure](#lost-stop-reply). The separate event 73 drill for a confirmed VM removal cannot be combined with these cuts.
 
 Start a fresh job with `capture_job --interrupt-scan` on the exclusive disposable lab. Save its private name as `JOB`. Run each row in order using `capture_job --resume-capture "$JOB" --retire-inspector FLAG`, replacing FLAG with the indicated option. After each row run `capture_job --resume-capture "$JOB" --check-only`. Stop if the event count, surviving inventory or writer generation differs.
 
@@ -158,3 +158,18 @@ At `8de199c` on Virtax 0.1.21, the driver lost all four replies in order on both
 Each of the eight affected commands had one dispatch and one completion under the next writer. The replacement inspections agreed on both forks. Closed recovery reproduced the published bytes with provider credentials unset. The machine, disk, Point and network inventories were empty before EC2 shutdown.
 
 The [v10 recording](chain.json) and [public challenges](chain.hex) add 352 events and 16 challenge replies to the offline audit. Run `python3 scripts/audit_recordings.py` and inspect the chain row. Both forks show generations 2 through 6 at events 69, 73, 75, 77 and 79. Replay verifies the recorded identities, order, writer changes and grading decisions. The private dispatch counts and live inventory checks require separate evidence. This drill covers a confirmed stop followed by four lost deletion replies. It does not cover a missing stop receipt.
+
+## Lost stop reply
+
+Start with the [consecutive reply procedure](#consecutive-lost-replies). On each fork, immediately after the interruption at 68, run these commands separately before the table.
+
+```sh
+capture_job --resume-capture "$JOB" --retire-inspector --disconnect-stop
+capture_job --resume-capture "$JOB" --check-only
+```
+
+The drill disconnects on the first response DATA frame of one forced Machine.Stop request. The driver observes convergence by reading the VM before it exits. It leaves the original stop dispatch open at event 70. Expect generation 2 on a fresh fork. All six machines and all disks must still exist. The inspector alone must be stopped.
+
+On resume, two matching SDK reads must confirm the same stopped VM, desired stopped state, no assigned host, original attachments and exact surviving graph. The CLI check alone cannot establish these conditions. Absence of the VM blocks this path. The next writer closes operation 70 at event 71 with `recovered=true` and `stopped_reads=2`. A fresh identity and phase check precedes deletion. No second stop is issued.
+
+To exercise all five lost replies, continue with the four rows above. Increase each expected generation by one. The replacement inspections then run under generation 7. To exercise the stop loss alone, omit all four rows. Never combine this path with the separate confirmed-removal interruption at 73.

@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from infra import test_branch_grade as branch
+from infra.test_live_crash import Inventory
 import test_check_native_ledger as fixtures
 from test_grade_flow import CLI
 
@@ -72,12 +73,14 @@ class CaptureRecovery(unittest.TestCase):
                 if source != 68:
                     transitions.append(source+1)
                 for event in transitions:
-                    if event != 74:
+                    if event == 71:
+                        rows[event-1]["details"].update(recovered=True, stopped_reads=2)
+                    elif event != 74:
                         rows[event-1]["details"].update(recovered=True, absent_reads=2)
                 again = transitions[0] if transitions else None
                 more = tuple(transitions[1:])
                 if flag.startswith(("--interrupt-", "--disconnect-")):
-                    count = {"--interrupt-retirement": 73, "--disconnect-retirement": 72,
+                    count = {"--disconnect-stop-retirement": 70, "--interrupt-retirement": 73, "--disconnect-retirement": 72,
                              "--disconnect-disk-retirement": 74, "--disconnect-left-retirement": 76,
                              "--disconnect-boot-retirement": 78}[flag.rsplit("-", 1)[0]]
                     fixtures.write_fixture(cwd, rows[:count], restart=69, again=again, more=more,
@@ -85,8 +88,16 @@ class CaptureRecovery(unittest.TestCase):
                     for op in (74, 76, 78):
                         if source < op <= count:
                             self.inventory["disk"].remove(rows[op-1]["details"]["id"])
-                    if source == 68:
-                        self.inventory["machine"].remove(rows[72]["details"]["machine"])
+                    machine = rows[67]["details"]["machine"]
+                    if count == 70:
+                        observed = Inventory()
+                        observed.update(self.inventory)
+                        observed.machine_phases = dict.fromkeys(observed["machine"], "running")
+                        observed.machine_phases[machine] = "stopped"
+                        self.inventory = observed
+                    elif source in (68, 70):
+                        self.inventory = dict(self.inventory)
+                        self.inventory["machine"].remove(machine)
                     return Namespace(returncode=-signal.SIGKILL)
             elif flag.startswith("--interrupt-projection-"):
                 self.assertEqual(self.stage, "inspection")
@@ -724,6 +735,9 @@ class UnfinishedScanRecovery(CaptureRecovery):
         args.disconnect_disk = disk
         return branch.run(args, self.secrets)
 
+    def test_lost_stop_alone_and_before_all_removals(self):
+        self.exercise_removals((70,), (70, 72, 74, 76, 78))
+
     def test_consecutive_lost_vm_and_disk_replies(self):
         self.exercise_removals((72, 74, 76, 78), (72, 76, 78))
 
@@ -736,7 +750,7 @@ class UnfinishedScanRecovery(CaptureRecovery):
             log = self.job/name/"lab.jsonl"
             for generation, op in enumerate(cuts, 2):
                 original = log.read_bytes()
-                old = deepcopy(self.inventory)
+                old = deepcopy(dict(self.inventory))
                 args = deepcopy(self.args)
                 args.interrupt_scan = False
                 flag = next(k for k, (cut, _) in branch.RETIREMENT_CUTS.items() if cut == op)
@@ -749,22 +763,27 @@ class UnfinishedScanRecovery(CaptureRecovery):
                 self.assertTrue(pending.startswith(original))
                 with self.assertRaisesRegex(RuntimeError, "requires an unfinished scan"):
                     branch.run(args, self.secrets)
+                if op == 70:
+                    self.assertEqual(self.inventory, old)
+                    old = deepcopy(self.inventory)
+                    old.machine_phases = dict.fromkeys(old["machine"], "running")
                 with patch.object(branch.live, "inventory", side_effect=[self.inventory, old]):
-                    with self.assertRaisesRegex(RuntimeError, "inventory mismatch"):
+                    with self.assertRaisesRegex(RuntimeError, "phase mismatch" if op == 70 else "inventory mismatch"):
                         branch.run(self.args, self.secrets)
                 self.assertEqual(log.read_bytes(), pending)
                 self.assertFalse((self.job/"request.json").exists())
             self.args.interrupt_scan = name == "positive"
             bundle = branch.run(self.args, self.secrets)
             self.assertTrue(log.read_bytes().startswith(pending))
-        self.assertEqual(bundle["schema"], branch.RETIREMENT_CHAIN)
+        self.assertEqual(bundle["schema"], branch.STOP_RECONCILED if 70 in positive+negative else branch.RETIREMENT_CHAIN)
         self.assertEqual(branch.replay(bundle, CLI), bundle["summary"])
         for name, cuts in schedules.items():
             rows = bundle[name]
             self.assertEqual(branch.restart_indices(rows), (68, *cuts))
             for generation, op in enumerate(cuts, 3):
                 self.assertEqual(rows[op]["writer_generation"], generation)
-                self.assertEqual(rows[op]["details"], dict(rows[op-1]["details"], recovered=True, absent_reads=2))
+                reads = {"stopped_reads": 2} if op == 70 else {"absent_reads": 2}
+                self.assertEqual(rows[op]["details"], dict(rows[op-1]["details"], recovered=True, **reads))
                 changed = deepcopy(bundle)
                 del changed[name][op]["writer_generation"]
                 with self.assertRaises((RuntimeError, ValueError)):

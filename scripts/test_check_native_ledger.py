@@ -624,7 +624,8 @@ class Ledger(unittest.TestCase):
 
     def test_pending_inspector_only_exact_dispatch_on_original_endpoint(self):
         endpoint = "http://lab:7400"
-        for cut, action in ((72, "remove_machine"), (74, "remove_disk"), (76, "remove_disk"), (78, "remove_disk")):
+        for cut, action in ((70, "stop"), (72, "remove_machine"), (74, "remove_disk"),
+                            (76, "remove_disk"), (78, "remove_disk")):
             with self.subTest(cut=cut):
                 self.check_pending_dispatch(endpoint, cut, action)
 
@@ -646,6 +647,42 @@ class Ledger(unittest.TestCase):
                     db.commit()
                 with self.assertRaises(ValueError):
                     branch_snapshot_with_writers(self.path, endpoint=endpoint)
+
+    def test_pending_stop_requires_inspector_and_exact_dispatch(self):
+        endpoint = "http://lab:7400"
+        for index, fields in ((68, dict(machine="foreign")), (69, dict(machine="foreign")),
+                              (69, dict(recovered=True)), (69, dict(stopped_reads=2))):
+            with self.subTest(index=index, fields=fields):
+                rows = unfinished_branch()[:70]
+                rows[index]["details"].update(fields)
+                write_fixture(self.path, rows, restart=69, endpoint=endpoint)
+                with self.assertRaises(ValueError):
+                    branch_snapshot_with_writers(self.path, endpoint=endpoint)
+
+    def test_recovered_stop_requires_new_writer_and_exact_stopped_reads(self):
+        endpoint = "http://lab:7400"
+        stopped = dict(recovered=True, stopped_reads=2)
+        for again, fields in ((None, stopped), (71, {}), (71, dict(recovered=True, absent_reads=2)),
+                              (71, dict(stopped, recovered=1)), (71, dict(stopped, stopped_reads=1)),
+                              (71, dict(stopped, stopped_reads=2.0)), (71, dict(stopped, machine="foreign")),
+                              (71, dict(stopped, extra=False))):
+            with self.subTest(again=again, fields=fields):
+                rows = unfinished_branch()
+                rows[70]["details"].update(fields)
+                write_fixture(self.path, rows[:72], restart=69, again=again, endpoint=endpoint)
+                with self.assertRaises(ValueError):
+                    branch_snapshot_with_writers(self.path, endpoint=endpoint)
+                write_fixture(self.path, rows, restart=69, again=again)
+                self.reject()
+
+    def test_recovered_stop_cannot_use_confirmed_machine_handoff(self):
+        rows = unfinished_branch()
+        rows[70]["details"].update(recovered=True, stopped_reads=2)
+        self.write(rows[:73], restart=69, again=71)
+        with self.assertRaises(ValueError):
+            verify_branch_prefix(self.path)
+        write_fixture(self.path, rows, restart=69, again=71, more=(74,))
+        self.reject()
 
     def test_pending_inspector_machine_identity(self):
         endpoint = "http://lab:7400"
@@ -684,8 +721,8 @@ class Ledger(unittest.TestCase):
     def test_every_subset_of_lost_retirement_replies_preserves_all_prefixes(self):
         endpoint = "http://lab:7400"
         for tamper in (False, True):
-            for count in range(1, 5):
-                for changes in combinations((73, 75, 77, 79), count):
+            for count in range(1, 6):
+                for changes in combinations((71, 73, 75, 77, 79), count):
                     with self.subTest(tamper=tamper, changes=changes):
                         rows = unfinished_branch(tamper)
                         starts = []
@@ -698,7 +735,8 @@ class Ledger(unittest.TestCase):
                             self.assertEqual((actual, fence), (writers, len(writers)))
                             self.assertEqual(prefix[:len(prior)], prior)
                             self.assertEqual(prefix[-1]["details"]["operation"], seq-1)
-                            rows[seq-1]["details"].update(recovered=True, absent_reads=2)
+                            reads = dict(stopped_reads=2) if seq == 71 else dict(absent_reads=2)
+                            rows[seq-1]["details"].update(recovered=True, **reads)
                             prior = prefix
                             starts.append(seq)
                             writers.append((seq, fence+1))

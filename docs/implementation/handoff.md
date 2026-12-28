@@ -71,7 +71,15 @@ The [CI workflow](../../.github/workflows/ci.yml) defines the full matrix, inclu
 - [Check before retrying](../runs/branch-grade/inspection.md#check-before-retrying) documents `--resume-capture "$JOB" --check-only`. It compares private evidence and two inventory reads without launching a driver. It leaves resources running. Full graph and guest validation occur on live resume.
 - The [live injected refusal at 6f661d7](../runs/branch-grade/inspection.md#refuse-admission-once-per-fork) resumed both forks at event 70 in generation 3. The original walkthrough still shows generation 2.
 
-## Next engineering wave
+## Priorities after the stop drill
+
+The [master plan](../master-plan.md#11-build-order-release-and-submission) asks a reviewer to choose an input, challenge a running fork, interrupt the controller and verify the result. The 31 combinations of lost retirement replies exercise one part of G2. They do not cover lost capture acknowledgments or establish that a checkpoint is application-consistent. Prioritize the following work before adding more teardown scenarios.
+
+1. **Bind preparation to capture (G3-04).** [proof.rs](../../adapters/virtax/src/bin/live/proof.rs) records the machine, batch size and marker. [capture_owned](../../adapters/virtax/src/bin/live/platform.rs) records a parent, Point and frozen disk. Implement the [checkpoint barrier](trust.md) between them. Record action, writer generation, covered writers and volumes, and a unique barrier ID. Hold mutations until capture is confirmed. Include a stale acknowledgment, missing flush, duplicate Point and controller crash after capture in tests. If the result is ambiguous, preserve the source and block the fork. Require a fresh session on each restored child.
+2. **Give the reviewer one repeatable experiment (G1, G2, G4, G5, G8).** Connect the [continuity control](../runs/proof/) to [inspection and grading](../runs/branch-grade/) with one chosen batch and new challenges. Verify a cold boot, sibling independence, repair, protected test rejection and an interrupted restore. Record the sentinel before and after recovery in a dedicated lab. Require a second operator to reproduce the outcome on a clean compatible host. Keep live and recorded evidence visually distinct.
+3. **Measure the product claim (G6–G9).** Compare prefix replay, plain Virtax and Tomograph with matched inputs, including grading and cleanup. Publish failures, missing measurements, memory pressure and tail latency. Keep trusted fixtures only until guest containment and per-VM accounting pass their negative controls. Defer a speedup claim, untrusted workloads and the release tag until the relevant gates pass. Cut the short demonstration from a reproducible run with linked evidence.
+
+## Recovery follow-up
 
 **First establish the baseline.** Report the checkout SHA, audit totals, toolchain and test results. Inspect the current implementation before editing. Use parallel agents with separate file ownership and an independent reviewer as requested by the owner.
 

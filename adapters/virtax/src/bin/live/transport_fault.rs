@@ -1,4 +1,4 @@
-//! One generated Machine.Create, Machine.Remove or Disk.Remove call. Disconnect the pinned socket on the
+//! One generated Machine.Create, Machine.Stop, Machine.Remove or Disk.Remove call. Disconnect the pinned socket on the
 //! first reply DATA frame without a listener or changes to host routing.
 use super::{Result, platform};
 use hyper_util::rt::TokioIo;
@@ -11,7 +11,7 @@ use tokio::{
 use tonic::transport::Endpoint;
 use virtax_control_api::{
     disk::{self, disk_client::DiskClient},
-    machine::{CreateRequest, RemoveRequest, machine_client::MachineClient},
+    machine::{CreateRequest, RemoveRequest, StopRequest, machine_client::MachineClient},
     proof::Proof,
 };
 use virtax_machine::proto::{Described, FromPoint, Labels, Start, start};
@@ -20,6 +20,7 @@ const INVALID: &str = "connection did not reach response data";
 
 enum Request {
     Create(Box<CreateRequest>),
+    Stop(StopRequest),
     Remove(RemoveRequest),
     RemoveDisk(disk::RemoveRequest),
 }
@@ -28,6 +29,7 @@ impl Request {
     fn action(&self) -> &'static str {
         match self {
             Self::Create(_) => "restore",
+            Self::Stop(_) => "stop",
             Self::Remove(_) | Self::RemoveDisk(_) => "remove",
         }
     }
@@ -102,6 +104,19 @@ fn validate_target(id: &str) -> Result<()> {
     Ok(())
 }
 
+fn force_stop(id: &str) -> Request {
+    Request::Stop(StopRequest {
+        machine: id.into(),
+        force: Some(true),
+        grace: None,
+    })
+}
+
+pub(super) async fn disconnect_stop(id: &str) -> Result<()> {
+    validate_target(id)?;
+    pinned(force_stop(id)).await
+}
+
 pub(super) async fn disconnect_remove_disk(id: &str) -> Result<()> {
     validate_target(id)?;
     pinned(Request::RemoveDisk(disk::RemoveRequest { disk: id.into() })).await
@@ -152,7 +167,7 @@ async fn call(
         )
     });
     let action = request.action();
-    let removing = !matches!(request, Request::Create(_));
+    let lifecycle_change = !matches!(request, Request::Create(_));
     let rpc = async {
         let channel = endpoint
             .connect_with_connector(connector)
@@ -162,6 +177,10 @@ async fn call(
         match request {
             Request::Create(req) => MachineClient::with_interceptor(channel, proof)
                 .create(*req)
+                .await
+                .err(),
+            Request::Stop(req) => MachineClient::with_interceptor(channel, proof)
+                .stop(req)
                 .await
                 .err(),
             Request::Remove(req) => MachineClient::with_interceptor(channel, proof)
@@ -190,7 +209,7 @@ async fn call(
     ) {
         return Err("unexpected disconnect status".to_string());
     }
-    if removing {
+    if lifecycle_change {
         Ok(())
     } else {
         Err("restore response transport disconnected".into())
@@ -227,7 +246,8 @@ mod tests {
     }
 
     async fn simulate_call(request: Request, reply: &[u8]) -> Result<()> {
-        let expected = match request {
+        let expected: Option<&[u8]> = match request {
+            Request::Stop(_) => Some(b"\0\0\0\0\x09\x0a\x05vm-42\x10\x01"),
             Request::Create(_) => None,
             Request::Remove(_) => Some(b"\0\0\0\0\x07\x0a\x05vm-42"),
             Request::RemoveDisk(_) => Some(b"\0\0\0\0\x07\x0a\x05right"),
@@ -284,6 +304,14 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stop_drops_only_a_response_after_one_force_request() {
+        simulate_call(force_stop("vm-42"), &[HEADERS, DATA].concat())
+            .await
+            .unwrap();
+        assert!(simulate_call(force_stop("vm-42"), HEADERS).await.is_err());
+    }
+
+    #[tokio::test]
     async fn removal_requires_response_data_for_the_single_request() {
         let disk = || {
             Request::RemoveDisk(disk::RemoveRequest {
@@ -310,6 +338,10 @@ mod tests {
     #[tokio::test]
     async fn malformed_targets_are_rejected_before_connecting() {
         for id in ["", "vm id", "vm\n", &"x".repeat(257)] {
+            assert_eq!(
+                disconnect_stop(id).await.unwrap_err(),
+                "invalid removal target"
+            );
             assert_eq!(
                 disconnect_remove_disk(id).await.unwrap_err(),
                 "invalid removal target"

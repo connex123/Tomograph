@@ -27,8 +27,8 @@ pub(super) struct FirstInspector<'a> {
     // Provider disk order for cleanup must be boot, left, right, irrespective
     // of the device names assigned inside the guest or the API list order.
     pub disks: [&'a str; 3],
-    // Both inventory snapshots must agree on each dispatched removal.
-    require_absence: bool,
+    // None requires absence after the removal dispatch.
+    phase: Option<Phase>,
     // Disks retire from the end. The suffix includes any pending removal
     // and must be absent from both inventories.
     pub retained_disks: usize,
@@ -140,7 +140,7 @@ fn slots<'a>(expected: &[&str], actual: impl Iterator<Item = &'a str>) -> Result
 
 impl<'a> Expected<'a> {
     pub fn from_trace(trace: &'a [Value]) -> Result<Self> {
-        if !matches!(trace.len(), 56 | 68 | 69 | 72..=74 | 76 | 78) {
+        if !matches!(trace.len(), 56 | 68..=70 | 72..=74 | 76 | 78) {
             return Err(INVALID.into());
         }
         let token = trace[0]["details"]["run_token"].as_str().ok_or(INVALID)?;
@@ -193,6 +193,7 @@ impl<'a> Expected<'a> {
                 return Err(INVALID.into());
             }
             match trace.len() {
+                70 => super::branch_recovery::validate_pending_stop_tail(trace)?,
                 72 => super::branch_recovery::validate_pending_retirement_tail(trace)?,
                 73 => super::branch_recovery::validate_retirement_tail(trace)?,
                 74 | 76 | 78 => super::branch_recovery::validate_pending_disk_tail(trace)?,
@@ -201,7 +202,11 @@ impl<'a> Expected<'a> {
             let first = FirstInspector {
                 id: id(67, "machine")?,
                 disks: [id(67, "disk")?, id(67, "left")?, id(67, "right")?],
-                require_absence: trace.len() >= 72,
+                phase: match trace.len() {
+                    68 | 69 => Some(Phase::Running),
+                    70 => Some(Phase::Stopped),
+                    _ => None,
+                },
                 retained_disks: match trace.len() {
                     74 => 2,
                     76 => 1,
@@ -235,10 +240,17 @@ impl<'a> Expected<'a> {
         })
     }
 
+    fn matches_phase(&self, slot: usize, phase: Phase, wanted: Phase, assigned: bool) -> bool {
+        let expected = if slot == PROOF_ROLES.len() {
+            self.inspector.as_ref().and_then(|first| first.phase)
+        } else {
+            Some(Phase::Running)
+        };
+        expected == Some(phase) && phase == wanted && assigned == (phase == Phase::Running)
+    }
+
     fn machine(&self, m: &Machine, slot: usize) -> bool {
-        if m.phase != Phase::Running
-            || m.wanted != Phase::Running
-            || m.on.is_none()
+        if !self.matches_phase(slot, m.phase, m.wanted, m.on.is_some())
             || m.moving.is_some()
             || m.arriving.is_some()
             || m.called_off.is_some()
@@ -247,8 +259,7 @@ impl<'a> Expected<'a> {
         }
         if slot == PROOF_ROLES.len() {
             return self.inspector.as_ref().is_some_and(|first| {
-                !first.require_absence
-                    && m.labels.len() == 2
+                m.labels.len() == 2
                     && OwnedMachine::first_inspector(first.id, first.disks).confirms(m, self.token)
             });
         }
@@ -323,7 +334,7 @@ impl<'a> Expected<'a> {
     fn machine_ids(&self) -> Vec<&str> {
         let mut ids = self.machines.map(|x| x.0).to_vec();
         if let Some(first) = &self.inspector
-            && !first.require_absence
+            && first.phase.is_some()
         {
             ids.push(first.id);
         }
@@ -474,6 +485,52 @@ mod tests {
     }
 
     #[test]
+    fn stop_requires_one_unassigned_stopped_inspector_and_five_running_workers() {
+        let bundle: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/branch-grade/unfinished.json"
+        ))
+        .unwrap();
+        for arm in ["positive", "negative"] {
+            let rows = bundle[arm].as_array().unwrap();
+            let running = Expected::from_trace(&rows[..68]).unwrap();
+            let pending = Expected::from_trace(&rows[..70]).unwrap();
+            let removed = Expected::from_trace(&rows[..72]).unwrap();
+            assert_eq!(pending.machine_ids(), running.machine_ids());
+            assert_eq!(pending.inspector.as_ref().unwrap().retained_disks, 3);
+            assert_eq!(
+                pending.inspector.as_ref().unwrap().disks,
+                ["r17", "r18", "r19"]
+            );
+            let slot = PROOF_ROLES.len();
+            for phase in [Phase::Stopped, Phase::Running] {
+                for wanted in [Phase::Stopped, Phase::Running] {
+                    for assigned in [false, true] {
+                        let stopped = phase == Phase::Stopped && wanted == phase && !assigned;
+                        let active = phase == Phase::Running && wanted == phase && assigned;
+                        assert_eq!(
+                            pending.matches_phase(slot, phase, wanted, assigned),
+                            stopped
+                        );
+                        assert_eq!(running.matches_phase(slot, phase, wanted, assigned), active);
+                        assert!(!removed.matches_phase(slot, phase, wanted, assigned));
+                        for worker in 0..slot {
+                            assert_eq!(
+                                pending.matches_phase(worker, phase, wanted, assigned),
+                                active
+                            );
+                        }
+                    }
+                }
+            }
+            for index in [67, 68, 69] {
+                let mut wrong = rows[..70].to_vec();
+                wrong[index]["details"]["machine"] = json!("r06");
+                assert!(Expected::from_trace(&wrong).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn removal_requires_five_survivors_and_preserves_inspector_disk_identity() {
         let bundle: Value = serde_json::from_str(include_str!(
             "../../../../../docs/runs/branch-grade/unfinished.json"
@@ -492,7 +549,7 @@ mod tests {
                 assert_eq!(prior.id, "r20");
                 assert_eq!(prior.disks, ["r17", "r18", "r19"]);
                 assert_eq!(prior.copy_sizes(), None);
-                assert!(prior.require_absence);
+                assert!(prior.phase.is_none());
                 assert_eq!(prior.retained_disks, retained);
                 assert!(!removed.disks_match(&[]));
                 for n in 68..cut {
@@ -506,7 +563,7 @@ mod tests {
                     assert!(Expected::from_trace(&wrong).is_err());
                 }
             }
-            for n in [70, 71, 75, 77, 79] {
+            for n in [71, 75, 77, 79] {
                 assert!(Expected::from_trace(&rows[..n]).is_err());
             }
         }
@@ -517,7 +574,7 @@ mod tests {
         let first = FirstInspector {
             id: "inspector",
             disks: ["boot", "left", "right"],
-            require_absence: false,
+            phase: Some(Phase::Running),
             retained_disks: 3,
             sampled: None,
         };
@@ -541,7 +598,7 @@ mod tests {
         let mut remaining = sizes.clone();
         for retained_disks in (0..3).rev() {
             let pending = FirstInspector {
-                require_absence: true,
+                phase: None,
                 retained_disks,
                 ..first
             };
