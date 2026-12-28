@@ -10,12 +10,17 @@ from audit_recordings import ROOT, audit, branch, check_freshness, verify
 
 
 class RecordingAudit(unittest.TestCase):
-    def test_cli_replays_all_eleven_drills(self):
+    def test_cli_replays_all_twelve_drills(self):
         output = subprocess.check_output([sys.executable, ROOT/"scripts/audit_recordings.py", "--json"])
         report = json.loads(output)
-        self.assertEqual((report["events"], report["replies"]), (3458, 176))
+        self.assertEqual((report["events"], report["replies"]), (3764, 192))
         rows = {row["name"]: row for row in report["recordings"]}
-        self.assertEqual(set(rows), {"review", "active", "removal", "capture", "inspection", "refusal", "unfinished", "retirement", "projection", "retry", "preflight"})
+        self.assertEqual(set(rows), {
+            "review", "active", "removal", "capture", "inspection", "refusal",
+            "unfinished", "retirement", "projection", "retry", "preflight", "combined",
+        })
+        self.assertEqual(rows["combined"]["restarts"], {"positive": [70], "negative": [70], "grade": [16, 19]})
+        self.assertEqual(rows["combined"]["writer_generations"], {"positive": [2], "negative": [2], "grade": [2, 3]})
         self.assertEqual(rows["review"]["restarts"], {})
         self.assertEqual(rows["active"]["restarts"], {"grade": [16]})
         for name in ("removal", "preflight"):
@@ -33,7 +38,7 @@ class RecordingAudit(unittest.TestCase):
             self.assertEqual(row["test_edit"], "forbidden_change")
 
     def test_removal_replay_requires_the_original_target_and_absence(self):
-        for name in ("removal", "preflight"):
+        for name in ("removal", "preflight", "combined"):
             with self.subTest(name=name):
                 bundle, _, _ = verify(name)
                 rows = bundle["grade"]
@@ -47,8 +52,19 @@ class RecordingAudit(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     branch.replay(bundle, ROOT/"target/debug/tomo")
 
+    def test_combined_replay_binds_both_kinds_of_restart(self):
+        for key in ("positive", "negative", "grade"):
+            with self.subTest(journal=key):
+                bundle, _, _ = verify("combined")
+                if key == "grade":
+                    del bundle["grade_restart"]
+                else:
+                    del bundle[key][69]["writer_generation"]
+                with self.assertRaises((ValueError, RuntimeError)):
+                    branch.replay(bundle, ROOT/"target/debug/tomo")
+
     def test_projection_replay_binds_the_recovered_first_scan(self):
-        for name in ("projection", "retry"):
+        for name in ("projection", "retry", "combined"):
             for arm in ("positive", "negative"):
                 with self.subTest(name=name, arm=arm):
                     bundle, _, _ = verify(name)

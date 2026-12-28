@@ -106,3 +106,16 @@ Run each step independently. Each `after-sync` intentionally kills the operator 
 At grade event 15, run [the read-only check](#check-before-cleanup). On the exclusive lab, create a single temporary, unattached 1G disk with a unique name using the Virtax CLI. Save its returned ID privately and verify that it is the only change from the previous inventory. With that disk present, try the read-only check and then ordinary grading recovery. Require both to exit with `InventoryConflict`, no standard output and no published bundle. Any other error is inconclusive.
 
 Compare the original journal, SQLite events, writer generation, commands, outbox, report, request and attempt receipt after each refusal. Confirm the inventory still includes exactly the additional disk. Remove only the new disk by its saved ID and confirm the original inventory twice. Recheck the pending grade, run the [lost-reply drill](#reproduce-on-an-exclusive-disposable-lab) and repeat the conflict test at event 18 with a new disk. Finish with ordinary grading recovery once the inventory is restored. Stop on any mismatch. This test requires exclusive control of the disposable lab.
+
+### Combined live result
+
+Revision `393b863` ran on the dedicated Virtax 0.1.21 lab. The positive fork lacked 1,475 bytes and the negative fork lacked 742 bytes after the first interruption. Each repair process died immediately after syncing its append. The operator compared all 69 lines with the committed SQLite records. Both explicit retries appended zero bytes on both forks. The next writer started at event 70 and the second scan agreed with the first.
+
+| Grade boundary | Temporary conflict | Read-only check | Cleanup request | Writer generation after refusal |
+| --- | --- | --- | --- | ---: |
+| Both trials recorded at 15 | One extra disk | Refused | Refused | 1 |
+| Removal reply lost at 18 | A different extra disk | Refused | Refused | 2 |
+
+All four attempts exited with `InventoryConflict` and empty standard output. Each left the job unpublished. The private journal, database records, report, request and attempt receipt stayed unchanged. The temporary disk remained present until the operator removed it by its saved ID. After both inventory restorations the checks passed. The private outbox showed one dispatch for operation 18 and one completion in generation 3. Offline recovery reproduced the published bytes with provider credentials unset.
+
+Replay the [recording](combined.json) with its [public challenges](combined.hex) by running `cargo build --locked -p tomo` and `python3 scripts/audit_recordings.py` from the repository root. The `combined` row covers 306 events, 16 challenge replies and all four writer transitions. The recording verifies the completed histories. Evidence of the process kills, temporary disks and refusals comes from the live observations. The final inventory contained no machines, disks, Points or networks. EC2 confirmed the dedicated host stopped.
