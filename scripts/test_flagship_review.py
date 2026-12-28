@@ -1,0 +1,57 @@
+"""The reviewer must be able to distinguish local computation from VM evidence."""
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import review
+
+
+class FlagshipReview(unittest.TestCase):
+    def invoke(self, *args):
+        with tempfile.TemporaryDirectory() as directory:
+            return subprocess.run([sys.executable, review.ROOT/"scripts/review.py", *args],
+                                  capture_output=True, cwd=directory, timeout=90)
+
+    def test_machine_report_and_fresh_local_batch(self):
+        result = self.invoke("--case", "3", "--batch", "17", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout)
+        self.assertIs(data["live_run"], False)
+        recorded, local = data["recorded"], data["local"]
+        self.assertEqual(recorded["held"]["case"]["original"], 28)
+        self.assertEqual(recorded["held"]["case"]["repair"], 14)
+        self.assertEqual(recorded["held"]["batch"], 317)
+        self.assertEqual(recorded["held"]["challenge_replies_verified"], 0)
+        self.assertEqual(len(recorded["checkpoints"]), 3)
+        self.assertEqual(recorded["recovery"]["replies"], 256)
+        self.assertEqual(local["repository"]["checkout"]["passed"], 8)
+        self.assertEqual(local["batch"]["batch_size"], 17)
+        self.assertEqual(local["batch"]["jobs"][2]["answers"][1], "153")
+
+    def test_default_and_invalid_selection(self):
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"Expected 50403", result.stdout)
+        self.assertIn(b"No VM started", result.stdout)
+        self.assertNotIn(b"Local batch", result.stdout)
+        for args in (("--case", "0"), ("--case", "10"), ("--batch", "1"), ("--batch", "1001")):
+            result = self.invoke(*args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(result.stdout)
+
+    def test_disagreeing_replay_is_fatal(self):
+        with patch.object(subprocess, "check_output", side_effect=[b"{}", b"null"]):
+            with self.assertRaisesRegex(ValueError, "disagrees"):
+                review.local_batch(17)
+
+    def test_no_partial_report_when_last_check_fails(self):
+        with patch.object(sys, "argv", ["review", "--json"]), patch("builtins.print") as output, \
+                patch.object(review.repo_case, "run", side_effect=ValueError("changed fixture")), \
+                patch.object(sys, "stderr"):
+            with self.assertRaises(SystemExit) as error:
+                review.main()
+            self.assertEqual(error.exception.code, 1)
+            output.assert_not_called()

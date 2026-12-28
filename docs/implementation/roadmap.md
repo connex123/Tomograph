@@ -1,5 +1,7 @@
 # Tomograph · Implementation plan
 
+**Current execution order.** Follow the [flagship experiment and release priorities](flagship.md) for the reviewer workflow, repository task, matched benchmarks and release checks.
+
 **First proof.** Let a reviewer choose the size of an unfinished batch. Fork the running machine, change one child, then ask a late restore what it remembers. A cold boot must read the same persistent batch while missing the volatile work. Interrupt a later fork and account for every resource after restart.
 
 [connex123/Tomograph](https://github.com/connex123/Tomograph) was empty at planning time. This is the original implementation roadmap. See the root README for current status.

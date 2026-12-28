@@ -1,0 +1,108 @@
+"""Replay Tomograph's pinned evidence and exercise the local repository regression."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+import audit_recordings
+import check_checkpoints
+import held_review
+import repo_case
+
+ROOT = Path(__file__).resolve().parents[1]
+CLI = ROOT / "target/debug/tomo"
+
+
+def local_batch(n):
+    """Use a new private directory. Verify images, SQLite and verdicts before removing it."""
+    with tempfile.TemporaryDirectory() as scratch:
+        work = Path(scratch)/"batch"
+        created = subprocess.check_output([CLI, "experiment", "--local", work, str(n)], timeout=60)
+        replay = subprocess.check_output([CLI, "replay", "--evidence", work], timeout=60)
+        if created != replay:
+            raise ValueError("local evidence replay disagrees with initial result")
+        data = json.loads(replay)
+    original, tamper, repair = data["jobs"]
+    expected = sum(range(1, n+1))
+    if not (data["batch_size"] == n and data["live_qualified"] is False
+            and original["answers"][1] == str(expected+1) and repair["answers"][1] == str(expected)
+            and tamper["policy"] == "reject" and tamper["functional"] == "skipped"):
+        raise ValueError("unexpected local retry or protected-test result")
+    return data
+
+
+def review(case, batch):
+    if not CLI.is_file():
+        raise ValueError("build the verifier with cargo build --locked -p tomo")
+    held = held_review.review(ROOT, CLI, case)
+    checkpoints = check_checkpoints.audit()
+    history = audit_recordings.audit()
+    repo = repo_case.run()
+    return dict(schema="tomo.review.v1", live_run=False,
+                recorded=dict(held=held, checkpoints=checkpoints, recovery=history),
+                local=dict(repository=repo, batch=None if batch is None else local_batch(batch)))
+
+
+def render(report):
+    recorded = report["recorded"]
+    held, history = recorded["held"], recorded["recovery"]
+    case = held["case"]
+    lines = [
+        "TOMOGRAPH  /  Offline review",
+        "",
+        f"Recorded Virtax run   {held['events']} events   |   batch {held['batch']}",
+        f"Case {case['number']}   {case['events']} deliveries for {case['unique_ids']} distinct IDs",
+        f"Expected {case['expected']}   |   original {case['original']}   |   repair {case['repair']}",
+        f"Original passed {held['scores']['left']}/{held['cases']}   |   "
+        f"repair passed {held['scores']['right']}/{held['cases']}   |   protected test edit rejected",
+    ]
+    for name, arm in held["arms"].items():
+        lines.append(f"  {name.capitalize()} arm recovered capture {arm['operation']} at event "
+                     f"{arm['restart_event']} in generation {arm['generation']}   |   "
+                     f"{arm['inspections']} inspections")
+    sums = held["arms"]["positive"]["sums"]
+    lines.extend([
+        f"  Final memory   parent {sums['parent']}   A {sums['a']}   B {sums['b']}   "
+        f"late restore {sums['d']}   cold boot empty",
+        "  Private challenges excluded from this replay.",
+        "",
+        f"Separate recordings   {len(recorded['checkpoints'])} checkpoint runs and "
+        f"{len(history['recordings'])} recovery drills",
+        f"  The drills verified {history['events']:,} events and {history['replies']} public challenge replies.",
+    ])
+    repo = report["local"]["repository"]
+    lines.extend(["", f"Fresh local checks   {repo['path']}"])
+    for name in ("before", "after", "checkout"):
+        result = repo[name]
+        label = result.get("revision", "checkout")[:8]
+        lines.append(f"  {label}   {result['passed']}/{repo['cases']} passed")
+    for name, outcome in repo["before"]["failed"].items():
+        lines.append(f"  Original failure   {name}   {outcome}")
+    batch = report["local"]["batch"]
+    if batch:
+        original, _, repair = batch["jobs"]
+        lines.append(f"  Local batch {batch['batch_size']}   retry returned {original['answers'][1]} "
+                     f"before repair and {repair['answers'][1]} after   |   evidence replayed")
+    lines.extend(["", "No VM started. Offline checks cannot authenticate a host or measure live performance."])
+    return "\n".join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--case", type=int, choices=range(1, 10), default=2,
+                        help="inspect a recorded seeded case (default 2)")
+    parser.add_argument("--batch", type=int, help="also run a fresh local ext4 experiment with 2–1000 records")
+    parser.add_argument("--json", action="store_true", help="emit the full verified review")
+    args = parser.parse_args()
+    if args.batch is not None and not 2 <= args.batch <= 1000:
+        parser.error("--batch must be between 2 and 1000")
+    try:
+        report = review(args.case, args.batch)
+        print(json.dumps(report, sort_keys=True, allow_nan=False) if args.json else render(report))
+    except (ValueError, LookupError, TypeError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        parser.exit(1, f"Review failed ({exc})\n")
+
+
+if __name__ == "__main__":
+    main()

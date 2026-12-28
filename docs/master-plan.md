@@ -1,5 +1,7 @@
 # Tomograph | Master execution plan v2
 
+**Current execution order.** Follow the [flagship experiment and release priorities](implementation/flagship.md) for the reviewer workflow, repository task, matched benchmarks and release checks.
+
 **Decision** — Build a flight recorder for branching Virtax machines. Make it possible to answer one question with a repeatable experiment. *If I take a different action from this exact running checkpoint, what changes, what does it cost, and does the result still pass in a clean environment?*
 
 This revision supersedes the attached execution plan for design decisions. It preserves the original as provenance. It is a build specification. No live KVM run, delivery date, speedup, prize or test result is implied. Bracketed references resolve in §12. Commands beginning with tomo are proposed product interfaces.

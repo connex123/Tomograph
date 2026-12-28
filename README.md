@@ -2,6 +2,23 @@
 
 Tomograph records what changes when you fork a running Virtax machine. Follow a retry bug from memory through two independent disk inspections to a clean grading VM.
 
+## Try the experiment offline
+
+On Linux with Rust and Python 3.10+, build once and choose a case. The first build may download locked dependencies. Review runs locally without AWS credentials or a Virtax host.
+
+```sh
+cargo build --locked -p tomo
+python3 scripts/review.py --case 2
+```
+
+**Why did a retry add one?** Case 2 has 318 deliveries for 317 distinct IDs. The original returned 50,404. The repair returned 50,403. Select case 3 to see why two different IDs with the same value must both count. Choose any case from 1 through 9. The command verifies all cases before displaying your selection.
+
+The review replays the recorded run, the three standalone checkpoint recordings and all sixteen public-challenge drills. It separately runs a [real SQLite verifier regression](fixtures/repo-case/) against two historical files and the current checkout. The controlled grading repair and the SQLite repair are different experiments.
+
+Add `--batch 17` to execute a fresh local retry experiment and verify the temporary disk images and journal before removal. Choose 2–1,000 records and use the [local prerequisites](#run-the-local-experiment). The recorded VM input stays at 317. Add `--json` for machine-readable results. No new VMs start in either mode.
+
+[Flagship plan and open gates](docs/implementation/flagship.md) · [Plan a matched comparison](docs/implementation/performance.md#e1-comparison-manifest)
+
 ## Verify sixteen recorded recovery drills
 
 On Linux with Rust and Python 3.10+, run these commands from the repository root. Replay uses the public test challenges and needs no cloud credentials.

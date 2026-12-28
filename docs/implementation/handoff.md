@@ -71,15 +71,11 @@ The [CI workflow](../../.github/workflows/ci.yml) defines the full matrix, inclu
 - [Check before retrying](../runs/branch-grade/inspection.md#check-before-retrying) documents `--resume-capture "$JOB" --check-only`. It compares private evidence and two inventory reads without launching a driver. It leaves resources running. Full graph and guest validation occur on live resume.
 - The [live injected refusal at 6f661d7](../runs/branch-grade/inspection.md#refuse-admission-once-per-fork) resumed both forks at event 70 in generation 3. The original walkthrough still shows generation 2.
 
-## Priorities after the held checkpoint trials
+## Active priorities
 
-The [master plan](../master-plan.md#11-build-order-release-and-submission) asks a reviewer to choose an input, challenge a running fork, interrupt the controller and verify the result. The 31 combinations of lost retirement replies exercise one part of G2. They do not cover lost capture acknowledgments or establish that a checkpoint is application-consistent. Prioritize the following work before adding more teardown scenarios.
+Follow the [flagship plan](flagship.md). The [held grading run](../runs/branch-grade/held.md) recovered both parent captures through inspection and grading. Preserve the earlier 16 recordings with public challenges independently. The next live objective is a pinned repository regression on two restored machines with clean grading and a matched native comparison. Run `python3 scripts/review.py --case 3 --batch 17` after the local build. The [SQLite regression](../../fixtures/repo-case/) is a local workload with independent cases. The [E1 manifest](performance.md#e1-comparison-manifest) checks trial coverage. The repository workload still needs a live guest runner and matched trials.
 
-1. **Extend checkpoint coverage (G3-04).** [Three held checkpoint trials](../runs/proof/checkpoint.md) cover the initial parent capture and one lost reply with a single serial writer and one boot disk. Run `python3 scripts/check_checkpoints.py` after building the CLI. The [held grading run](../runs/branch-grade/held.md) carries this protocol through 144 events per arm and a 28-event grade. Preserve its private-challenge boundary and replay the original 16 recordings independently. Test interruption before the hold acknowledgment and during binding separately from the recovered capture receipt.
-2. **Give the reviewer one repeatable experiment (G1, G2, G4, G5, G8).** Connect the [continuity control](../runs/proof/) to [inspection and grading](../runs/branch-grade/) with one chosen batch and new challenges. Verify a cold boot, sibling independence, repair, protected test rejection and an interrupted restore. Record the sentinel before and after recovery in a dedicated lab. Require a second operator to reproduce the outcome on a clean compatible host. Keep live and recorded evidence visually distinct.
-3. **Measure the product claim (G6–G9).** Compare prefix replay, plain Virtax and Tomograph with matched inputs, including grading and cleanup. Publish failures, missing measurements, memory pressure and tail latency. Keep trusted fixtures only until guest containment and per-VM accounting pass their negative controls. Defer a speedup claim, untrusted workloads and the release tag until the relevant gates pass. Cut the short demonstration from a reproducible run with linked evidence.
-
-## Recovery follow-up
+## Supporting recovery work
 
 **First establish the baseline.** Report the checkout SHA, audit totals, toolchain and test results. Inspect the current implementation before editing. Use parallel agents with separate file ownership and an independent reviewer as requested by the owner.
 

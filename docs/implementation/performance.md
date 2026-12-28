@@ -42,3 +42,26 @@ Compare timestamps only within the same clock domain. Capture controller-side mo
 Freeze workload seeds, offered load, host fingerprint, warmup, sample size, thresholds and analysis after a separate pilot. Pair randomized arms within host runs. Aim for at least 10,000 turns per arm for E6 tail estimates, with multiple independent runs. Bootstrap paired differences across independent runs. Publish individual observations for sparse lifecycle operations. Include raw samples, missing-data reasons, policy traces, independent inventory deltas, generated tables and a deterministic replay test.
 
 Release only validated capabilities. Any branch corruption, stale action, unrelated cleanup or fabricated attribution blocks the affected path. A missed speed target removes that claim. Default to the simplest verified configuration, with one switch per optional feature and a tested return to baseline.
+
+## E1 comparison manifest
+
+Use [branch_comparison.py](../../scripts/branch_comparison.py) to freeze the order **before** collecting data. Archive a profile covering host, CPU allocation, image, dependencies, workload, offered load, warmup, timeout and the definition of a prefix step. Archive the expected ordered branch states and verdicts separately. Supply the SHA-256 of each exact file. Keep an independent copy of the manifest and its digest.
+
+```sh
+python3 scripts/branch_comparison.py plan --seed 42 --branches 2 --prefix-steps 100 \
+  --start cold --profile-sha256 "$PROFILE" --expected-sha256 "$EXPECTED" > plan.json
+python3 scripts/branch_comparison.py check plan.json results.json
+```
+
+One cycle schedules 18 observations. Each block runs all three strategies once. The six blocks cover every possible order in a seeded sequence. Use separate plans for different start conditions, branch counts and workloads. The cold-replay strategy boots and repeats the prefix. The start setting describes the host cache condition shared by all three strategies.
+
+The collector must write a JSON object containing `plan_sha256` and `trials`. Copy each scheduled trial in order and append these fields.
+
+| Field | Meaning |
+| --- | --- |
+| `status`, `completed`, `clean` | One of `ok`, `failed`, `partial`, `timeout`, the completed branch count and a cleanup boolean |
+| `outcome_sha256` | Digest of the ordered branch results, required to match the expectation for success |
+| `evidence_sha256` | Digest of a distinct raw trial log, including unsuccessful runs |
+| `metrics` | Integer `elapsed_us`, `cpu_us`, `setup_us`, `cleanup_us`, `peak_memory_bytes`, `peak_storage_bytes`. Use null for missing measurements on unsuccessful runs |
+
+Elapsed time and CPU include setup through cleanup. Preserve raw phase measurements, clock sources and attribution limits in the evidence log. A valid coverage report can include incomplete blocks and unclean trials. Check both lists and counts before analysis. The checker verifies structure and consistency. It cannot verify external log contents, launch a workload or establish a speedup.
