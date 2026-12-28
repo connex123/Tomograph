@@ -66,8 +66,10 @@ class CaptureRecovery(unittest.TestCase):
                 self.assertEqual(self.stage, "scan")
                 self.assertEqual(kwargs["timeout"], 1300)
                 if flag.startswith(("--interrupt-", "--disconnect-")):
-                    count = 72 if flag.startswith("--disconnect-") else 73
+                    count = 74 if flag.startswith("--disconnect-disk-") else 72 if flag.startswith("--disconnect-") else 73
                     fixtures.write_fixture(cwd, rows[:count], restart=69, endpoint="http://lab:7400")
+                    if count == 74:
+                        self.inventory["disk"].remove(rows[73]["details"]["id"])
                     self.inventory["machine"].remove(rows[72]["details"]["machine"])
                     return Namespace(returncode=-signal.SIGKILL)
             elif flag.startswith("--interrupt-projection-"):
@@ -107,9 +109,9 @@ class CaptureRecovery(unittest.TestCase):
             again = start if getattr(self, "retry", False) else None
             if retirement:
                 pending = flag.startswith("--resume-pending-")
-                again = 73 if pending else 74
-                if pending:
-                    rows[72]["details"].update(recovered=True, absent_reads=2)
+                again = 75 if flag.startswith("--resume-disk-") else 73 if pending else 74
+                if again in (73, 75):
+                    rows[again-1]["details"].update(recovered=True, absent_reads=2)
             fixtures.write_fixture(cwd, rows, restart=start, again=again)
             if retirement and getattr(self, "skip_fence", False):
                 with closing(sqlite3.connect(cwd/"native.sqlite")) as db:
@@ -303,7 +305,7 @@ class InspectionRecovery(CaptureRecovery):
         self.args.interrupt_inspection = False
         self.args.interrupt_grade = True
         for name in ("interrupt_capture", "interrupt_scan", "interrupt_inspection", "interrupt_projection",
-                     "interrupt_retirement", "disconnect_inspector", "interrupt_repair", "check_only", "refuse_inspection",
+                     "interrupt_retirement", "disconnect_inspector", "disconnect_disk", "interrupt_repair", "check_only", "refuse_inspection",
                      "retire_inspector", "repair_inspection_log", "disconnect_removal"):
             args = deepcopy(self.args)
             setattr(args, name, "after-sync" if name == "interrupt_repair" else True)
@@ -702,11 +704,50 @@ class UnfinishedScanRecovery(CaptureRecovery):
         self.assertEqual(self.commands, ["--interrupt-scan-grade"])
         self.assertFalse((self.job/"request.json").exists())
 
-    def disconnect(self):
+    def disconnect(self, disk=False):
         args = deepcopy(self.args)
         args.interrupt_scan = False
-        args.disconnect_inspector = True
+        args.disconnect_inspector = not disk
+        args.disconnect_disk = disk
         return branch.run(args, self.secrets)
+
+    def test_lost_disk_reply_reconciles_only_the_right_copy(self):
+        for name in ("positive", "negative"):
+            log = self.job/name/"lab.jsonl"
+            original = log.read_bytes()
+            old = deepcopy(self.inventory)
+            result = self.disconnect(disk=True)
+            self.assertEqual((result["arm"], result["events"], result["generation"]), (name, 74, 2))
+            pending = log.read_bytes()
+            self.assertTrue(pending.startswith(original))
+            self.assertEqual(self.check()["next_generation"], 3)
+            with self.assertRaisesRegex(RuntimeError, "requires an unfinished scan"):
+                self.disconnect(disk=True)
+            current = self.inventory
+            for wrong in (dict(current, disk=old["disk"]), dict(current, machine=old["machine"]),
+                          dict(current, disk=current["disk"][:-1])):
+                with patch.object(branch.live, "inventory", side_effect=[current, wrong]):
+                    with self.assertRaisesRegex(RuntimeError, "inventory mismatch"):
+                        branch.run(self.args, self.secrets)
+            self.assertEqual(log.read_bytes(), pending)
+            self.assertFalse((self.job/"request.json").exists())
+            self.args.interrupt_scan = name == "positive"
+            bundle = branch.run(self.args, self.secrets)
+            self.assertTrue(log.read_bytes().startswith(pending))
+        self.assertEqual(bundle["schema"], branch.DISK_RECONCILED)
+        self.assertEqual(branch.replay(bundle, CLI), bundle["summary"])
+        for name in ("positive", "negative"):
+            rows = bundle[name]
+            self.assertEqual(branch.restart_indices(rows), (68, 74))
+            self.assertEqual(rows[74]["details"], dict(id=rows[67]["details"]["right"],
+                             operation=74, recovered=True, absent_reads=2))
+            for field, value in (("absent_reads", 1), ("recovered", False), ("id", rows[67]["details"]["left"])):
+                changed = deepcopy(bundle)
+                changed[name][74]["details"][field] = value
+                with self.assertRaises((RuntimeError, ValueError)):
+                    branch.replay(changed, CLI)
+        with self.assertRaisesRegex(RuntimeError, "invalid resumed capture"):
+            branch.replay(dict(bundle, schema=branch.RECONCILED_INSPECTOR), CLI)
 
     def test_lost_inspector_reply_closes_original_dispatch_on_each_fork(self):
         for name in ("positive", "negative"):

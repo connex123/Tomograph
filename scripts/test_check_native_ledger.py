@@ -624,23 +624,31 @@ class Ledger(unittest.TestCase):
 
     def test_pending_inspector_only_exact_dispatch_on_original_endpoint(self):
         endpoint = "http://lab:7400"
-        write_fixture(self.path, unfinished_branch()[:72], restart=69, endpoint=endpoint)
+        for cut, action in ((72, "remove_machine"), (74, "remove_disk")):
+            with self.subTest(cut=cut):
+                self.check_pending_dispatch(endpoint, cut, action)
+
+    def check_pending_dispatch(self, endpoint, cut, action):
+        write_fixture(self.path, unfinished_branch()[:cut], restart=69, endpoint=endpoint)
         with self.assertRaises(ValueError):
             branch_snapshot_with_writers(self.path, endpoint="http://other:7400")
         for sql in ("UPDATE runs SET generation=1",
                     "UPDATE runs SET policy=zeroblob(32)",
                     "DELETE FROM outbox WHERE seq=(SELECT MAX(seq) FROM outbox)",
                     "UPDATE outbox SET generation=1 WHERE seq=(SELECT MAX(seq) FROM outbox)",
-                    "UPDATE native_events SET generation=3 WHERE seq=72",
-                    "UPDATE commands SET state='pending' WHERE request='native/72/remove_machine'",
-                    "UPDATE commands SET digest=zeroblob(32) WHERE request='native/72/remove_machine'"):
+                    f"UPDATE native_events SET generation=3 WHERE seq={cut}",
+                    f"UPDATE commands SET state='pending' WHERE request='native/{cut}/{action}'",
+                    f"UPDATE commands SET digest=zeroblob(32) WHERE request='native/{cut}/{action}'"):
             with self.subTest(sql=sql):
-                write_fixture(self.path, unfinished_branch()[:72], restart=69, endpoint=endpoint)
+                write_fixture(self.path, unfinished_branch()[:cut], restart=69, endpoint=endpoint)
                 with closing(sqlite3.connect(self.db)) as db:
                     self.assertEqual(db.execute(sql).rowcount, 1)
                     db.commit()
                 with self.assertRaises(ValueError):
                     branch_snapshot_with_writers(self.path, endpoint=endpoint)
+
+    def test_pending_inspector_machine_identity(self):
+        endpoint = "http://lab:7400"
         for i in range(68, 72):
             with self.subTest(index=i):
                 rows = unfinished_branch()[:72]
@@ -648,6 +656,53 @@ class Ledger(unittest.TestCase):
                 write_fixture(self.path, rows, restart=69, endpoint=endpoint)
                 with self.assertRaises(ValueError):
                     branch_snapshot_with_writers(self.path, endpoint=endpoint)
+
+    def test_pending_inspector_disk_recovery(self):
+        endpoint = "http://lab:7400"
+        for tamper in (False, True):
+            rows = unfinished_branch(tamper)
+            write_fixture(self.path, rows[:74], restart=69, endpoint=endpoint)
+            with self.assertRaises(ValueError):
+                verify_branch_prefix(self.path)
+            self.reject()
+            prefix, fence, writers = branch_snapshot_with_writers(self.path, endpoint=endpoint)
+            self.assertEqual((prefix, fence, writers), (rows[:74], 2, [(1, 1), (69, 2)]))
+            self.assertEqual(prefix[-2]["details"], dict(machine=prefix[67]["details"]["machine"],
+                                                         operation=72))
+            self.assertEqual(prefix[-1]["details"], dict(id=prefix[67]["details"]["right"],
+                                                         operation=74))
+            rows[74]["details"].update(recovered=True, absent_reads=2)
+            write_fixture(self.path, rows, restart=69, again=75, endpoint=endpoint)
+            counts, verified, completed = verify_writers(self.path)
+            self.assertEqual(verified[:74], prefix)
+            self.assertEqual(completed, writers + [(75, fence + 1)])
+            self.assertEqual(verified[74]["details"], dict(prefix[-1]["details"], recovered=True,
+                                                           absent_reads=2))
+            self.assertEqual(counts["operations"], 58)
+            self.assertEqual(verified[75]["details"]["id"], prefix[67]["details"]["left"])
+
+    def test_pending_disk_requires_confirmed_machine_and_original_right_disk(self):
+        endpoint = "http://lab:7400"
+        for index, fields in ((72, dict(recovered=True, absent_reads=2)),
+                              (72, dict(machine="other")), (73, dict(id="disk-left")),
+                              (73, dict(recovered=True, absent_reads=2))):
+            with self.subTest(index=index, fields=fields):
+                rows = unfinished_branch()[:74]
+                rows[index]["details"].update(fields)
+                write_fixture(self.path, rows, restart=69, endpoint=endpoint)
+                with self.assertRaises(ValueError):
+                    branch_snapshot_with_writers(self.path, endpoint=endpoint)
+
+    def test_disk_absence_requires_exact_recovery_writer_and_fields(self):
+        for again, fields in ((None, {}), (74, {}), (75, dict(recovered=1)),
+                              (75, dict(absent_reads=1)), (75, dict(extra=False)),
+                              (75, dict(id="disk-left"))):
+            with self.subTest(again=again, fields=fields):
+                rows = unfinished_branch()
+                rows[74]["details"].update(recovered=True, absent_reads=2)
+                rows[74]["details"].update(fields)
+                self.write(rows, restart=69, again=again)
+                self.reject()
 
     def test_inspector_absence_is_bound_to_recovery_writer(self):
         for again, fields in ((None, dict(recovered=True, absent_reads=2)),

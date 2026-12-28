@@ -1,4 +1,4 @@
-//! One generated Machine.Create or Machine.Remove call. Disconnect the pinned socket on the
+//! One generated Machine.Create, Machine.Remove or Disk.Remove call. Disconnect the pinned socket on the
 //! first reply DATA frame without a listener or changes to host routing.
 use super::{Result, platform};
 use hyper_util::rt::TokioIo;
@@ -10,6 +10,7 @@ use tokio::{
 };
 use tonic::transport::Endpoint;
 use virtax_control_api::{
+    disk::{self, disk_client::DiskClient},
     machine::{CreateRequest, RemoveRequest, machine_client::MachineClient},
     proof::Proof,
 };
@@ -20,13 +21,14 @@ const INVALID: &str = "connection did not reach response data";
 enum Request {
     Create(Box<CreateRequest>),
     Remove(RemoveRequest),
+    RemoveDisk(disk::RemoveRequest),
 }
 
 impl Request {
     fn action(&self) -> &'static str {
         match self {
             Self::Create(_) => "restore",
-            Self::Remove(_) => "remove",
+            Self::Remove(_) | Self::RemoveDisk(_) => "remove",
         }
     }
 }
@@ -93,10 +95,20 @@ pub async fn disconnect(token: &str, point: String, disk: String) -> Result<()> 
 
 /// Only the caller can verify ownership and later reconcile an absent VM.
 /// Success means the client lost a response, never that removal succeeded.
-pub(super) async fn disconnect_remove(id: &str) -> Result<()> {
+fn validate_target(id: &str) -> Result<()> {
     if id.is_empty() || id.len() > 256 || !id.bytes().all(|b| b.is_ascii_graphic()) {
         return Err("invalid removal target".into());
     }
+    Ok(())
+}
+
+pub(super) async fn disconnect_remove_disk(id: &str) -> Result<()> {
+    validate_target(id)?;
+    pinned(Request::RemoveDisk(disk::RemoveRequest { disk: id.into() })).await
+}
+
+pub(super) async fn disconnect_remove(id: &str) -> Result<()> {
+    validate_target(id)?;
     pinned(Request::Remove(RemoveRequest { machine: id.into() })).await
 }
 
@@ -140,16 +152,26 @@ async fn call(
         )
     });
     let action = request.action();
-    let removing = matches!(request, Request::Remove(_));
+    let removing = !matches!(request, Request::Create(_));
     let rpc = async {
         let channel = endpoint
             .connect_with_connector(connector)
             .await
             .map_err(|_| format!("{action} handshake failed"))?;
-        let mut client = MachineClient::with_interceptor(channel, proof);
+
         match request {
-            Request::Create(req) => client.create(*req).await.err(),
-            Request::Remove(req) => client.remove(req).await.err(),
+            Request::Create(req) => MachineClient::with_interceptor(channel, proof)
+                .create(*req)
+                .await
+                .err(),
+            Request::Remove(req) => MachineClient::with_interceptor(channel, proof)
+                .remove(req)
+                .await
+                .err(),
+            Request::RemoveDisk(req) => DiskClient::with_interceptor(channel, proof)
+                .remove(req)
+                .await
+                .err(),
         }
         .ok_or_else(|| format!("{action} reply unexpectedly delivered"))
     };
@@ -205,7 +227,11 @@ mod tests {
     }
 
     async fn simulate_call(request: Request, reply: &[u8]) -> Result<()> {
-        let removing = matches!(request, Request::Remove(_));
+        let expected = match request {
+            Request::Create(_) => None,
+            Request::Remove(_) => Some(b"\0\0\0\0\x07\x0a\x05vm-42"),
+            Request::RemoveDisk(_) => Some(b"\0\0\0\0\x07\x0a\x05right"),
+        };
         let (client, mut server) = tokio::io::duplex(65536);
         let simulate = async {
             let mut preface = [0; 24];
@@ -227,9 +253,8 @@ mod tests {
                     }
                 }
             }
-            if removing {
-                // Exactly one uncompressed request, protobuf field 1 = "vm-42".
-                assert_eq!(body, b"\0\0\0\0\x07\x0a\x05vm-42");
+            if let Some(bytes) = expected {
+                assert_eq!(body, bytes);
             }
             server.write_all(reply).await.unwrap();
             server.shutdown().await.unwrap();
@@ -260,6 +285,15 @@ mod tests {
 
     #[tokio::test]
     async fn removal_requires_response_data_for_the_single_request() {
+        let disk = || {
+            Request::RemoveDisk(disk::RemoveRequest {
+                disk: "right".into(),
+            })
+        };
+        simulate_call(disk(), &[HEADERS, DATA].concat())
+            .await
+            .unwrap();
+        assert!(simulate_call(disk(), HEADERS).await.is_err());
         let request = || {
             Request::Remove(RemoveRequest {
                 machine: "vm-42".into(),
@@ -276,6 +310,10 @@ mod tests {
     #[tokio::test]
     async fn malformed_targets_are_rejected_before_connecting() {
         for id in ["", "vm id", "vm\n", &"x".repeat(257)] {
+            assert_eq!(
+                disconnect_remove_disk(id).await.unwrap_err(),
+                "invalid removal target"
+            );
             assert_eq!(
                 disconnect_remove(id).await.unwrap_err(),
                 "invalid removal target"

@@ -29,6 +29,7 @@ INSPECTED = "tomo.branch-grade.v5"
 REPLACED = "tomo.branch-grade.v6"
 RETIRED = "tomo.branch-grade.v7"
 RECONCILED_INSPECTOR = "tomo.branch-grade.v8"
+DISK_RECONCILED = "tomo.branch-grade.v9"
 # A stopped and retired first inspector adds 12 launch events, one
 # abandonment, and five pairs of lifecycle intents and receipts.
 REPLACEMENT = dict(events=162, operations=58, generations=1, machines=8, disks=14, points=3)
@@ -36,7 +37,8 @@ BOUNDARIES = {56: ("branch", "tomo.capture-interrupted.v1"),
               68: ("scan", "tomo.scan-interrupted.v1"),
               69: ("inspection", "tomo.inspection-interrupted.v1"),
               72: ("pending-retirement", "tomo.inspector-removal-pending.v1"),
-              73: ("retirement", "tomo.retirement-interrupted.v1")}
+              73: ("retirement", "tomo.retirement-interrupted.v1"),
+              74: ("disk-retirement", "tomo.inspector-disk-pending.v1")}
 BRANCH = dict(events=139, operations=49, generations=1, machines=7, disks=11, points=3)
 GRADE = dict(events=28, operations=10, generations=1, machines=2, disks=2, points=0)
 
@@ -70,6 +72,8 @@ def protocol(rows, expected, restart=None, again=None):
         if i == again:
             if (restart, again) == (69, 73):
                 require(pending == {72: ("remove_machine", None)}, "wrong pending inspector removal")
+            elif (restart, again) == (69, 75):
+                require(pending == {74: ("remove_disk", None)}, "wrong pending inspector disk removal")
             elif (restart, again) == (69, 74):
                 require(not pending, "operation spans retirement restart")
             else:
@@ -169,7 +173,7 @@ def collect_arm(work, secret, expected, snapshot=None):
     if snapshot is not None:
         check_continuation(snapshot, rows, writers)
     transitions = [i for i, _ in writers]
-    require((transitions in ([1, 69], [1, 69, 73], [1, 69, 74]) if len(rows) == REPLACEMENT["events"]
+    require((transitions in ([1, 69], [1, 69, 73], [1, 69, 74], [1, 69, 75]) if len(rows) == REPLACEMENT["events"]
              else transitions in ([1], [1, 57], [1, 70])) and writers[-1][1] == counts["generations"],
             "invalid inspection restart")
     public = checked_report(work, counts, rows, secret)
@@ -212,7 +216,7 @@ def public_rows(rows):
 def restart_indices(rows):
     require(len(rows) in (BRANCH["events"], REPLACEMENT["events"]), "invalid arm length")
     markers = tuple(i for i, row in enumerate(rows) if "writer_generation" in row)
-    allowed = ((68,), (68, 72), (68, 73)) if len(rows) == REPLACEMENT["events"] else ((), (56,), (69,))
+    allowed = ((68,), (68, 72), (68, 73), (68, 74)) if len(rows) == REPLACEMENT["events"] else ((), (56,), (69,))
     require(markers in allowed, "invalid branch restart")
     return markers
 
@@ -239,6 +243,8 @@ def arm_protocol(rows):
 
 def resumed_schema(arms):
     starts = {index for rows in arms for index in restart_indices(rows)}
+    if 74 in starts:
+        return DISK_RECONCILED
     if 72 in starts:
         return RECONCILED_INSPECTOR
     if 73 in starts:
@@ -430,7 +436,7 @@ def grade_interrupt_conflict(args):
     # captures. A pending capture can finish with an ordinary resume.
     return args.interrupt_grade and any(getattr(args, name, False) for name in (
         "interrupt_capture", "interrupt_scan", "interrupt_inspection", "interrupt_projection",
-        "interrupt_retirement", "disconnect_inspector", "interrupt_repair", "check_only", "refuse_inspection",
+        "interrupt_retirement", "disconnect_inspector", "disconnect_disk", "interrupt_repair", "check_only", "refuse_inspection",
         "retire_inspector", "repair_inspection_log", "disconnect_removal"))
 
 
@@ -441,8 +447,9 @@ def run(args, challenges):
     retire = getattr(args, "retire_inspector", False)
     disconnect = getattr(args, "disconnect_inspector", False)
     interrupt_retirement = getattr(args, "interrupt_retirement", False)
-    require(not (disconnect and interrupt_retirement), "choose one retirement interruption")
-    retirement_cut = 72 if disconnect else 73 if interrupt_retirement else None
+    disk = getattr(args, "disconnect_disk", False)
+    require(sum((disconnect, disk, interrupt_retirement)) <= 1, "choose one retirement interruption")
+    retirement_cut = 74 if disk else 72 if disconnect else 73 if interrupt_retirement else None
     projection = getattr(args, "interrupt_projection", False)
     cuts = [n for n, requested in ((69, projection), (56, args.interrupt_capture), (68, getattr(args, "interrupt_scan", False)),
                                    (69, args.interrupt_inspection)) if requested]
@@ -500,7 +507,7 @@ def run(args, challenges):
                 if refuse:
                     require(len(prefix) == 69 and fence == 1, "refusal requires first inspection restart")
                 if not check_only:
-                    require(retire == (len(prefix) in (68, 72, 73)),
+                    require(retire == (len(prefix) in (68, 72, 73, 74)),
                             "--retire-inspector required exclusively for an unfinished scan")
 
                 def recheck(generation, history=prefix, transitions=writers):
@@ -524,7 +531,8 @@ def run(args, challenges):
                                 generation=fence, next_generation=fence+1, inventory_reads=2,
                                 challenge_replies_verified=8, published=False)
                 if retirement_cut:
-                    command = "--disconnect-retirement-" if disconnect else "--interrupt-retirement-"
+                    command = {72: "--disconnect-retirement-", 73: "--interrupt-retirement-",
+                               74: "--disconnect-disk-retirement-"}[retirement_cut]
                     branch_capture.drive(path, lock, env, [binary, command+side, *artifacts], secret, prior)
                     after, generation, transitions = verified_prefix(path, secret, expected, name, env)
                     require(len(after) == retirement_cut and generation == fence + 1, "wrong retirement interruption")
@@ -594,6 +602,8 @@ def main():
                      help="fault drill killing this repair process during append or around fsync")
     cut.add_argument("--interrupt-projection", action="store_true",
                      help="kill after scan commit before JSONL (positive) or midway through it (negative)")
+    cut.add_argument("--disconnect-disk", action="store_true",
+                     help="drop the right inspector disk removal reply after confirmed VM removal")
     cut.add_argument("--disconnect-inspector", action="store_true",
                      help="drop inspector VM removal reply and kill the controller before any disk removal")
     cut.add_argument("--interrupt-retirement", action="store_true",
@@ -619,6 +629,8 @@ def main():
         parser.error("--interrupt-repair requires --repair-inspection-log")
     if args.repair_inspection_log and not args.resume_capture:
         parser.error("--repair-inspection-log requires --resume-capture")
+    if args.disconnect_disk and not args.retire_inspector:
+        parser.error("--disconnect-disk requires --retire-inspector")
     if args.disconnect_inspector and not args.retire_inspector:
         parser.error("--disconnect-inspector requires --retire-inspector")
     if args.interrupt_retirement and not args.retire_inspector:

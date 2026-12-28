@@ -53,11 +53,13 @@ def retained(rows, env):
     disks = sorted(r["details"]["disk"] for r in rows if r["action"] == "disk_ready")
     points = [r["details"] for r in rows if r["action"] == "point_ready"]
     frozen = [p["frozen_boot"] for p in points]
-    if len(rows) in (72, 73):
-        # Either the intent or its receipt identifies the old inspector.
-        # Require absence and all three disks even when a reply was lost.
-        machines.remove(rows[-1]["details"]["machine"])
-    expected = {56: (5, 5, 3), 68: (6, 8, 3), 69: (6, 8, 3), 72: (5, 8, 3), 73: (5, 8, 3)}
+    if len(rows) in (72, 73, 74):
+        inspector = rows[67]["details"]
+        machines.remove(inspector["machine"])
+        if len(rows) == 74:
+            disks.remove(inspector["right"])
+    expected = {56: (5, 5, 3), 68: (6, 8, 3), 69: (6, 8, 3), 72: (5, 8, 3), 73: (5, 8, 3),
+                74: (5, 7, 3)}
     require((len(machines), len(disks), len(points)) == expected.get(len(rows)), "wrong capture inventory")
     wanted = dict(machine=machines, point=sorted(p["point"] for p in points), disk=disks, network=[])
 
@@ -137,9 +139,10 @@ def drive(work, lock, env, command, secret, prior_report=None):
     log = work/("resume.log" if resuming else "driver.log")
     mode = "ab" if resuming else "xb"
     # Retirement adds a separate reconciliation deadline before fresh scans.
-    interrupted = command[1].startswith(("--interrupt-retirement-", "--disconnect-retirement-"))
+    interrupted = command[1].startswith(("--interrupt-retirement-", "--disconnect-retirement-",
+                                         "--disconnect-disk-retirement-"))
     retiring = interrupted or command[1].startswith(("--resume-scan-", "--resume-retirement-",
-                                                      "--resume-pending-retirement-"))
+                                                      "--resume-pending-retirement-", "--resume-disk-retirement-"))
     timeout = 1300 if retiring else 980
     with private_open(report, mode, prior_report=prior_report) as out, private_open(log, mode) as err:
         done = subprocess.run(command, cwd=work, input=secret, stdout=out, stderr=err,

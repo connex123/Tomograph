@@ -34,6 +34,7 @@ pub struct Native {
     next: i64,
     pending: BTreeMap<String, (i64, Command)>,
     poisoned: bool,
+    mode: Mode,
     #[cfg(feature = "fault-drills")]
     pub(super) interrupt_projection: Option<bool>,
 }
@@ -84,6 +85,7 @@ enum Mode {
     SeededCleanup,
     InspectorRemoved,
     InspectorRemovalPending,
+    DiskRemovalPending,
 }
 
 fn identity<'a>(d: &'a Value, key: &str) -> Result<&'a str> {
@@ -199,6 +201,19 @@ impl Native {
         .map(|(native, _)| native)
     }
 
+    /// Reopen only the right inspector disk dispatch. Live absence and
+    /// ownership checks must succeed before recording its recovered receipt.
+    pub(super) fn open_pending_disk(token: &str, log: &str) -> Result<Self> {
+        Self::load(
+            Path::new("native.sqlite"),
+            token,
+            &std::env::var("VIRTAX_API").map_err(failed)?,
+            Some(log),
+            Mode::DiskRemovalPending,
+        )
+        .map(|(native, _)| native)
+    }
+
     /// Recover the missing line in memory only. The caller must check the
     /// complete fork history and live ownership before appending the bytes.
     pub fn open_full(token: &str, log: &str) -> Result<(Self, String)> {
@@ -302,6 +317,7 @@ impl Native {
             next: 1,
             pending: BTreeMap::new(),
             poisoned: false,
+            mode,
             #[cfg(feature = "fault-drills")]
             interrupt_projection: None,
         };
@@ -315,6 +331,7 @@ impl Native {
                     | Mode::SeededCleanup
                     | Mode::InspectorRemoved
                     | Mode::InspectorRemovalPending
+                    | Mode::DiskRemovalPending
             ) {
                 if ledger.run.generation() < 3 || raw.len() > 32768 {
                     return Err(ERROR.into());
@@ -331,6 +348,7 @@ impl Native {
                     Ok(generation)
                 };
                 let (cut, generation) = match mode {
+                    Mode::DiskRemovalPending if count == 74 => (68, cleanup_generation()?),
                     Mode::InspectorRemoved if count == 73 => (68, cleanup_generation()?),
                     Mode::InspectorRemovalPending if count == 72 => (68, cleanup_generation()?),
                     Mode::SeededCleanup if count == 18 => (15, cleanup_generation()?),
@@ -357,12 +375,19 @@ impl Native {
                     resolved_tail(&events)?;
                 } else if mode == Mode::SeededCleanup {
                     seeded_tail(&events)?;
-                } else if matches!(mode, Mode::InspectorRemoved | Mode::InspectorRemovalPending) {
+                } else if matches!(
+                    mode,
+                    Mode::InspectorRemoved
+                        | Mode::InspectorRemovalPending
+                        | Mode::DiskRemovalPending
+                ) {
                     let trace = events
                         .iter()
                         .map(|row| serde_json::from_slice(row).map_err(failed))
                         .collect::<Result<Vec<Value>>>()?;
-                    if mode == Mode::InspectorRemovalPending {
+                    if mode == Mode::DiskRemovalPending {
+                        super::branch_recovery::validate_pending_disk_tail(&trace)?;
+                    } else if mode == Mode::InspectorRemovalPending {
                         super::branch_recovery::validate_pending_retirement_tail(&trace)?;
                     } else {
                         super::branch_recovery::validate_retirement_tail(&trace)?;
@@ -493,9 +518,13 @@ impl Native {
                     _ => return Err(ERROR.into()),
                 }
             }
-            Mode::SeededCleanup | Mode::InspectorRemovalPending => {
-                let seq = if mode == Mode::SeededCleanup { 18 } else { 72 };
-                if !matches!(ledger.pending.first_key_value(), Some((action, (op, _))) if *op == seq && action.starts_with("remove_machine/"))
+            Mode::SeededCleanup | Mode::InspectorRemovalPending | Mode::DiskRemovalPending => {
+                let (seq, prefix) = match mode {
+                    Mode::SeededCleanup => (18, "remove_machine/"),
+                    Mode::InspectorRemovalPending => (72, "remove_machine/"),
+                    _ => (74, "remove_disk/"),
+                };
+                if !matches!(ledger.pending.first_key_value(), Some((action, (op, _))) if *op == seq && action.starts_with(prefix))
                 {
                     return Err(ERROR.into());
                 }
@@ -571,6 +600,15 @@ impl Native {
         let action = row["action"].as_str().ok_or(ERROR)?.to_owned();
         let stage = row["stage"].as_str().ok_or(ERROR)?.to_owned();
         let seq = self.next;
+        if self.mode == Mode::DiskRemovalPending
+            && seq == 75
+            && (stage != "receipt"
+                || action != "remove_disk"
+                || row["details"]["recovered"] != true
+                || row["details"]["absent_reads"] != 2)
+        {
+            return Err(ERROR.into());
+        }
         match stage.as_str() {
             "intent" => {
                 let k = key(&action, &row["details"])?;
@@ -708,77 +746,91 @@ mod tests {
     }
 
     #[test]
-    fn pending_retirement_completes_only_dispatch_72_across_empty_fences() {
+    fn pending_retirement_completes_only_original_dispatch_across_empty_fences() {
         let bundle: Value = serde_json::from_str(include_str!(
             "../../../../../docs/runs/branch-grade/unfinished.json"
         ))
         .unwrap();
         for arm in ["positive", "negative"] {
-            for case in ["ok", "wrong_target", "wrong_cut", "missing", "receipt"] {
-                let mut rows = bundle[arm].as_array().unwrap()[..73].to_vec();
-                rows[68]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("writer_generation");
-                if case == "wrong_target" {
-                    rows[71]["details"]["machine"] = json!("other");
-                }
-                let cut = if case == "wrong_cut" { 69 } else { 68 };
-                let end = match case {
-                    "missing" => 71,
-                    "receipt" => 73,
-                    _ => 72,
-                };
-                with_ledger(|mut n, f, db, log, id| {
-                    for row in &rows[1..cut] {
-                        n.record(f, row.clone()).unwrap();
+            for (mode, op_seq, action, field) in [
+                (
+                    Mode::InspectorRemovalPending,
+                    72,
+                    "remove_machine",
+                    "machine",
+                ),
+                (Mode::DiskRemovalPending, 74, "remove_disk", "id"),
+            ] {
+                for case in ["ok", "wrong_target", "wrong_cut", "missing", "receipt"] {
+                    let mut rows = bundle[arm].as_array().unwrap()[..=op_seq].to_vec();
+                    rows[68]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("writer_generation");
+                    if case == "wrong_target" {
+                        rows[op_seq - 1]["details"][field] = json!("other");
                     }
-                    drop(n);
-                    let prefix = fs::read_to_string(log).unwrap();
-                    drop(Native::at(db, id, "endpoint", Some(&prefix)).unwrap());
-                    let mut writer = Native::at(db, id, "endpoint", Some(&prefix)).unwrap();
-                    for row in &rows[cut..end] {
-                        writer.record(f, row.clone()).unwrap();
-                    }
-                    drop(writer);
-                    let raw = fs::read_to_string(log).unwrap();
-                    let reopen = |log: &str| {
-                        Native::load(db, id, "endpoint", Some(log), Mode::InspectorRemovalPending)
+                    let cut = if case == "wrong_cut" { 69 } else { 68 };
+                    let end = match case {
+                        "missing" => op_seq - 1,
+                        "receipt" => op_seq + 1,
+                        _ => op_seq,
                     };
-                    if case != "ok" {
-                        assert!(reopen(&raw).is_err(), "{case}");
-                        return;
-                    }
-                    drop(reopen(&raw).unwrap());
-                    let (mut retry, _) = reopen(&raw).unwrap();
-                    let machine = rows[67]["details"]["machine"].as_str().unwrap();
-                    assert_eq!(retry.run.generation(), 5);
-                    assert_eq!(retry.next, 73);
-                    assert!(retry.pending_target("remove_machine", machine));
-                    assert_eq!(retry.restore_dispatches().unwrap(), 3);
-                    let mut receipt = rows[72].clone();
-                    receipt["details"]["recovered"] = json!(true);
-                    receipt["details"]["absent_reads"] = json!(2);
-                    let completed = retry.record(f, receipt).unwrap();
-                    assert_eq!(completed["details"]["operation"], 72);
-                    assert!(retry.settled());
-                    let outbox = retry.db.events_after(&retry.run, 0).unwrap();
-                    let history: Vec<_> = outbox
-                        .iter()
-                        .filter(|e| e.request == "native/72/remove_machine")
-                        .map(|e| (e.operation, e.generation, e.kind.as_str()))
-                        .collect();
-                    let op = history[0].0;
-                    assert_eq!(
-                        history,
-                        [(op, 3, "intent"), (op, 3, "dispatch"), (op, 5, "completed")]
-                    );
-                    drop(retry);
-                    let closed = fs::read_to_string(log).unwrap();
-                    assert!(closed.starts_with(&raw));
-                    assert!(reopen(&closed).is_err());
-                    assert!(reopen(&raw).is_err());
-                });
+                    with_ledger(|mut n, f, db, log, id| {
+                        for row in &rows[1..cut] {
+                            n.record(f, row.clone()).unwrap();
+                        }
+                        drop(n);
+                        let prefix = fs::read_to_string(log).unwrap();
+                        drop(Native::at(db, id, "endpoint", Some(&prefix)).unwrap());
+                        let mut writer = Native::at(db, id, "endpoint", Some(&prefix)).unwrap();
+                        for row in &rows[cut..end] {
+                            writer.record(f, row.clone()).unwrap();
+                        }
+                        drop(writer);
+                        let raw = fs::read_to_string(log).unwrap();
+                        let reopen = |log: &str| Native::load(db, id, "endpoint", Some(log), mode);
+                        if case != "ok" {
+                            assert!(reopen(&raw).is_err(), "{case}");
+                            return;
+                        }
+                        let (mut first, _) = reopen(&raw).unwrap();
+                        if mode == Mode::DiskRemovalPending {
+                            assert!(first.record(f, rows[op_seq].clone()).is_err());
+                            assert_eq!(fs::read_to_string(log).unwrap(), raw);
+                        }
+                        drop(first);
+                        let (mut retry, _) = reopen(&raw).unwrap();
+                        let target = rows[op_seq - 1]["details"][field].as_str().unwrap();
+                        assert_eq!(retry.run.generation(), 5);
+                        assert_eq!(retry.next, op_seq as i64 + 1);
+                        assert!(retry.pending_target(action, target));
+                        assert_eq!(retry.restore_dispatches().unwrap(), 3);
+                        let mut receipt = rows[op_seq].clone();
+                        receipt["details"]["recovered"] = json!(true);
+                        receipt["details"]["absent_reads"] = json!(2);
+                        let completed = retry.record(f, receipt).unwrap();
+                        assert_eq!(completed["details"]["operation"], op_seq);
+                        assert!(retry.settled());
+                        let outbox = retry.db.events_after(&retry.run, 0).unwrap();
+                        let request = format!("native/{op_seq}/{action}");
+                        let history: Vec<_> = outbox
+                            .iter()
+                            .filter(|e| e.request == request)
+                            .map(|e| (e.operation, e.generation, e.kind.as_str()))
+                            .collect();
+                        let op = history[0].0;
+                        assert_eq!(
+                            history,
+                            [(op, 3, "intent"), (op, 3, "dispatch"), (op, 5, "completed")]
+                        );
+                        drop(retry);
+                        let closed = fs::read_to_string(log).unwrap();
+                        assert!(closed.starts_with(&raw));
+                        assert!(reopen(&closed).is_err());
+                        assert!(reopen(&raw).is_err());
+                    });
+                }
             }
         }
     }

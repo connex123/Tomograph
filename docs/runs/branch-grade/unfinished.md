@@ -38,7 +38,7 @@ Expect 16 verified challenge replies. To compare with [recovery after a complete
 
 The [driver](../../../adapters/virtax/src/bin/live/platform.rs) checks the complete graph twice before retirement. It requires the precise inspector identity, labels, serial attachments, source Points and disk sizes. A stop must confirm the stopped machine before removal. The replacement path opens only after two more inventory reads confirm the original five machines and three Points with no extra resources. It rejects reuse of retired identities.
 
-The [ledger](../../../scripts/check_native_ledger.py) validates the retirement sequence and both new inspections. The [operator](../../../infra/test_branch_grade.py) includes the entire history in the grade digest. Only the replacement copies supply grading inputs. If verification fails, retain evidence and reconcile the provider state. A restart during retirement requires explicit authorization after event 72 or 73. The two boundaries have distinct admission checks.
+The [ledger](../../../scripts/check_native_ledger.py) validates the retirement sequence and both new inspections. The [operator](../../../infra/test_branch_grade.py) includes the entire history in the grade digest. Only the replacement copies supply grading inputs. If verification fails, retain evidence and reconcile the provider state. A restart during retirement requires explicit authorization after event 72, 73 or 74. These boundaries have distinct admission checks.
 
 ## Reproduce on an exclusive disposable lab
 
@@ -87,7 +87,7 @@ capture_job --resume-capture "$JOB" --check-only
 capture_job --resume-capture "$JOB" --retire-inspector > recovered.json
 ```
 
-Each check should report 73 events, generation 2, next generation 3, two inventory reads and no publication. Check the positive fork first and the negative fork second. Stop on any mismatch. For a missing removal receipt, see the [pending removal procedure](#lost-inspector-removal-reply). An unexpected disk or a disk deletion already in progress requires separate reconciliation.
+Each check should report 73 events, generation 2, next generation 3, two inventory reads and no publication. Check the positive fork first and the negative fork second. Stop on any mismatch. For a missing removal receipt, see the [pending removal procedure](#lost-inspector-removal-reply). For a pending right copy deletion, follow the [disk recovery procedure](#lost-right-disk-removal-reply). Stop on any other discrepancy.
 
 ## Lost inspector removal reply
 
@@ -119,3 +119,9 @@ At `e28d6a6` on Virtax 0.1.21, the [transport drill](../../../adapters/virtax/sr
 On each fork, generation 3 preserved all 72 original records. The private outbox showed one dispatch under generation 2 and one completion under generation 3 for the same command. The recovered receipt at event 73 preceded removal of the right copy, left copy and boot disk. The replacement file checks at events 92 and 105 agreed. Closed recovery with provider credentials unset reproduced the published bytes. Final inventory showed no machines, disks, Points or networks and EC2 confirmed shutdown.
 
 The [v8 recording](lost.json) and [public challenges](lost.hex) replay in the `lost` row of `python3 scripts/audit_recordings.py` after `cargo build --locked -p tomo`. The recording contains 352 events and 16 verified replies. It binds both writer changes, the recovered receipt and the disk order. The transport cut and private dispatch count are observations from the lab. The public file alone cannot establish the number of provider calls.
+
+## Lost right disk removal reply
+
+This recovery requires a normal VM removal receipt at event 73 followed by exactly one pending removal of the right copy at event 74. The old VM and right copy must be absent. The five original machines, their boot disks, three Points with frozen disks, the inspector boot disk and left copy must still match. A different target, missing survivor or reappearing resource blocks recovery. Preserve the job for investigation if any check fails.
+
+Start a fresh job using the [dropped reply procedure](#reproduce-the-dropped-reply). Substitute `--disconnect-disk` for `--disconnect-inspector` on both forks. Expect 74 events at generation 2. Run the read-only checks before continuing with explicit `--retire-inspector` authorization. Two matching CLI inventories precede two full SDK graph checks. Generation 3 records the recovered receipt for operation 74 at event 75 without resubmitting it. Only then may the controller remove the left copy and boot disk. A lost response during either later deletion remains outside this procedure.

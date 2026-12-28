@@ -27,9 +27,9 @@ pub(super) struct FirstInspector<'a> {
     // Provider disk order for cleanup must be boot, left, right, irrespective
     // of the device names assigned inside the guest or the API list order.
     pub disks: [&'a str; 3],
-    // Even when the receipt is lost we must observe the inspector absent
-    // and all three disks present in both snapshots before proceeding.
+    // Both inventory snapshots must agree on each dispatched removal.
     require_absence: bool,
+    right_absent: bool,
     // Sizes from the guest exist only for a completed file check.
     sampled: Option<[u64; 3]>,
 }
@@ -73,6 +73,15 @@ impl FirstInspector<'_> {
     }
 
     fn sizes_match(&self, sources: [&str; 2], actual: &BTreeMap<&str, u64>) -> bool {
+        if self.right_absent {
+            let [boot, left, right] = self.disks;
+            return !actual.contains_key(right)
+                && self.sampled.is_none()
+                && [boot, left, sources[0], sources[1]]
+                    .iter()
+                    .all(|id| actual.get(id).is_some_and(|size| *size > 0))
+                && actual.get(left) == actual.get(sources[0]);
+        }
         let [Some(boot), Some(left), Some(right)] = self.disks.map(|id| actual.get(id).copied())
         else {
             return false;
@@ -124,7 +133,7 @@ fn slots<'a>(expected: &[&str], actual: impl Iterator<Item = &'a str>) -> Result
 
 impl<'a> Expected<'a> {
     pub fn from_trace(trace: &'a [Value]) -> Result<Self> {
-        if !matches!(trace.len(), 56 | 68 | 69 | 72 | 73) {
+        if !matches!(trace.len(), 56 | 68 | 69 | 72..=74) {
             return Err(INVALID.into());
         }
         let token = trace[0]["details"]["run_token"].as_str().ok_or(INVALID)?;
@@ -179,12 +188,14 @@ impl<'a> Expected<'a> {
             match trace.len() {
                 72 => super::branch_recovery::validate_pending_retirement_tail(trace)?,
                 73 => super::branch_recovery::validate_retirement_tail(trace)?,
+                74 => super::branch_recovery::validate_pending_disk_tail(trace)?,
                 _ => {}
             }
             let first = FirstInspector {
                 id: id(67, "machine")?,
                 disks: [id(67, "disk")?, id(67, "left")?, id(67, "right")?],
-                require_absence: matches!(trace.len(), 72 | 73),
+                require_absence: matches!(trace.len(), 72..=74),
+                right_absent: trace.len() == 74,
                 sampled: if trace.len() == 69 {
                     Some(FirstInspector::sample(&trace[68])?)
                 } else {
@@ -263,6 +274,9 @@ impl<'a> Expected<'a> {
         }
         if let Some(first) = &self.inspector {
             for (id, role) in first.disks.into_iter().zip(["inspector", "left", "right"]) {
+                if first.right_absent && id == first.disks[2] {
+                    continue;
+                }
                 expected.insert(id, Some(role));
             }
         }
@@ -447,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn removal_requires_five_survivors_and_keeps_three_inspector_disks() {
+    fn removal_requires_five_survivors_and_preserves_inspector_disk_identity() {
         let bundle: Value = serde_json::from_str(include_str!(
             "../../../../../docs/runs/branch-grade/unfinished.json"
         ))
@@ -455,7 +469,7 @@ mod tests {
         for arm in ["positive", "negative"] {
             let rows = bundle[arm].as_array().unwrap();
             let running = Expected::from_trace(&rows[..68]).unwrap();
-            for cut in [72, 73] {
+            for cut in [72, 73, 74] {
                 let removed = Expected::from_trace(&rows[..cut]).unwrap();
                 assert_eq!(removed.machine_ids(), ["r02", "r06", "r08", "r10", "r12"]);
                 assert!(slots(&removed.machine_ids(), running.machine_ids().into_iter()).is_err());
@@ -466,6 +480,7 @@ mod tests {
                 assert_eq!(prior.disks, ["r17", "r18", "r19"]);
                 assert_eq!(prior.copy_sizes(), None);
                 assert!(prior.require_absence);
+                assert_eq!(prior.right_absent, cut == 74);
                 assert!(!removed.disks_match(&[]));
                 for n in 68..cut {
                     let mut wrong = rows[..cut].to_vec();
@@ -478,7 +493,7 @@ mod tests {
                     assert!(Expected::from_trace(&wrong).is_err());
                 }
             }
-            for n in [70, 71, 74] {
+            for n in [70, 71, 75] {
                 assert!(Expected::from_trace(&rows[..n]).is_err());
             }
         }
@@ -490,6 +505,7 @@ mod tests {
             id: "inspector",
             disks: ["boot", "left", "right"],
             require_absence: false,
+            right_absent: false,
             sampled: None,
         };
         let sources = ["a", "b"];
@@ -508,6 +524,23 @@ mod tests {
             assert!(!first.sizes_match(sources, &changed));
             changed.insert(*disk, 0);
             assert!(!first.sizes_match(sources, &changed));
+        }
+        let pending = FirstInspector {
+            require_absence: true,
+            right_absent: true,
+            ..first
+        };
+        assert!(!pending.sizes_match(sources, &sizes));
+        let mut remaining = sizes.clone();
+        remaining.remove("right");
+        assert!(pending.sizes_match(sources, &remaining));
+        assert!(!pending.sizes_match(["b", "a"], &remaining));
+        for disk in remaining.keys() {
+            let mut changed = remaining.clone();
+            changed.remove(disk);
+            assert!(!pending.sizes_match(sources, &changed));
+            changed.insert(*disk, 0);
+            assert!(!pending.sizes_match(sources, &changed));
         }
         let scanned = FirstInspector {
             sampled: Some([4096, 8192, 16384]),

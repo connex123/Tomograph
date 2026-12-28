@@ -643,7 +643,11 @@ impl Lab {
         let cut = match mode {
             Mode::Resume => 56,
             Mode::ResumeInspection | Mode::RefuseInspection => 69,
-            Mode::ResumeScan | Mode::InterruptRetirement | Mode::DisconnectRetirement => 68,
+            Mode::ResumeScan
+            | Mode::InterruptRetirement
+            | Mode::DisconnectRetirement
+            | Mode::DisconnectDisk => 68,
+            Mode::ResumePendingDisk => 74,
             Mode::ResumePendingRetirement => 72,
             Mode::ResumeRetirement => 73,
             _ => return Err("invalid branch resume mode".into()),
@@ -652,7 +656,8 @@ impl Lab {
             return Err("wrong inspector recovery mode".into());
         }
         let pending = mode == Mode::ResumePendingRetirement;
-        let removed = pending || mode == Mode::ResumeRetirement;
+        let disk_pending = mode == Mode::ResumePendingDisk;
+        let removed = disk_pending || pending || mode == Mode::ResumeRetirement;
         let retire = cut == 68 || removed;
         let expected = super::branch_inspect::Expected::from_trace(&trace)?;
         if !receipts.text.ends_with('\n')
@@ -673,7 +678,8 @@ impl Lab {
             if !removed {
                 machines.push(OwnedMachine::first_inspector(prior.id, prior.disks));
             }
-            disks.extend(prior.disks.map(str::to_owned));
+            let retained = if disk_pending { 2 } else { 3 };
+            disks.extend(prior.disks[..retained].iter().copied().map(str::to_owned));
             prior.copy_sizes()
         });
         if !proof_lineage(&machines, &disks, &trace, &expected.points) {
@@ -685,27 +691,23 @@ impl Lab {
             receipts.sync_verified_prefix()?;
         }
         let token = expected.token.to_owned();
-        let pending_id = if pending {
-            Some(
-                expected
-                    .inspector
-                    .as_ref()
-                    .ok_or("missing inspector")?
-                    .id
-                    .to_owned(),
-            )
-        } else {
-            None
+        let target = match &expected.inspector {
+            Some(first) if disk_pending => Some(("remove_disk", first.disks[2].to_owned())),
+            Some(first) if pending => Some(("remove_machine", first.id.to_owned())),
+            _ if pending || disk_pending => return Err("missing inspector".into()),
+            _ => None,
         };
-        let native = if pending {
+        let native = if disk_pending {
+            super::native::Native::open_pending_disk(&token, &receipts.text)?
+        } else if pending {
             super::native::Native::open_pending_retirement(&token, &receipts.text)?
         } else if removed {
             super::native::Native::open_retirement(&token, &receipts.text)?
         } else {
             super::native::Native::open(&token, Some(&receipts.text))?
         };
-        let matches_prefix = match &pending_id {
-            Some(id) => native.pending_target("remove_machine", id),
+        let matches_prefix = match &target {
+            Some((action, id)) => native.pending_target(action, id),
             None => native.settled(),
         };
         if !matches_prefix || native.restore_dispatches()? != 3 {
@@ -754,13 +756,13 @@ impl Lab {
         // Keep normal cleanup disarmed until the old scanner and its private
         // disks are gone and two fresh reads confirm the original graph.
         if retire {
-            if let Some(id) = pending_id {
-                // The two SDK reads above excluded the old VM and verified
-                // the orphan disks. Complete operation 72 without another RPC.
+            if let Some((action, id)) = target {
+                // Both SDK inventories already exclude this target. Never reissue its deletion.
+                let key = if disk_pending { "id" } else { "machine" };
                 lab.record(
                     "receipt",
-                    "remove_machine",
-                    json!({"machine": id, "recovered": true, "absent_reads": 2}),
+                    action,
+                    json!({(key): id, "recovered": true, "absent_reads": 2}),
                 )?;
             } else if !removed {
                 lab.retire_inspector(mode == Mode::DisconnectRetirement)
@@ -769,7 +771,8 @@ impl Lab {
                     return super::unsealed::kill();
                 }
             }
-            lab.retire_inspector_disks().await?;
+            lab.retire_inspector_disks(mode == Mode::DisconnectDisk)
+                .await?;
             lab.closed = false;
         }
         Ok(lab)
@@ -816,11 +819,10 @@ impl Lab {
 
     // All paths require a complete removal receipt. A new writer has
     // already verified the surviving graph, including all three disks.
-    async fn retire_inspector_disks(&mut self) -> R<()> {
+    async fn retire_inspector_disks(&mut self, disconnect: bool) -> R<()> {
         if !self.closed
-            || self.trace.len() != 73
+            || !matches!((self.trace.len(), self.disks.len()), (73, 8) | (75, 7))
             || self.machines.len() != 5
-            || self.disks.len() != 8
             || !self.native.settled()
         {
             return Err("invalid retained inspector disks".into());
@@ -831,7 +833,19 @@ impl Lab {
                 return Err("retained disk identity changed".into());
             }
         }
-        for _ in 0..3 {
+        if disconnect {
+            #[cfg(feature = "fault-drills")]
+            if self.trace.len() == 73 {
+                let id = self.disks[7].clone();
+                self.record("intent", "remove_disk", json!({"id":id}))?;
+                super::transport_fault::disconnect_remove_disk(&id).await?;
+                if self.trace.len() == 74 && self.native.pending_target("remove_disk", &id) {
+                    return super::unsealed::kill();
+                }
+            }
+            return Err("unverified inspector disk disconnect".into());
+        }
+        while self.disks.len() > 5 {
             let id = self.disks.last().ok_or("missing inspector disk")?.clone();
             self.remove_storage(&id, false).await?;
             self.disks.pop();

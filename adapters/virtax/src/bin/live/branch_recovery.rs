@@ -261,6 +261,34 @@ pub(super) fn parse_retirement(
     parse_prefix(raw, worker_pin, scan_pin, tamper, secret, 73)
 }
 
+/// Only the ordinary removal receipt may precede the first disk dispatch.
+pub(super) fn parse_pending_disk(
+    raw: &str,
+    worker_pin: &str,
+    scan_pin: &str,
+    tamper: bool,
+    secret: &[u8; 32],
+) -> Result<(Vec<Value>, Value)> {
+    parse_prefix(raw, worker_pin, scan_pin, tamper, secret, 74)
+}
+
+pub(super) fn validate_pending_disk_tail(trace: &[Value]) -> Result<()> {
+    if trace.len() != 74 {
+        return Err(INVALID.into());
+    }
+    validate_retirement_tail(&trace[..73])?;
+    let right = trace[67]["details"]["right"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or(INVALID)?;
+    Prefix {
+        rows: trace,
+        next: 73,
+        used: BTreeSet::new(),
+    }
+    .take("intent", "remove_disk", json!({"id":right,"operation":74}))
+}
+
 /// The journal alone cannot establish that the removal succeeded.
 pub(super) fn validate_pending_retirement_tail(trace: &[Value]) -> Result<()> {
     if trace.len() != 72 {
@@ -339,7 +367,7 @@ fn parse_prefix(
     let mut elapsed = 0;
     for line in raw.split_terminator('\n') {
         // Only the retirement prefix spans two writer-local clocks.
-        if matches!(count, 72 | 73) && rows.len() == 68 {
+        if matches!(count, 72..=74) && rows.len() == 68 {
             elapsed = 0;
         }
         let row: Value = serde_json::from_str(line).map_err(|_| INVALID)?;
@@ -397,6 +425,7 @@ fn parse_prefix(
     match (count, prefix.next) {
         (72, 68) => validate_pending_retirement_tail(&rows)?,
         (73, 68) => validate_retirement_tail(&rows)?,
+        (74, 68) => validate_pending_disk_tail(&rows)?,
         (_, consumed) if consumed == rows.len() => {}
         _ => return Err(INVALID.into()),
     }
@@ -538,6 +567,60 @@ mod tests {
                 let mut wrong = rows.clone();
                 wrong[index][key] = bad;
                 assert!(parse(&log(&wrong)).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn pending_disk_requires_original_retirement_and_only_the_right_intent() {
+        let bundle: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/branch-grade/unfinished.json"
+        ))
+        .unwrap();
+        let pair = include_str!("../../../../../docs/runs/branch-grade/unfinished.hex").trim();
+        for (arm, tamper, input) in [
+            ("positive", false, &pair[..64]),
+            ("negative", true, &pair[64..]),
+        ] {
+            let secret = decode(input).unwrap();
+            let trace = bundle[arm].as_array().unwrap();
+            let scanner = trace[47]["details"]["scanner_sha256"].as_str().unwrap();
+            let parse =
+                |rows: &[Value]| parse_pending_disk(&log(rows), WORKER, scanner, tamper, &secret);
+            let mut rows = trace[..75].to_vec();
+            assert!(parse(&rows[..74]).is_err());
+            rows[68]
+                .as_object_mut()
+                .unwrap()
+                .remove("writer_generation");
+            for count in [72, 73, 75] {
+                assert!(parse(&rows[..count]).is_err());
+                assert!(validate_pending_disk_tail(&rows[..count]).is_err());
+            }
+            rows.truncate(74);
+            let (parsed, header) = parse(&rows).unwrap();
+            assert_eq!(parsed, rows);
+            super::super::proof::verify_branch(header, trace).unwrap();
+            for (index, key, value) in [
+                (72, "stage", json!("reconciled")),
+                (73, "stage", json!("receipt")),
+                (73, "action", json!("remove_machine")),
+                (73, "elapsed_us", json!(0)),
+            ] {
+                let mut wrong = rows.clone();
+                wrong[index][key] = value;
+                assert!(parse(&wrong).is_err());
+            }
+            for (key, value) in [
+                ("id", json!("r17")),
+                ("id", json!("r18")),
+                ("id", json!("r20")),
+                ("operation", json!(72)),
+                ("extra", json!(false)),
+            ] {
+                let mut wrong = rows.clone();
+                wrong[73]["details"][key] = value;
+                assert!(parse(&wrong).is_err());
             }
         }
     }

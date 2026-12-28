@@ -103,9 +103,13 @@ def cross_check(db, lines, events, token, *, open_prefix=False, pending_removal=
             elif restart == 69 and events[1]["details"].get("role") == "parent":
                 # A new writer may close the exact pending removal, or
                 # begin disk cleanup after a confirmed removal.
-                require(again is None and seq in (73, 74))
-                require(pending == ({72: (len(commands), "remove_machine", None)}
-                                    if seq == 73 else {}))
+                require(again is None and seq in (73, 74, 75))
+                expected = {
+                    73: {72: (len(commands), "remove_machine", None)},
+                    74: {},
+                    75: {74: (len(commands), "remove_disk", None)},
+                }
+                require(pending == expected[seq])
                 again = seq
             elif events[1]["details"].get("role") == "gradeleft":
                 # Two seeded trials, then one stop and an outstanding VM
@@ -152,10 +156,10 @@ def cross_check(db, lines, events, token, *, open_prefix=False, pending_removal=
         for kind in kinds:
             outbox.append((run, len(outbox) + 1, cid, gen, kind))
     if pending_removal is not None:
-        # Only the final right grader or abandoned inspector removal may
-        # remain dispatched. Lifecycle binds the target to its boot receipt.
-        require(open_prefix and pending_removal == len(events) and pending_removal in (18, 72))
-        require(pending == {pending_removal: (len(commands), "remove_machine", None)})
+        # Lifecycle binds each dispatched removal to the original boot receipt.
+        require(open_prefix and pending_removal == len(events) and pending_removal in (18, 72, 74))
+        action = "remove_disk" if pending_removal == 74 else "remove_machine"
+        require(pending == {pending_removal: (len(commands), action, None)})
         commands[-1][-2] = "dispatching"
     else:
         require(not pending)
@@ -589,7 +593,7 @@ class Lifecycle:
             self.grade(inventory, template=role == "gradetemplate")
         elif self.restart in (57, 69, 70):
             # Event 69 starts abandonment. Events 57 and 70 start imports.
-            require(self.again is None or (self.restart == 69 and self.again in (73, 74)))
+            require(self.again is None or (self.restart == 69 and self.again in (73, 74, 75)))
             self.branch_inspection(*self.branch_prefix())
         elif self.restart:
             self.recovery()
@@ -755,10 +759,10 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, 
             require(len(lines) in (15, 18))
             if len(lines) == 18:
                 pending_removal = 18
-        elif branch_prefix and len(lines) == 72:
+        elif branch_prefix and len(lines) in (72, 74):
             require(type(branch_endpoint) is str and branch_endpoint)
-            pending_removal = 72
-        if seeded_endpoint is not None or pending_removal == 72:
+            pending_removal = len(lines)
+        if seeded_endpoint is not None or pending_removal is not None:
             policy_endpoint = seeded_endpoint or branch_endpoint
             require(len(raw) <= 32768)
             require(all(_canonical(event) == line for event, line in zip(events, lines, strict=True)))
@@ -787,7 +791,7 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, 
             lifecycle.exact("intent", "remove_machine", machine=right)
         require(lifecycle.index == len(protocol))
     elif branch_prefix:
-        if len(protocol) in (72, 73):
+        if len(protocol) in (72, 73, 74):
             require([seq for seq, _ in writers] == [1, 69])
         else:
             require(len(protocol) in (56, 68, 69) and writers == [(1, 1)])
@@ -797,8 +801,10 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, 
             lifecycle.inspector(points[0], "")
         elif len(protocol) == 69:
             lifecycle.first_branch_scan(*points)
-        elif len(protocol) in (72, 73):
+        elif len(protocol) in (72, 73, 74):
             lifecycle.abandon_machine(points[0], pending=len(protocol) == 72)
+            if len(protocol) == 74:
+                lifecycle.exact("intent", "remove_disk", id=lifecycle.disks["right"])
         require(lifecycle.index == len(protocol))
     else:
         lifecycle.check(inventory)
@@ -924,7 +930,7 @@ def branch_snapshot(path: Path) -> tuple[list, int]:
 
 
 def branch_snapshot_with_writers(path: Path, *, endpoint=None) -> tuple[list, int, list[tuple[int, int]]]:
-    """A pending removal at 72 also requires the original SDK endpoint."""
+    """A pending removal at 72 or 74 also requires the original SDK endpoint."""
     try:
         counts, rows, writers = _verify(Path(path), branch_prefix=True, branch_endpoint=endpoint)
         return rows, counts["generations"], writers

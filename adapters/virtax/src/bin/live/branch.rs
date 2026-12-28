@@ -60,6 +60,8 @@ pub(super) enum Mode {
     RefuseInspection,
     InterruptScan,
     ResumeScan,
+    DisconnectDisk,
+    ResumePendingDisk,
     DisconnectRetirement,
     ResumePendingRetirement,
     InterruptRetirement,
@@ -69,6 +71,8 @@ pub(super) enum Mode {
 pub(super) fn mode(flag: &str) -> Option<(Mode, bool)> {
     let (prefix, side) = flag.rsplit_once('-')?;
     let mode = match prefix {
+        "--disconnect-disk-retirement" => Mode::DisconnectDisk,
+        "--resume-disk-retirement" => Mode::ResumePendingDisk,
         "--disconnect-retirement" => Mode::DisconnectRetirement,
         "--resume-pending-retirement" => Mode::ResumePendingRetirement,
         "--interrupt-retirement" => Mode::InterruptRetirement,
@@ -106,6 +110,7 @@ pub(super) async fn run(
         mode,
         Mode::Interrupt
             | Mode::InterruptScan
+            | Mode::DisconnectDisk
             | Mode::DisconnectRetirement
             | Mode::InterruptRetirement
             | Mode::InterruptProjection
@@ -124,13 +129,17 @@ pub(super) async fn run(
         Mode::ResumeScan
             | Mode::InterruptRetirement
             | Mode::ResumeRetirement
+            | Mode::DisconnectDisk
             | Mode::DisconnectRetirement
+            | Mode::ResumePendingDisk
             | Mode::ResumePendingRetirement
     );
     let (mut lab, prior) =
         if retire || mode == Mode::Resume || mode == Mode::ResumeInspection || refuse {
             let receipts = super::receipts::Receipts::open(32768)?;
-            let parse = if mode == Mode::ResumePendingRetirement {
+            let parse = if mode == Mode::ResumePendingDisk {
+                super::branch_recovery::parse_pending_disk
+            } else if mode == Mode::ResumePendingRetirement {
                 super::branch_recovery::parse_pending_retirement
             } else if mode == Mode::ResumeRetirement {
                 super::branch_recovery::parse_retirement
@@ -216,6 +225,14 @@ mod tests {
             assert!(
                 mode(&format!("--interrupt-projection-{side}"))
                     == Some((Mode::InterruptProjection, tamper))
+            );
+            assert!(
+                mode(&format!("--disconnect-disk-retirement-{side}"))
+                    == Some((Mode::DisconnectDisk, tamper))
+            );
+            assert!(
+                mode(&format!("--resume-disk-retirement-{side}"))
+                    == Some((Mode::ResumePendingDisk, tamper))
             );
             assert!(
                 mode(&format!("--disconnect-retirement-{side}"))
