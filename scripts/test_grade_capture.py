@@ -59,7 +59,16 @@ class CaptureRecovery(unittest.TestCase):
         with patch.object(fixtures, "TOKEN", ("2" if tamper else "1")*32):
             fixture = fixtures.unfinished_branch if self.stage == "scan" else fixtures.branch_inspection
             rows = fixture(tamper, input)
-            self.assertEqual(flag.split("-")[-2], self.stage)
+            retirement = flag.split("-")[-2] == "retirement"
+            if retirement:
+                self.assertEqual(self.stage, "scan")
+                self.assertEqual(kwargs["timeout"], 1300)
+                if flag.startswith("--interrupt-"):
+                    fixtures.write_fixture(cwd, rows[:73], restart=69)
+                    self.inventory["machine"].remove(rows[72]["details"]["machine"])
+                    return Namespace(returncode=-signal.SIGKILL)
+            else:
+                self.assertEqual(flag.split("-")[-2], self.stage)
             if flag.startswith("--resume-scan-"):
                 self.assertEqual(kwargs["timeout"], 1300)
             if flag.startswith("--interrupt-"):
@@ -85,7 +94,13 @@ class CaptureRecovery(unittest.TestCase):
             if getattr(self, "mismatch", False):
                 branch.details(rows, "file_check")[1]["files"]["right"]["bytes_read"] += 1
             start = self.cut + 1
-            fixtures.write_fixture(cwd, rows, restart=start, again=start if getattr(self, "retry", False) else None)
+            again = start if getattr(self, "retry", False) else None
+            fixtures.write_fixture(cwd, rows, restart=start, again=74 if retirement else again)
+            if retirement and getattr(self, "skip_fence", False):
+                with closing(sqlite3.connect(cwd/"native.sqlite")) as db:
+                    for table in ("runs", "native_events", "outbox"):
+                        db.execute(f"UPDATE {table} SET generation=4 WHERE generation=3")
+                    db.commit()
         self.inventory = self.empty
         stdout.write(branch.live._encode(dict(schema="tomo.files.v2", inventory_empty=True,
                                               rounds=branch.details(rows, "file_check"))))
@@ -383,3 +398,81 @@ class UnfinishedScanRecovery(CaptureRecovery):
             branch.run(self.args, self.secrets)
         self.assertEqual(self.commands, ["--interrupt-scan-grade"])
         self.assertFalse((self.job/"request.json").exists())
+
+    def interrupt_retirement(self):
+        args = deepcopy(self.args)
+        args.interrupt_retirement = True
+        args.interrupt_scan = False
+        return branch.run(args, self.secrets)
+
+    def test_interrupt_retirement_then_resume_both_forks(self):
+        for name in ("positive", "negative"):
+            path = self.job/name
+            original = (path/"lab.jsonl").read_bytes()
+            self.assertEqual(self.interrupt_retirement(), dict(schema="tomo.retirement-interrupted.v1",
+                             arm=name, events=73, generation=2, next_generation=3, inventory_reads=2,
+                             published=False))
+            retired = (path/"lab.jsonl").read_bytes()
+            self.assertTrue(retired.startswith(original))
+            self.assertEqual(self.check()["events"], 73)
+            self.assertEqual((path/"report.json").read_bytes(), b"")
+            self.assertFalse((self.job/"request.json").exists())
+            with self.assertRaisesRegex(RuntimeError, "requires an unfinished scan"):
+                self.interrupt_retirement()
+            self.args.interrupt_scan = name == "positive"
+            bundle = branch.run(self.args, self.secrets)
+            self.assertTrue((path/"lab.jsonl").read_bytes().startswith(retired))
+        self.assertEqual(self.commands, ["--interrupt-scan-grade", "--interrupt-retirement-grade",
+                                        "--resume-retirement-grade", "--interrupt-scan-tamper",
+                                        "--interrupt-retirement-tamper", "--resume-retirement-tamper",
+                                        "--live-seeded-grade"])
+        self.assertEqual(bundle["schema"], branch.RETIRED)
+        self.assertEqual(branch.replay(bundle, CLI), bundle["summary"])
+        self.args.recover = self.job.name
+        self.assertEqual(branch.recover(self.args, self.secrets), bundle)
+        for name in ("positive", "negative"):
+            rows = bundle[name]
+            self.assertEqual(branch.restart_indices(rows), (68, 73))
+            self.assertEqual([rows[i]["writer_generation"] for i in (68, 73)], [2, 3])
+            for i, value, reason in ((68, True, "invalid inspection writer"), (73, 2, "invalid inspection writer"),
+                                     (73, 4, "identity mismatch")):
+                changed = deepcopy(bundle)
+                changed[name][i]["writer_generation"] = value
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    branch.replay(changed, CLI)
+        changed = deepcopy(bundle)
+        changed["schema"] = branch.REPLACED
+        with self.assertRaisesRegex(RuntimeError, "invalid resumed capture"):
+            branch.replay(changed, CLI)
+
+    def test_retirement_retry_preserves_previous_writer_across_fence_gap(self):
+        self.interrupt_retirement()
+        self.advance_fence(self.job/"positive")
+        self.assertEqual(self.check()["next_generation"], 4)
+        self.skip_fence = True
+        self.assertEqual(branch.run(self.args, self.secrets)["arm"], "negative")
+        self.args.interrupt_scan = False
+        bundle = branch.run(self.args, self.secrets)
+        self.assertEqual([bundle["positive"][i]["writer_generation"] for i in (68, 73)], [2, 4])
+        self.assertEqual(branch.replay(bundle, CLI), bundle["summary"])
+
+    def test_retirement_requires_old_machine_absent_and_all_disks_present(self):
+        old = self.inventory["machine"].copy()
+        self.interrupt_retirement()
+        survivors = self.inventory["machine"]
+        self.inventory["machine"] = old
+        with self.assertRaisesRegex(RuntimeError, "inventory mismatch"):
+            branch.run(self.args, self.secrets)
+        self.inventory["machine"] = survivors
+        self.inventory["disk"].pop()
+        with self.assertRaisesRegex(RuntimeError, "inventory mismatch"):
+            self.check()
+        self.assertEqual(len(self.commands), 2)
+        self.assertFalse((self.job/"request.json").exists())
+
+    def test_retirement_restart_needs_explicit_opt_in(self):
+        self.interrupt_retirement()
+        self.args.retire_inspector = False
+        with self.assertRaisesRegex(RuntimeError, "retire-inspector"):
+            branch.run(self.args, self.secrets)
+        self.assertEqual(len(self.commands), 2)

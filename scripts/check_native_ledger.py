@@ -99,6 +99,11 @@ def cross_check(db, lines, events, token, *, branch_prefix=False):
             elif restart is None:
                 # Refused recoveries may acquire a generation without writing.
                 restart = seq
+            elif restart == 69 and events[1]["details"].get("role") == "parent":
+                # Only the confirmed machine removal may split retirement.
+                # The next operation removes the abandoned right disk.
+                require(again is None and seq == 74 and not pending)
+                again = seq
             elif events[1]["details"].get("role") == "gradeleft":
                 # Two seeded trials, then one stop and an outstanding VM
                 # removal. The next writer must close that same operation.
@@ -145,9 +150,9 @@ def cross_check(db, lines, events, token, *, branch_prefix=False):
             outbox.append((run, len(outbox) + 1, cid, gen, kind))
     require(not pending)
     # A refused recovery can advance the fence before emitting any events.
-    # A resumable prefix still belongs entirely to the original writer.
+    # A later fence may never precede the last committed writer.
     if branch_prefix:
-        require(generation == 1)
+        require(generation <= generations)
     else:
         require(generation == generations)
     for table, columns, order, expected in (
@@ -399,7 +404,7 @@ class Lifecycle:
         require(self.index == (92 if self.restart == 69 else 69))
         return first
 
-    def abandon_inspector(self, first_frozen):
+    def abandon_machine(self, first_frozen):
         # A running observation cannot establish whether a scanner is still
         # active. Require the entire retirement before the next image import.
         self.inspector(first_frozen, "")
@@ -412,6 +417,10 @@ class Lifecycle:
         # freeing only their role names for the replacement inspector.
         self.machines["abandoned"] = self.machines.pop("inspector")
         self.retired_machines.add("abandoned")
+        require(self.index == 73)
+
+    def abandon_inspector(self, first_frozen):
+        self.abandon_machine(first_frozen)
         for role in ("right", "left", "inspector"):
             disk = self.disks.pop(role)
             self.remove("remove_disk", id=disk)
@@ -566,7 +575,7 @@ class Lifecycle:
             self.grade(inventory, template=role == "gradetemplate")
         elif self.restart in (57, 69, 70):
             # Event 69 starts abandonment. Events 57 and 70 start imports.
-            require(self.again is None)
+            require(self.again is None or (self.restart, self.again) == (69, 74))
             self.branch_inspection(*self.branch_prefix())
         elif self.restart:
             self.recovery()
@@ -731,13 +740,18 @@ def _verify(path, *, branch_prefix=False):
                 db, lines, protocol, token, branch_prefix=branch_prefix)
         lifecycle = Lifecycle(protocol, restart, again)
         if branch_prefix:
-            require(len(protocol) in (56, 68, 69) and writers == [(1, 1)])
+            if len(protocol) == 73:
+                require([seq for seq, _ in writers] == [1, 69])
+            else:
+                require(len(protocol) in (56, 68, 69) and writers == [(1, 1)])
             lifecycle.exact("observed", "inventory", **inventory)
             points = lifecycle.branch_prefix()
             if len(protocol) == 68:
                 lifecycle.inspector(points[0], "")
             elif len(protocol) == 69:
                 lifecycle.first_branch_scan(*points)
+            elif len(protocol) == 73:
+                lifecycle.abandon_machine(points[0])
             require(lifecycle.index == len(protocol))
         else:
             lifecycle.check(inventory)
@@ -747,15 +761,21 @@ def _verify(path, *, branch_prefix=False):
 
 
 def verify_branch_prefix(path: Path) -> list:
-    """Check the settled 56-, 68- or 69-event prefix under the caller's exclusive lab lock."""
+    """Check the settled 56-, 68-, 69- or 73-event prefix under the caller's exclusive lab lock."""
     return branch_snapshot(path)[0]
 
 
 def branch_snapshot(path: Path) -> tuple[list, int]:
     """Return committed events and the current writer fence from one SQLite snapshot."""
+    rows, fence, _ = branch_snapshot_with_writers(path)
+    return rows, fence
+
+
+def branch_snapshot_with_writers(path: Path) -> tuple[list, int, list[tuple[int, int]]]:
+    """Keep the first retirement writer distinct from later no-event fences."""
     try:
-        counts, rows, _ = _verify(Path(path), branch_prefix=True)
-        return rows, counts["generations"]
+        counts, rows, writers = _verify(Path(path), branch_prefix=True)
+        return rows, counts["generations"], writers
     except (OSError, sqlite3.Error, LookupError, ValueError, TypeError, RecursionError, OverflowError):
         raise ValueError("branch prefix verification failed") from None
 

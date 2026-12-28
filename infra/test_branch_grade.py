@@ -27,12 +27,14 @@ RECONCILED = "tomo.branch-grade.v3"
 RESUMED = "tomo.branch-grade.v4"
 INSPECTED = "tomo.branch-grade.v5"
 REPLACED = "tomo.branch-grade.v6"
+RETIRED = "tomo.branch-grade.v7"
 # A stopped and retired first inspector adds 12 launch events, one
 # abandonment, and five pairs of lifecycle intents and receipts.
 REPLACEMENT = dict(events=162, operations=58, generations=1, machines=8, disks=14, points=3)
 BOUNDARIES = {56: ("branch", "tomo.capture-interrupted.v1"),
               68: ("scan", "tomo.scan-interrupted.v1"),
-              69: ("inspection", "tomo.inspection-interrupted.v1")}
+              69: ("inspection", "tomo.inspection-interrupted.v1"),
+              73: ("retirement", "tomo.retirement-interrupted.v1")}
 BRANCH = dict(events=139, operations=49, generations=1, machines=7, disks=11, points=3)
 GRADE = dict(events=28, operations=10, generations=1, machines=2, disks=2, points=0)
 
@@ -64,7 +66,10 @@ def protocol(rows, expected, restart=None, again=None):
             require(not pending, "operation spans restart")
             elapsed = 0
         if i == again:
-            require(pending == {18: ("remove_machine", None)}, "wrong pending removal")
+            if (restart, again) == (69, 74):
+                require(not pending, "operation spans retirement restart")
+            else:
+                require(pending == {18: ("remove_machine", None)}, "wrong pending removal")
             elapsed = 0
         row = ledger.parse(bench.compact(raw))
         events.append(row)
@@ -145,23 +150,26 @@ def collect_grade(work):
     return checked_report(work, counts, rows, None), None
 
 
+def check_continuation(snapshot, rows, writers):
+    prefix, fence, prior = snapshot
+    require(bench.compact(rows[:len(prefix)]) == bench.compact(prefix)
+            and writers == prior + [(len(prefix) + 1, fence + 1)],
+            "capture evidence changed or unexpected writer generation")
+
+
 def collect_arm(work, secret, expected, snapshot=None):
     counts, rows, writers = ledger.verify_writers(work)
     branch_capture.check_refusal(work, rows[:69], writers[-1][1] - 1 if writers[-1][0] == 70 else None)
     if snapshot is not None:
-        prefix, fence = snapshot
-        require(bench.compact(rows[:len(prefix)]) == bench.compact(prefix)
-                and writers == [(1, 1), (len(prefix) + 1, fence + 1)],
-                "capture evidence changed or unexpected writer generation")
+        check_continuation(snapshot, rows, writers)
     transitions = [i for i, _ in writers]
-    require((transitions == [1, 69] if len(rows) == REPLACEMENT["events"]
+    require((transitions in ([1, 69], [1, 69, 74]) if len(rows) == REPLACEMENT["events"]
              else transitions in ([1], [1, 57], [1, 70])) and writers[-1][1] == counts["generations"],
             "invalid inspection restart")
     public = checked_report(work, counts, rows, secret)
     check_pins(public, expected)
-    if len(writers) == 2:
-        # Include the actual writer fence in the history bound to the grade.
-        first, generation = writers[1]
+    # Include all actual writer fences in the history bound to the grade.
+    for first, generation in writers[1:]:
         public[first-1]["writer_generation"] = generation
     return public
 
@@ -195,27 +203,38 @@ def public_rows(rows):
     return public
 
 
-def restart_index(rows):
+def restart_indices(rows):
     require(len(rows) in (BRANCH["events"], REPLACEMENT["events"]), "invalid arm length")
-    markers = [i for i, row in enumerate(rows) if "writer_generation" in row]
-    require(markers == [68] if len(rows) == REPLACEMENT["events"] else markers in ([], [56], [69]),
-            "invalid branch restart")
+    markers = tuple(i for i, row in enumerate(rows) if "writer_generation" in row)
+    allowed = ((68,), (68, 73)) if len(rows) == REPLACEMENT["events"] else ((), (56,), (69,))
+    require(markers in allowed, "invalid branch restart")
+    return markers
+
+
+def restart_index(rows):
+    markers = restart_indices(rows)
     return markers[0] if markers else None
 
 
 def arm_protocol(rows):
-    index = restart_index(rows)
-    if index is None:
+    markers = restart_indices(rows)
+    if not markers:
         return protocol(rows, BRANCH)
     events = rows.copy()
-    events[index] = dict(rows[index])
-    generation = events[index].pop("writer_generation")
-    require(type(generation) is int and 2 <= generation < 2**63, "invalid inspection writer")
-    return protocol(events, REPLACEMENT if index == 68 else BRANCH, restart=index+1)
+    previous = 1
+    for index in markers:
+        events[index] = dict(rows[index])
+        generation = events[index].pop("writer_generation")
+        require(type(generation) is int and previous < generation < 2**63, "invalid inspection writer")
+        previous = generation
+    schedule = REPLACEMENT if markers[0] == 68 else BRANCH
+    return protocol(events, schedule, *(i+1 for i in markers))
 
 
 def resumed_schema(arms):
-    starts = {restart_index(rows) for rows in arms}
+    starts = {index for rows in arms for index in restart_indices(rows)}
+    if 73 in starts:
+        return RETIRED
     if 68 in starts:
         return REPLACED
     if 69 in starts:
@@ -354,22 +373,25 @@ def recover(args, challenges, driver=None, *, disconnect=False):
 
 
 def verified_prefix(path, secret, expected, name):
-    prefix, fence = ledger.branch_snapshot(path)
+    prefix, fence, writers = ledger.branch_snapshot_with_writers(path)
     require(fence < 2**63 - 1, "writer generation exhausted")
     check_answers(prefix, secret)
     check_pins(prefix, expected)
     require(details(prefix, "branch_plan")[0]["tamper"] is (name == "negative"),
             "wrong interrupted control")
-    return prefix, fence
+    return prefix, fence, writers
 
 
 def run(args, challenges):
     check_only = getattr(args, "check_only", False)
     refuse = getattr(args, "refuse_inspection", False)
     retire = getattr(args, "retire_inspector", False)
+    interrupt_retirement = getattr(args, "interrupt_retirement", False)
     cuts = [n for n, requested in ((56, args.interrupt_capture), (68, getattr(args, "interrupt_scan", False)),
                                    (69, args.interrupt_inspection)) if requested]
     require(len(cuts) <= 1, "choose one interruption boundary")
+    if interrupt_retirement:
+        require(retire and not (cuts or args.interrupt_grade), "retirement interruption requires only retirement")
     if retire:
         require(args.resume_capture and not (check_only or refuse), "retirement requires an explicit resume")
     if check_only or refuse:
@@ -405,18 +427,20 @@ def run(args, challenges):
             snapshot = None
             if pending == name:
                 snapshot = verified_prefix(path, secret, expected, name)
-                prefix, fence = snapshot
+                prefix, fence, writers = snapshot
+                if interrupt_retirement:
+                    require(len(prefix) == 68, "retirement interruption requires an unfinished scan")
                 if refuse:
                     require(len(prefix) == 69 and fence == 1, "refusal requires first inspection restart")
                 if not check_only:
-                    require(retire == (len(prefix) == 68),
+                    require(retire == (len(prefix) in (68, 73)),
                             "--retire-inspector required exclusively for an unfinished scan")
 
-                def recheck(generation):
+                def recheck(generation, history=prefix, transitions=writers):
                     require(os.path.samestat(os.fstat(lock.fileno()), lock_path.lstat())
                             and branch_capture.pending_arm(job, identity) == name
                             and bench.compact(verified_prefix(path, secret, expected, name))
-                            == bench.compact((prefix, generation)), "capture changed during inventory")
+                            == bench.compact((history, generation, transitions)), "capture changed during inventory")
 
                 prior, observed = branch_capture.check_retained(path, prefix, env)
                 with branch_capture.private_open(path/"report.json", "rb", prior_report=prior):
@@ -432,6 +456,18 @@ def run(args, challenges):
                     return dict(schema="tomo.capture-check.v1", arm=name, events=len(prefix),
                                 generation=fence, next_generation=fence+1, inventory_reads=2,
                                 challenge_replies_verified=8, published=False)
+                if interrupt_retirement:
+                    branch_capture.drive(path, lock, env, [binary, "--interrupt-retirement-"+side, *artifacts],
+                                         secret, prior)
+                    after, generation, transitions = verified_prefix(path, secret, expected, name)
+                    require(len(after) == 73 and generation == fence + 1, "wrong retirement interruption")
+                    check_continuation(snapshot, after, transitions)
+                    branch_capture.retained(after, env)
+                    with branch_capture.private_open(path/"report.json", "rb", prior_report=prior):
+                        recheck(generation, after, transitions)
+                        branch_capture.check_refusal(path, after, generation)
+                    return dict(schema=BOUNDARIES[73][1], arm=name, events=73, generation=generation,
+                                next_generation=generation+1, inventory_reads=2, published=False)
                 flag = "--resume-" + BOUNDARIES[len(prefix)][0] + "-"
                 branch_capture.drive(path, lock, env, [binary, flag+side, *artifacts],
                                      secret, prior)
@@ -442,7 +478,7 @@ def run(args, challenges):
                     stage, schema = BOUNDARIES[cuts[0]]
                     flag = "--interrupt-" + stage + "-"
                     branch_capture.drive(path, lock, env, [binary, flag+side, *artifacts], secret)
-                    prefix, _ = verified_prefix(path, secret, expected, name)
+                    prefix, _, _ = verified_prefix(path, secret, expected, name)
                     require(len(prefix) == cuts[0], "wrong interruption")
                     return dict(schema=schema, arm=name, published=False)
                 live.execute(root, lock, env, [binary, "--live-branch-"+side, *artifacts],
@@ -481,6 +517,8 @@ def main():
     parser.add_argument("--retire-inspector", action="store_true",
                         help="retire the interrupted inspector and its disks, then run two fresh inspections")
     cut = parser.add_mutually_exclusive_group()
+    cut.add_argument("--interrupt-retirement", action="store_true",
+                     help="kill after confirmed inspector removal, before disk retirement")
     cut.add_argument("--interrupt-scan", action="store_true", help="kill during the first inspection")
     cut.add_argument("--interrupt-inspection", action="store_true", help="kill after the next first scan")
     cut.add_argument("--interrupt-capture", action="store_true", help="kill after the next sibling pair")
@@ -498,6 +536,8 @@ def main():
     os.umask(0o077)
     args.grader = args.grader.resolve(strict=True)
     interrupt = args.interrupt_capture or args.interrupt_inspection or args.interrupt_scan
+    if args.interrupt_retirement and not args.retire_inspector:
+        parser.error("--interrupt-retirement requires --retire-inspector")
     if args.retire_inspector and (not args.resume_capture or args.check_only or args.refuse_inspection):
         parser.error("--retire-inspector requires --resume-capture without --check-only or --refuse-inspection")
     if args.refuse_inspection and (not args.resume_capture or args.check_only or interrupt):

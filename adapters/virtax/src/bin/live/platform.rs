@@ -624,12 +624,21 @@ impl Lab {
     pub(super) async fn resume_branch(
         trace: Vec<Value>,
         receipts: super::receipts::Receipts,
-        refuse: bool,
-        retire: bool,
+        mode: super::branch::Mode,
     ) -> R<Self> {
-        if retire != (trace.len() == 68) || (retire && refuse) {
+        use super::branch::Mode;
+        let cut = match mode {
+            Mode::Resume => 56,
+            Mode::ResumeInspection | Mode::RefuseInspection => 69,
+            Mode::ResumeScan | Mode::InterruptRetirement => 68,
+            Mode::ResumeRetirement => 73,
+            _ => return Err("invalid branch resume mode".into()),
+        };
+        if trace.len() != cut {
             return Err("wrong inspector recovery mode".into());
         }
+        let removed = mode == Mode::ResumeRetirement;
+        let retire = cut == 68 || removed;
         let expected = super::branch_inspect::Expected::from_trace(&trace)?;
         if !receipts.text.ends_with('\n')
             || !trace
@@ -646,7 +655,9 @@ impl Lab {
             .collect::<Vec<_>>();
         let mut disks = expected.machines.map(|(_, boot)| boot.to_owned()).to_vec();
         let inspector_sizes = expected.inspector.as_ref().and_then(|prior| {
-            machines.push(OwnedMachine::first_inspector(prior.id, prior.disks));
+            if !removed {
+                machines.push(OwnedMachine::first_inspector(prior.id, prior.disks));
+            }
             disks.extend(prior.disks.map(str::to_owned));
             prior.copy_sizes()
         });
@@ -654,7 +665,11 @@ impl Lab {
             return Err("wrong branch capture lineage".into());
         }
         let token = expected.token.to_owned();
-        let native = super::native::Native::open(&token, Some(&receipts.text))?;
+        let native = if removed {
+            super::native::Native::open_retirement(&token, &receipts.text)?
+        } else {
+            super::native::Native::open(&token, Some(&receipts.text))?
+        };
         if !native.settled() || native.restore_dispatches()? != 3 {
             return Err("unexpected branch ledger state".into());
         }
@@ -675,10 +690,10 @@ impl Lab {
         // Refuse only after real graph and device checks. Never construct a
         // cleanup-capable Lab or re-run a scan on this path.
         let journal = receipts.into_journal()?;
-        if retire {
+        if cut == 68 {
             native.admit_retirement()?;
-        } else {
-            native.admit_branch(refuse)?;
+        } else if !removed {
+            native.admit_branch(mode == Mode::RefuseInspection)?;
         }
         let [origin, left, (point, frozen)] =
             expected.points.map(|(p, d)| (p.to_owned(), d.to_owned()));
@@ -701,7 +716,13 @@ impl Lab {
         // Keep normal cleanup disarmed until the old scanner and its private
         // disks are gone and two fresh reads confirm the original graph.
         if retire {
-            lab.retire_inspector().await?;
+            if !removed {
+                lab.retire_inspector().await?;
+                if mode == Mode::InterruptRetirement {
+                    return super::unsealed::kill();
+                }
+            }
+            lab.retire_inspector_disks().await?;
             lab.closed = false;
         }
         Ok(lab)
@@ -730,8 +751,29 @@ impl Lab {
             .await?;
         self.record("receipt", "remove_machine", json!({"machine":machine.id}))?;
         self.machines.pop();
-        for id in [right, left, &machine.boot] {
-            self.remove_storage(id, false).await?;
+        Ok(())
+    }
+
+    // Both paths require a complete removal receipt. A new writer has
+    // already verified the surviving graph, including all three disks.
+    async fn retire_inspector_disks(&mut self) -> R<()> {
+        if !self.closed
+            || self.trace.len() != 73
+            || self.machines.len() != 5
+            || self.disks.len() != 8
+            || !self.native.settled()
+        {
+            return Err("invalid retained inspector disks".into());
+        }
+        let running = &self.trace[67]["details"];
+        for (disk, key) in self.disks[5..].iter().zip(["disk", "left", "right"]) {
+            if running[key] != *disk {
+                return Err("retained disk identity changed".into());
+            }
+        }
+        for _ in 0..3 {
+            let id = self.disks.last().ok_or("missing inspector disk")?.clone();
+            self.remove_storage(&id, false).await?;
             self.disks.pop();
         }
         if self.trace.len() != 79 || !self.native.settled() {

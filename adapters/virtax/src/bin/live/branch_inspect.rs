@@ -27,8 +27,9 @@ pub(super) struct FirstInspector<'a> {
     // Provider disk order for cleanup must be boot, left, right, irrespective
     // of the device names assigned inside the guest or the API list order.
     pub disks: [&'a str; 3],
-    // Event 68 records only the running machine. Sizes from the guest
-    // exist only if event 69 was committed.
+    // Retirement leaves the three disks in inventory but no inspector VM.
+    removed: bool,
+    // Sizes from the guest exist only for a completed file check.
     sampled: Option<[u64; 3]>,
 }
 
@@ -122,7 +123,7 @@ fn slots<'a>(expected: &[&str], actual: impl Iterator<Item = &'a str>) -> Result
 
 impl<'a> Expected<'a> {
     pub fn from_trace(trace: &'a [Value]) -> Result<Self> {
-        if !matches!(trace.len(), 56 | 68 | 69) {
+        if !matches!(trace.len(), 56 | 68 | 69 | 73) {
             return Err(INVALID.into());
         }
         let token = trace[0]["details"]["run_token"].as_str().ok_or(INVALID)?;
@@ -174,10 +175,19 @@ impl<'a> Expected<'a> {
             {
                 return Err(INVALID.into());
             }
+            let removed = trace.len() == 73;
+            if removed {
+                super::branch_recovery::validate_retirement_tail(trace)?;
+            }
             let first = FirstInspector {
                 id: id(67, "machine")?,
                 disks: [id(67, "disk")?, id(67, "left")?, id(67, "right")?],
-                sampled: trace.get(68).map(FirstInspector::sample).transpose()?,
+                removed,
+                sampled: if trace.len() == 69 {
+                    Some(FirstInspector::sample(&trace[68])?)
+                } else {
+                    None
+                },
             };
             if trace[59]["details"]["source"] != points[1].1
                 || trace[62]["details"]["source"] != points[2].1
@@ -212,7 +222,8 @@ impl<'a> Expected<'a> {
         }
         if slot == PROOF_ROLES.len() {
             return self.inspector.as_ref().is_some_and(|first| {
-                m.labels.len() == 2
+                !first.removed
+                    && m.labels.len() == 2
                     && OwnedMachine::first_inspector(first.id, first.disks).confirms(m, self.token)
             });
         }
@@ -280,6 +291,16 @@ impl<'a> Expected<'a> {
                 .is_none_or(|first| first.sizes_match([self.points[1].1, self.points[2].1], &sizes))
     }
 
+    fn machine_ids(&self) -> Vec<&str> {
+        let mut ids = self.machines.map(|x| x.0).to_vec();
+        if let Some(first) = &self.inspector
+            && !first.removed
+        {
+            ids.push(first.id);
+        }
+        ids
+    }
+
     async fn read(&self, client: &Client) -> Result<Snapshot> {
         tomo_inventory::require_runtime(&client.version().await.map_err(|_| CONFLICT)?)?;
         let mut machines = client.machines().list().await.map_err(|_| CONFLICT)?;
@@ -294,11 +315,7 @@ impl<'a> Expected<'a> {
         {
             return Err(CONFLICT.into());
         }
-        let mut ids = self.machines.map(|x| x.0).to_vec();
-        if let Some(first) = &self.inspector {
-            ids.push(first.id);
-        }
-        let m = slots(&ids, machines.iter().map(|x| x.id.as_str()))?;
+        let m = slots(&self.machine_ids(), machines.iter().map(|x| x.id.as_str()))?;
         let p = slots(
             &self.points.map(|x| x.0),
             points.iter().map(|x| x.id.as_str()),
@@ -428,10 +445,42 @@ mod tests {
     }
 
     #[test]
+    fn removal_requires_five_survivors_and_keeps_three_inspector_disks() {
+        let bundle: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/branch-grade/unfinished.json"
+        ))
+        .unwrap();
+        for arm in ["positive", "negative"] {
+            let rows = bundle[arm].as_array().unwrap();
+            let running = Expected::from_trace(&rows[..68]).unwrap();
+            let removed = Expected::from_trace(&rows[..73]).unwrap();
+            assert_eq!(removed.machine_ids(), ["r02", "r06", "r08", "r10", "r12"]);
+            assert!(slots(&removed.machine_ids(), running.machine_ids().into_iter()).is_err());
+            assert!(slots(&running.machine_ids(), removed.machine_ids().into_iter()).is_err());
+            assert_eq!(removed.points, running.points);
+            let prior = removed.inspector.as_ref().unwrap();
+            assert_eq!(prior.id, "r20");
+            assert_eq!(prior.disks, ["r17", "r18", "r19"]);
+            assert_eq!(prior.copy_sizes(), None);
+            assert!(prior.removed);
+            assert!(!removed.disks_match(&[]));
+            for n in [72, 74] {
+                assert!(Expected::from_trace(&rows[..n]).is_err());
+            }
+            for n in 68..73 {
+                let mut wrong = rows[..73].to_vec();
+                wrong[n]["details"]["machine"] = json!("r06");
+                assert!(Expected::from_trace(&wrong).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn retained_copies_match_their_own_frozen_sources_even_without_a_scan() {
         let first = FirstInspector {
             id: "inspector",
             disks: ["boot", "left", "right"],
+            removed: false,
             sampled: None,
         };
         let sources = ["a", "b"];

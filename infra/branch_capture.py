@@ -1,4 +1,4 @@
-"""Resume after capture, an unfinished scan or the first verified inspection."""
+"""Resume after capture, interrupted inspection, or confirmed inspector removal."""
 import os
 import signal
 import stat
@@ -53,7 +53,11 @@ def retained(rows, env):
     disks = sorted(r["details"]["disk"] for r in rows if r["action"] == "disk_ready")
     points = [r["details"] for r in rows if r["action"] == "point_ready"]
     frozen = [p["frozen_boot"] for p in points]
-    expected = {56: (5, 5, 3), 68: (6, 8, 3), 69: (6, 8, 3)}
+    if len(rows) == 73:
+        # Only the VM was retired. All three of its disks must still exist.
+        # The verified prefix binds this receipt to the original inspector.
+        machines.remove(rows[-1]["details"]["machine"])
+    expected = {56: (5, 5, 3), 68: (6, 8, 3), 69: (6, 8, 3), 73: (5, 8, 3)}
     require((len(machines), len(disks), len(points)) == expected.get(len(rows)), "wrong capture inventory")
     wanted = dict(machine=machines, point=sorted(p["point"] for p in points), disk=disks, network=[])
     # Some CLI versions hide Point-owned disks. The adapter checks each frozen boot.
@@ -123,11 +127,12 @@ def drive(work, lock, env, command, secret, prior_report=None):
     log = work/("resume.log" if resuming else "driver.log")
     mode = "ab" if resuming else "xb"
     # Retirement adds a separate reconciliation deadline before fresh scans.
-    timeout = 1300 if command[1].startswith("--resume-scan-") else 980
+    retiring = command[1].startswith(("--resume-scan-", "--resume-retirement-", "--interrupt-retirement-"))
+    timeout = 1300 if retiring else 980
     with private_open(report, mode, prior_report=prior_report) as out, private_open(log, mode) as err:
         done = subprocess.run(command, cwd=work, input=secret, stdout=out, stderr=err,
                               pass_fds=(lock.fileno(),), timeout=timeout)
-    if not resuming:
+    if not resuming or command[1].startswith("--interrupt-retirement-"):
         require(done.returncode == -signal.SIGKILL and report.stat().st_size == 0,
                 "missed capture interruption")
         return

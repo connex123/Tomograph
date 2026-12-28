@@ -237,6 +237,51 @@ pub(super) fn parse_unfinished(
     parse_prefix(raw, worker_pin, scan_pin, tamper, secret, 68)
 }
 
+/// The second writer stopped and removed only the first inspector. Its
+/// three disks are still owned, and no disk removal has been dispatched.
+pub(super) fn parse_retirement(
+    raw: &str,
+    worker_pin: &str,
+    scan_pin: &str,
+    tamper: bool,
+    secret: &[u8; 32],
+) -> Result<(Vec<Value>, Value)> {
+    parse_prefix(raw, worker_pin, scan_pin, tamper, secret, 73)
+}
+
+/// Check the exact two command pairs and the identity of the retired VM.
+/// The preceding proof, disk bindings and writer generations have their
+/// own checks. An outcome without a matching receipt cannot pass here.
+pub(super) fn validate_retirement_tail(trace: &[Value]) -> Result<()> {
+    if trace.len() != 73 {
+        return Err(INVALID.into());
+    }
+    let running = &trace[67];
+    let id = running["details"]["machine"].as_str().ok_or(INVALID)?;
+    if id.is_empty()
+        || running["stage"] != "observed"
+        || running["action"] != "running"
+        || running["details"]["role"] != "inspector"
+    {
+        return Err(INVALID.into());
+    }
+    let mut tail = Prefix {
+        rows: trace,
+        next: 68,
+        used: BTreeSet::new(),
+    };
+    tail.take(
+        "observed",
+        "scan_abandoned",
+        json!({"machine":id,"round":1}),
+    )?;
+    for action in ["stop", "remove_machine"] {
+        let target = json!({"machine":id});
+        tail.operation(action, target.clone(), target)?;
+    }
+    Ok(())
+}
+
 pub(super) fn parse_inspected(
     raw: &str,
     worker_pin: &str,
@@ -267,6 +312,10 @@ fn parse_prefix(
     let mut rows = Vec::with_capacity(count);
     let mut elapsed = 0;
     for line in raw.split_terminator('\n') {
+        // Only the retirement prefix spans two writer-local clocks.
+        if count == 73 && rows.len() == 68 {
+            elapsed = 0;
+        }
         let row: Value = serde_json::from_str(line).map_err(|_| INVALID)?;
         let time = row["elapsed_us"].as_u64().ok_or(INVALID)?;
         // Reject duplicate keys, noncanonical representations and extra fields.
@@ -319,7 +368,9 @@ fn parse_prefix(
     if count == 69 {
         prefix.file_check(scan_pin, tamper)?;
     }
-    if prefix.next != rows.len() {
+    if count == 73 && prefix.next == 68 {
+        validate_retirement_tail(&rows)?;
+    } else if prefix.next != rows.len() {
         return Err(INVALID.into());
     }
     Ok((rows, header))
@@ -399,6 +450,66 @@ mod tests {
             assert!(parse_unfinished(&raw, WORKER, SCANNER, tamper, &[0; 32]).is_err());
             assert!(parse_unfinished(&raw, WORKER, SCANNER, !tamper, &secret).is_err());
             assert!(parse_unfinished(&raw, SCANNER, WORKER, tamper, &secret).is_err());
+        }
+    }
+
+    #[test]
+    fn retirement_requires_abandonment_and_two_confirmed_operations() {
+        let bundle: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/branch-grade/unfinished.json"
+        ))
+        .unwrap();
+        let pair = include_str!("../../../../../docs/runs/branch-grade/unfinished.hex").trim();
+        for (arm, tamper, input) in [
+            ("positive", false, &pair[..64]),
+            ("negative", true, &pair[64..]),
+        ] {
+            let secret = decode(input).unwrap();
+            let trace = bundle[arm].as_array().unwrap();
+            let scanner = trace[47]["details"]["scanner_sha256"].as_str().unwrap();
+            let parse =
+                |rows: &[Value]| parse_retirement(&log(rows), WORKER, scanner, tamper, &secret);
+            let mut rows = trace[..74].to_vec();
+            // Private writer changes live in SQLite, never in JSONL.
+            assert!(parse(&rows[..73]).is_err());
+            rows[68]
+                .as_object_mut()
+                .unwrap()
+                .remove("writer_generation");
+            for count in [68, 69, 70, 71, 72, 74] {
+                assert!(parse(&rows[..count]).is_err());
+            }
+            rows.truncate(73);
+            assert!(rows[68]["elapsed_us"].as_u64() < rows[67]["elapsed_us"].as_u64());
+            let (parsed, header) = parse(&rows).unwrap();
+            assert_eq!(parsed, rows);
+            super::super::proof::verify_branch(header, trace).unwrap();
+            for n in 68..73 {
+                let mut wrong = rows.clone();
+                wrong[n]["details"]["machine"] = rows[6]["details"]["machine"].clone();
+                assert!(parse(&wrong).is_err());
+                if n > 68 {
+                    let mut wrong = rows.clone();
+                    wrong[n]["details"]["operation"] = json!(71);
+                    assert!(parse(&wrong).is_err());
+                }
+            }
+            for n in [67, 69, 72] {
+                let mut reversed = rows.clone();
+                reversed[n]["elapsed_us"] = json!(0);
+                assert!(parse(&reversed).is_err());
+            }
+            let mut wrong = rows.clone();
+            wrong[68]["details"]["round"] = json!(2);
+            assert!(parse(&wrong).is_err());
+            let mut wrong = rows.clone();
+            wrong[72]["action"] = json!("remove_disk");
+            assert!(parse(&wrong).is_err());
+            let mut wrong = rows.clone();
+            wrong[70]["stage"] = json!("intent");
+            assert!(parse(&wrong).is_err());
+            assert!(parse_retirement(&log(&rows), WORKER, scanner, !tamper, &secret).is_err());
+            assert!(parse_retirement(&log(&rows), WORKER, scanner, tamper, &[0; 32]).is_err());
         }
     }
 

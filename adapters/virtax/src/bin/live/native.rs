@@ -80,6 +80,7 @@ enum Mode {
     Resolved,
     TemplateCleanup(usize),
     SeededCleanup,
+    InspectorRemoved,
 }
 
 fn identity<'a>(d: &'a Value, key: &str) -> Result<&'a str> {
@@ -168,6 +169,18 @@ impl Native {
             &std::env::var("VIRTAX_API").map_err(failed)?,
             log,
         )
+    }
+
+    /// The inspector VM is gone but its three disk receipts are still live.
+    pub(super) fn open_retirement(token: &str, log: &str) -> Result<Self> {
+        Self::load(
+            Path::new("native.sqlite"),
+            token,
+            &std::env::var("VIRTAX_API").map_err(failed)?,
+            Some(log),
+            Mode::InspectorRemoved,
+        )
+        .map(|(native, _)| native)
     }
 
     /// Recover the missing line in memory only. The caller must check the
@@ -279,7 +292,10 @@ impl Native {
             let mut restart = None;
             let events = if matches!(
                 mode,
-                Mode::Resolved | Mode::TemplateCleanup(_) | Mode::SeededCleanup
+                Mode::Resolved
+                    | Mode::TemplateCleanup(_)
+                    | Mode::SeededCleanup
+                    | Mode::InspectorRemoved
             ) {
                 if ledger.run.generation() < 3 || raw.len() > 32768 {
                     return Err(ERROR.into());
@@ -296,6 +312,7 @@ impl Native {
                     Ok(generation)
                 };
                 let (cut, generation) = match mode {
+                    Mode::InspectorRemoved if count == 73 => (68, cleanup_generation()?),
                     Mode::SeededCleanup if count == 18 => (15, cleanup_generation()?),
                     Mode::Resolved if matches!(count, 15 | 16 | 20) => (14, 2),
                     Mode::TemplateCleanup(cut)
@@ -320,6 +337,12 @@ impl Native {
                     resolved_tail(&events)?;
                 } else if mode == Mode::SeededCleanup {
                     seeded_tail(&events)?;
+                } else if mode == Mode::InspectorRemoved {
+                    let trace = events
+                        .iter()
+                        .map(|row| serde_json::from_slice(row).map_err(failed))
+                        .collect::<Result<Vec<Value>>>()?;
+                    super::branch_recovery::validate_retirement_tail(&trace)?;
                 } else {
                     let marker: Value = serde_json::from_slice(&events[cut]).map_err(failed)?;
                     let elapsed = marker["elapsed_us"].as_u64().ok_or(ERROR)?;
@@ -452,7 +475,9 @@ impl Native {
                     return Err(ERROR.into());
                 }
             }
-            Mode::Resolved | Mode::Repair if !ledger.settled() => return Err(ERROR.into()),
+            Mode::Resolved | Mode::Repair | Mode::InspectorRemoved if !ledger.settled() => {
+                return Err(ERROR.into());
+            }
             _ => {}
         }
         Ok((ledger, missing))
@@ -641,6 +666,67 @@ mod tests {
                     let events = retry.db.events_after(&retry.run, 0).unwrap();
                     assert_eq!(events.last().unwrap().generation, 3);
                     assert!(events.iter().all(|e| e.generation != 2));
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn retirement_resume_requires_two_verified_writers_and_the_exact_receipt() {
+        let bundle: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/branch-grade/unfinished.json"
+        ))
+        .unwrap();
+        for arm in ["positive", "negative"] {
+            for case in ["ok", "missing", "wrong_target", "wrong_cut", "extra"] {
+                let rows = bundle[arm].as_array().unwrap();
+                with_ledger(|mut n, f, db, log, id| {
+                    let cut = if case == "wrong_cut" { 69 } else { 68 };
+                    let mut record = |n: &mut Native, index: usize| {
+                        let mut row = rows[index].clone();
+                        row.as_object_mut().unwrap().remove("writer_generation");
+                        if case == "wrong_target" && (71..=72).contains(&index) {
+                            row["details"]["machine"] = json!("other");
+                        }
+                        n.record(f, row).unwrap();
+                    };
+                    for i in 1..cut {
+                        record(&mut n, i);
+                    }
+                    drop(n);
+                    let raw = fs::read_to_string(log).unwrap();
+                    let mut second = Native::at(db, id, "endpoint", Some(&raw)).unwrap();
+                    let end = match case {
+                        "missing" => 72,
+                        "extra" => 74,
+                        _ => 73,
+                    };
+                    for i in cut..end {
+                        record(&mut second, i);
+                    }
+                    drop(second);
+                    let raw = fs::read_to_string(log).unwrap();
+                    let reopen =
+                        || Native::load(db, id, "endpoint", Some(&raw), Mode::InspectorRemoved);
+                    if case != "ok" {
+                        assert!(reopen().is_err(), "{case}");
+                        return;
+                    }
+                    // A no-event fence advance must not change the actual writer.
+                    drop(reopen().unwrap());
+                    let (mut retry, _) = reopen().unwrap();
+                    assert_eq!(retry.run.generation(), 4);
+                    assert_eq!(retry.next, 74);
+                    assert!(retry.settled());
+                    assert_eq!(retry.restore_dispatches().unwrap(), 3);
+                    for row in &rows[73..] {
+                        retry.record(f, row.clone()).unwrap();
+                    }
+                    assert!(retry.settled());
+                    assert!(fs::read_to_string(log).unwrap().starts_with(&raw));
+                    let events = retry.db.events_after(&retry.run, 0).unwrap();
+                    assert_eq!(events.last().unwrap().generation, 4);
+                    assert!(events.iter().all(|e| e.generation != 3));
                 });
             }
         }

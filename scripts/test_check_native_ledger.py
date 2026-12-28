@@ -12,11 +12,13 @@ from copy import deepcopy
 from unittest.mock import patch
 
 if __package__:
-    from .check_native_ledger import (GRADE_IMAGE, IMAGE, seeded_cases, verify,
+    from .check_native_ledger import (GRADE_IMAGE, IMAGE, branch_snapshot, branch_snapshot_with_writers,
+                                      seeded_cases, verify,
                                       verify_branch_prefix, verify_records, verify_writers)
     from .test_control_room import journal
 else:
-    from check_native_ledger import (GRADE_IMAGE, IMAGE, seeded_cases, verify,
+    from check_native_ledger import (GRADE_IMAGE, IMAGE, branch_snapshot, branch_snapshot_with_writers,
+                                     seeded_cases, verify,
                                      verify_branch_prefix, verify_records, verify_writers)
     from test_control_room import journal
 
@@ -584,6 +586,79 @@ class Ledger(unittest.TestCase):
                              [92, 105])
             with self.assertRaises(ValueError):
                 verify_branch_prefix(self.path)
+
+    def test_second_crash_after_confirmed_inspector_removal(self):
+        for tamper in (False, True):
+            rows = unfinished_branch(tamper)
+            self.write(rows[:73], restart=69)
+            prefix, fence, writers = branch_snapshot_with_writers(self.path)
+            self.assertEqual((prefix, fence, writers), (rows[:73], 2, [(1, 1), (69, 2)]))
+            self.assertEqual(prefix[-1]["action"], "remove_machine")
+            self.assertEqual(prefix[-1]["stage"], "receipt")
+            self.assertEqual(branch_snapshot(self.path), (prefix, fence))
+            self.reject()
+            self.write(rows, restart=69, again=74)
+            counts, verified, completed = verify_writers(self.path)
+            self.assertEqual(verified[:73], prefix)
+            self.assertEqual(completed, writers + [(74, 3)])
+            self.assertEqual(counts, dict(events=162, operations=58, generations=3,
+                                          machines=8, disks=14, points=3))
+            self.assertEqual(verified[73]["details"]["id"], prefix[67]["details"]["right"])
+
+    def test_retirement_snapshot_preserves_writer_across_no_event_attempts(self):
+        rows = unfinished_branch()
+        self.write(rows[:73], restart=69)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE runs SET generation=5")
+            db.commit()
+        self.assertEqual(branch_snapshot_with_writers(self.path), (rows[:73], 5, [(1, 1), (69, 2)]))
+        self.write(rows, restart=69, again=74)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE runs SET generation=6")
+            for table in ("outbox", "native_events"):
+                db.execute(f"UPDATE {table} SET generation=6 WHERE generation=3")
+            db.commit()
+        self.assertEqual(verify_writers(self.path)[2], [(1, 1), (69, 2), (74, 6)])
+
+    def test_reject_ambiguous_inspector_removal_or_changed_fence(self):
+        for length in (69, 70, 71, 72, 74, 75, 76, 77, 78, 79):
+            with self.subTest(length=length):
+                self.write(unfinished_branch()[:length], restart=69)
+                with self.assertRaises(ValueError):
+                    verify_branch_prefix(self.path)
+        for restart in (None, 57, 68, 70, 72, 73):
+            with self.subTest(restart=restart):
+                self.write(unfinished_branch()[:73], restart=restart)
+                with self.assertRaises(ValueError):
+                    verify_branch_prefix(self.path)
+        for sql in ("UPDATE runs SET generation=1",
+                    "UPDATE outbox SET generation=1 WHERE generation=2",
+                    "UPDATE native_events SET generation=1 WHERE seq=69"):
+            with self.subTest(sql=sql):
+                self.write(unfinished_branch()[:73], restart=69)
+                with closing(sqlite3.connect(self.db)) as db:
+                    db.execute(sql)
+                    db.commit()
+                with self.assertRaises(ValueError):
+                    branch_snapshot_with_writers(self.path)
+        for index in range(68, 73):
+            with self.subTest(index=index):
+                prefix = unfinished_branch()[:73]
+                prefix[index]["details"]["machine"] = prefix[5]["details"]["machine"]
+                self.write(prefix, restart=69)
+                with self.assertRaises(ValueError):
+                    verify_branch_prefix(self.path)
+
+    def test_second_inspection_writer_cannot_resume_elsewhere(self):
+        for again in (70, 71, 72, 73, 75, 76, 77, 78, 79, 80, 92, 105):
+            with self.subTest(again=again):
+                self.write(unfinished_branch(), restart=69, again=again)
+                self.reject()
+        for arm in (False, True):
+            rows = unfinished_branch(arm)
+            rows[73]["details"]["id"] = rows[74]["details"]["id"] = rows[67]["details"]["left"]
+            self.write(rows, restart=69, again=74)
+            self.reject()
 
     def test_unfinished_prefix_requires_original_writer_and_lineage(self):
         self.write(unfinished_branch()[:68], restart=57)

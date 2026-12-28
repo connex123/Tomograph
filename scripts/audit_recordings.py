@@ -64,10 +64,10 @@ def audit(root=ROOT):
                       for trial in branch.details(bundle["grade"], "grade_trial")}
             restarts, generations = {}, {}
             for key in ("positive", "negative"):
-                index = branch.restart_index(bundle[key])
-                if index is not None:
-                    restarts[key] = [index + 1]
-                    generations[key] = [bundle[key][index]["writer_generation"]]
+                indices = branch.restart_indices(bundle[key])
+                if indices:
+                    restarts[key] = [index + 1 for index in indices]
+                    generations[key] = [bundle[key][index]["writer_generation"] for index in indices]
             if "grade_restart" in bundle:
                 restart = bundle["grade_restart"]
                 restarts["grade"] = [restart["first_event"]]

@@ -49,7 +49,7 @@ cat /tomo-fixture /testbed/solution.py /testbed/tests/test_solution.py"#,
     Ok(proof)
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Mode {
     Run,
     Interrupt,
@@ -59,11 +59,15 @@ pub(super) enum Mode {
     RefuseInspection,
     InterruptScan,
     ResumeScan,
+    InterruptRetirement,
+    ResumeRetirement,
 }
 
 pub(super) fn mode(flag: &str) -> Option<(Mode, bool)> {
     let (prefix, side) = flag.rsplit_once('-')?;
     let mode = match prefix {
+        "--interrupt-retirement" => Mode::InterruptRetirement,
+        "--resume-retirement" => Mode::ResumeRetirement,
         "--interrupt-scan" => Mode::InterruptScan,
         "--resume-scan" => Mode::ResumeScan,
         "--live-branch" => Mode::Run,
@@ -94,7 +98,11 @@ pub(super) async fn run(
     }
     if matches!(
         mode,
-        Mode::Interrupt | Mode::InterruptScan | Mode::InterruptInspection | Mode::RefuseInspection
+        Mode::Interrupt
+            | Mode::InterruptScan
+            | Mode::InterruptRetirement
+            | Mode::InterruptInspection
+            | Mode::RefuseInspection
     ) && !cfg!(feature = "fault-drills")
     {
         return Err("branch interruption requires fault-drills".into());
@@ -103,11 +111,16 @@ pub(super) async fn run(
     let scanner = worker::load(scanner, scan_pin)?;
     let secret = proof::challenge(std::io::stdin().lock())?;
     let refuse = mode == Mode::RefuseInspection;
-    let retire = mode == Mode::ResumeScan;
+    let retire = matches!(
+        mode,
+        Mode::ResumeScan | Mode::InterruptRetirement | Mode::ResumeRetirement
+    );
     let (mut lab, prior) =
         if retire || mode == Mode::Resume || mode == Mode::ResumeInspection || refuse {
             let receipts = super::receipts::Receipts::open(32768)?;
-            let parse = if retire {
+            let parse = if mode == Mode::ResumeRetirement {
+                super::branch_recovery::parse_retirement
+            } else if retire {
                 super::branch_recovery::parse_unfinished
             } else if mode == Mode::ResumeInspection || refuse {
                 super::branch_recovery::parse_inspected
@@ -117,7 +130,7 @@ pub(super) async fn run(
             let (trace, proof) = parse(&receipts.text, pin, scan_pin, tamper, &secret)?;
             let lab = timeout(
                 Duration::from_secs(if retire { 420 } else { 90 }),
-                Lab::resume_branch(trace, receipts, refuse, retire),
+                Lab::resume_branch(trace, receipts, mode),
             )
             .await
             .map_err(|_| "branch reconciliation deadline")??;
@@ -171,8 +184,18 @@ mod tests {
             assert!(
                 mode(&format!("--interrupt-scan-{side}")) == Some((Mode::InterruptScan, tamper))
             );
+            assert!(
+                mode(&format!("--interrupt-retirement-{side}"))
+                    == Some((Mode::InterruptRetirement, tamper))
+            );
+            assert!(
+                mode(&format!("--resume-retirement-{side}"))
+                    == Some((Mode::ResumeRetirement, tamper))
+            );
             assert!(mode(&format!("--resume-scan-{side}")) == Some((Mode::ResumeScan, tamper)));
         }
+        assert!(mode("--resume-retirement").is_none());
+        assert!(mode("--interrupt-retirement-other").is_none());
         assert!(mode("--resume-scan").is_none());
         assert!(mode("--resume-scan-other").is_none());
     }
@@ -180,6 +203,13 @@ mod tests {
     #[tokio::test]
     async fn refusal_requires_the_drill_build_and_an_explicit_arm() {
         for (side, tamper) in [("grade", false), ("tamper", true)] {
+            if cfg!(feature = "virtax-021") && !cfg!(feature = "fault-drills") {
+                let result = run("", "a", "", "b", tamper, Mode::InterruptRetirement).await;
+                assert_eq!(
+                    result.unwrap_err(),
+                    "branch interruption requires fault-drills"
+                );
+            }
             let (mode, actual) = mode(&format!("--refuse-inspection-{side}")).unwrap();
             assert!(mode == Mode::RefuseInspection);
             assert_eq!(actual, tamper);
