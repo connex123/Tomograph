@@ -6,6 +6,10 @@
 
 The review at `379beae` found 6 local deliverables, 3 scoped live demonstrations, 21 partial implementations and 5 open tickets. These labels describe component evidence. Each release gate retains its dependencies.
 
+## Checkpoint consistency
+
+The [held checkpoint trials](../runs/proof/checkpoint.md) at `63ed338` establish partial G3-04 coverage for the trusted worker. A fresh generation holds the batch writer, verifies the ready Point against its barrier and boot lineage, and opens distinct sessions for the parent and each restore. The worker rejects a stale session and changed batch bytes in process tests. The two live trials do not establish a general guest freeze, independent host reproduction, capture crash recovery or protection against an adversarial guest.
+
 ## Recording audit
 
 [The offline audit](../../scripts/audit_recordings.py) checks the sixteen challenge-backed recordings from publication recovery through the lost inspector stop and removal replies. The earlier `run.json` lacks public challenges and stays outside this count. Each replay checks the pinned recording, worker and scanner hashes, the challenge responses, the journal order and the Rust grading decisions. The audit rejects repeated run tokens, markers, reviewer inputs and cross-fork nonce reuse. The protocol deliberately repeats a question across machines within a fork.

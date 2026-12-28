@@ -2,6 +2,24 @@
 
 This opt-in experiment covers a single serial batch writer on the parent boot disk. It leaves the existing continuity, reset and branch grading protocols available. The barrier does not cover other guest processes or provide protection against a malicious guest.
 
+## Replay the recordings
+
+```sh
+cargo build --locked -p tomo
+python3 scripts/check_checkpoints.py
+```
+
+Both trials ran on one dedicated Virtax 0.1.21 host at [63ed338](https://github.com/connex123/Tomograph/commit/63ed338af7b0add69743c6d2e5c2381b18bd5bb1). Each private journal had 85 events. The public bundles contain the continuity transcript, hold acknowledgment, four bindings and final cold observation. The trial challenges remain private. Public replay checks the pinned files, continuity relationships, cold controls and session bindings. Only the private review recomputed the answers from the original challenges.
+
+| Batch and recording | Parent, B and late D | A after increment | Cold C |
+| --- | ---: | ---: | --- |
+| [4,093](held-4093.json) | 8,378,371 | 8,378,372 | Empty twice |
+| [10,000](held-10000.json) | 50,005,000 | 50,005,001 | Empty twice |
+
+Both private replays rejected a substituted challenge. The lab listed no remaining machines, disks, Points or networks. These trials are separate from the sixteen grading recovery recordings. They exercise the initial parent capture only. Branch grading still uses the earlier worker protocol.
+
+The lab compiled the worker with Rust 1.100.0 for x86_64-unknown-linux-musl. The [replay script](../../../scripts/check_checkpoints.py) pins SHA-256 `18718a6a44124810a2fdcbad0839f505046635825cdf633ff024b8f15da71681`. The local Rust 1.88.0 build produced `54f56e2b2e74f4926634ff4478d1ed7f70050b39159d6ebdf11470ebb86321b1`. Use the digest of your own reviewed binary for a new live run.
+
 ## What to inspect
 
 | Private event | Required evidence |
@@ -19,7 +37,7 @@ The worker blocks mutations and queries while held. Binding requires the same ba
 
 ## Live reproduction
 
-Use an exclusive empty Virtax 0.1.21 lab with the [live adapter setup](../../../adapters/virtax/). Set `TOMO_LAB_IPV4` at adapter build time, configure the private endpoint and supply the key through the environment. Use a private lab root with mode 0700. Keep the challenge private until the run ends. Generate a fresh 32-byte challenge for every trial.
+Use an exclusive empty Virtax 0.1.21 lab with the [live adapter setup](../../../adapters/virtax/). Set `TOMO_LAB_IPV4` at adapter build time, configure the private endpoint and supply the key through the environment. Use a private lab root with mode 0700. Keep the challenge private. Generate a fresh 32-byte challenge for every trial.
 
 ```sh
 umask 077
@@ -41,4 +59,4 @@ python3 scripts/checkpoint_review.py --replay proof.json --worker-sha256 "$PIN" 
   --tomo target/debug/tomo < question.bin
 ```
 
-Private review compares the SQLite journal, JSONL records and continuity export. Public replay checks the transcript with the Rust verifier, recomputes the eight nonempty challenge replies, tests both cold observations and derives the expected barrier and sessions. A public file alone cannot prove that the host actually flushed a disk, observed the labels or performed cleanup.
+Private review compares the SQLite journal, JSONL records and continuity export. Replay with your original challenge checks the transcript with the Rust verifier, recomputes the eight nonempty challenge replies, tests both cold observations and derives the expected barrier and sessions. A public file alone cannot prove that the host actually flushed a disk, observed the labels or performed cleanup.

@@ -42,8 +42,8 @@ def evidence(work, n, pin):
                 cold_final=dict(nonce=cold["nonce"], response=cold["response"]))
 
 
-def verify(bundle, secret, pin, tomo):
-    require(len(secret) == 32)
+def check_structure(bundle, pin, tomo):
+    """Check the public evidence without claiming challenge verification."""
     ledger.hex_value(pin, 64)
     doc = bundle["continuity"]
     # Run the existing typed verifier on the exact redacted transcript.
@@ -69,8 +69,14 @@ def verify(bundle, secret, pin, tomo):
     final = dict(nonce=doc["nonces"][1], response=doc["observations"][3]["response"])
     require(canonical(bundle) == canonical(dict(schema=SCHEMA, continuity=doc, worker=pin,
             generation=1, capture=10, ack=ack, bindings=bindings, cold_final=final)))
-    oracle(doc, [dict(action="cold_final", details=bundle["cold_final"])], secret, False)
-    return dict(batch=n, barrier=barrier, bound_workers=len(bindings), challenge_replies=8)
+    return dict(batch=n, barrier=barrier, bound_workers=len(bindings))
+
+
+def verify(bundle, secret, pin, tomo):
+    require(len(secret) == 32)
+    report = check_structure(bundle, pin, tomo)
+    oracle(bundle["continuity"], [dict(action="cold_final", details=bundle["cold_final"])], secret, False)
+    return dict(report, challenge_replies=8)
 
 
 def capture(args, challenge):
