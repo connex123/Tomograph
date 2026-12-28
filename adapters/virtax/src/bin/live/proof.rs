@@ -51,6 +51,10 @@ pub(super) enum Mode {
     Disconnect,
     Reset,
     Branch,
+    HeldBranch {
+        marker_key: [u8; 32],
+        disconnect: bool,
+    },
 }
 
 pub(super) async fn exercise(
@@ -61,16 +65,25 @@ pub(super) async fn exercise(
     secret: [u8; 32],
 ) -> Result<(Value, [String; 2])> {
     let parent = lab.parent(worker::START).await?;
-    let pin =
-        matches!(mode, Mode::Checkpoint | Mode::Disconnect).then(|| hex(&Sha256::digest(&bytes)));
+    let pin = matches!(
+        mode,
+        Mode::Checkpoint | Mode::Disconnect | Mode::HeldBranch { .. }
+    )
+    .then(|| hex(&Sha256::digest(&bytes)));
     worker::install(lab, &parent, bytes).await?;
-    if mode == Mode::Branch {
+    if matches!(mode, Mode::Branch | Mode::HeldBranch { .. }) {
         super::file_probe::write(lab, &parent, "left", false).await?;
     }
-    let marker = if mode == Mode::Disconnect {
-        checkpoint::recovery_marker(&lab.token, &secret)
-    } else {
-        hex(&random()?[..16])
+    let (marker, disconnect) = match &mode {
+        Mode::Disconnect => (checkpoint::recovery_marker(&lab.token, &secret), true),
+        Mode::HeldBranch {
+            marker_key,
+            disconnect,
+        } => (
+            checkpoint::recovery_marker(&lab.token, marker_key),
+            *disconnect,
+        ),
+        _ => (hex(&random()?[..16]), false),
     };
     worker::call(
         lab,
@@ -85,7 +98,7 @@ pub(super) async fn exercise(
         json!({"machine":parent,"n":n,"marker":marker}),
     )?;
     let checkpoint = if let Some(pin) = pin {
-        Some(Checkpoint::capture(lab, &parent, n, &marker, &pin, mode == Mode::Disconnect).await?)
+        Some(Checkpoint::capture(lab, &parent, n, &marker, &pin, disconnect).await?)
     } else {
         lab.capture(&parent).await?;
         None
@@ -93,7 +106,7 @@ pub(super) async fn exercise(
     finish(lab, n, parent, marker, checkpoint, mode, secret).await
 }
 
-async fn finish(
+pub(super) async fn finish(
     lab: &mut Lab,
     n: u32,
     parent: String,
@@ -323,7 +336,7 @@ pub async fn run(n: u32, path: &str, digest: &str, flag: &str) -> Result<Value> 
         let pin = hex(&Sha256::digest(&bytes));
         let (recovered, parent, marker, cp) = timeout(
             Duration::from_secs(120),
-            Lab::resume_checkpoint(n, &pin, &secret),
+            Lab::resume_checkpoint(n, &pin, &secret, &secret),
         )
         .await
         .map_err(|_| "checkpoint reconciliation deadline")??;

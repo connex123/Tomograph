@@ -22,6 +22,7 @@ live = bench.live
 require = live.require
 SEED = 2185029208
 SCHEMA = "tomo.branch-grade.v1"
+HELD_SCHEMA = "tomo.branch-grade.held.v1"
 RECOVERED = "tomo.branch-grade.v2"
 RECONCILED = "tomo.branch-grade.v3"
 RESUMED = "tomo.branch-grade.v4"
@@ -51,6 +52,8 @@ RETIREMENT_CUTS = {
     "disconnect_boot": (78, "--disconnect-boot-retirement-"),
 }
 BRANCH = dict(events=139, operations=49, generations=1, machines=7, disks=11, points=3)
+# One hold acknowledgment and parent, A, B and D session bindings.
+HELD = dict(BRANCH, events=144)
 GRADE = dict(events=28, operations=10, generations=1, machines=2, disks=2, points=0)
 
 
@@ -61,24 +64,43 @@ def details(rows, action):
 def aliases(rows):
     """Preserve equality within one verified run. Never export provider IDs."""
     result = deepcopy(rows)
+    # Keep the original barrier and session commitments verifiable after
+    # redaction by applying the worker protocol's own per-run alias function.
+    marker = None
+    if len(rows) == HELD["events"]:
+        [prepared] = details(rows, "prepared")
+        marker = ledger.hex_value(prepared["marker"])
     names = {}
     for row in result:
         d = row["details"]
         for key in sorted(d):
-            if (key in ("machine", "parent", "disk", "point", "frozen_boot", "id", "left", "right")
+            if (key in ("machine", "parent", "disk", "boot", "point", "frozen_boot", "id", "left", "right")
                     or (key == "source" and row["action"] == "copy_disk")) and isinstance(d[key], str):
-                d[key] = names.setdefault(d[key], f"r{len(names)+1:02d}")
+                identity = d[key]
+                if identity not in names:
+                    names[identity] = (live._digest(f"{marker}/{identity}".encode()) if marker
+                                       else f"r{len(names)+1:02d}")
+                d[key] = names[identity]
     return result
 
 
 def protocol(rows, expected, restart=None, again=None, *more):
-    require(len(rows) == expected["events"] and rows == aliases(rows), "invalid public trace")
+    held = expected == HELD
+    require(len(rows) == expected["events"], "invalid public trace")
+    if held:
+        # Lifecycle checks every new identity's format and every subsequent
+        # reference. Hashing these public aliases a second time would lose
+        # the link to the barrier signed off by the worker.
+        require(rows[8]["action"] == "checkpoint_held" and restart in (None, 11)
+                and again is None and not more, "invalid held branch")
+    else:
+        require(rows == aliases(rows), "invalid public trace")
     events = []
     elapsed = operations = 0
     pending = {}
     for i, raw in enumerate(rows, 1):
         if i == restart:
-            require(not pending, "operation spans restart")
+            require(pending == ({10: ("capture", None)} if held else {}), "operation spans restart")
             elapsed = 0
         if i in (again, *more):
             if restart == 69 and i-1 in ledger.INSPECTOR_RETIREMENT:
@@ -108,7 +130,7 @@ def protocol(rows, expected, restart=None, again=None, *more):
     token = ledger.hex_value(inventory["run_token"])
     require(bench.compact(inventory) == bench.compact(dict(run_token=token, rules=10,
             build="8c7846ee18fee6db", empty_reads=2)), "unexpected lab profile")
-    lifecycle = ledger.Lifecycle(events, restart, again, more)
+    lifecycle = ledger.Lifecycle(events, restart, again, more, public_held=held)
     lifecycle.check(inventory)
     for kind in ("machines", "disks", "points"):
         require(len(getattr(lifecycle, kind)) == expected[kind], "unexpected resource count")
@@ -198,9 +220,16 @@ def collect(work, secret=None):
     return checked_report(work, counts, rows, secret)
 
 
+def arm_schedule(rows):
+    for schedule in (BRANCH, HELD, REPLACEMENT):
+        if len(rows) == schedule["events"]:
+            return schedule
+    raise RuntimeError("invalid arm length")
+
+
 def checked_report(work, counts, rows, secret):
-    schedule = REPLACEMENT if len(rows) == REPLACEMENT["events"] else BRANCH
-    expected = GRADE if secret is None else dict(schedule, generations=counts["generations"])
+    schedule = arm_schedule(rows) if secret is not None else GRADE
+    expected = schedule if secret is None else dict(schedule, generations=counts["generations"])
     require(counts == expected, "wrong private lifecycle")
     if secret is None:
         wanted = dict(schema="tomo.grade.v2", trials=details(rows, "grade_trial"), inventory_empty=True)
@@ -223,6 +252,8 @@ def public_rows(rows):
 
 
 def valid_markers(rows, markers):
+    if len(rows) == HELD["events"]:
+        return markers in ((), (10,))
     if len(rows) != REPLACEMENT["events"]:
         return markers in ((), (56,), (69,))
     # The confirmed VM restart is its own drill. Other writer changes
@@ -232,7 +263,7 @@ def valid_markers(rows, markers):
 
 
 def restart_indices(rows):
-    require(len(rows) in (BRANCH["events"], REPLACEMENT["events"]), "invalid arm length")
+    arm_schedule(rows)
     markers = tuple(i for i, row in enumerate(rows) if "writer_generation" in row)
     require(valid_markers(rows, markers), "invalid branch restart")
     return markers
@@ -246,7 +277,7 @@ def restart_index(rows):
 def arm_protocol(rows):
     markers = restart_indices(rows)
     if not markers:
-        return protocol(rows, BRANCH)
+        return protocol(rows, arm_schedule(rows))
     events = rows.copy()
     previous = 1
     for index in markers:
@@ -254,12 +285,19 @@ def arm_protocol(rows):
         generation = events[index].pop("writer_generation")
         require(type(generation) is int and previous < generation < 2**63, "invalid inspection writer")
         previous = generation
-    schedule = REPLACEMENT if markers[0] == 68 else BRANCH
-    return protocol(events, schedule, *(i+1 for i in markers))
+    return protocol(events, arm_schedule(rows), *(i+1 for i in markers))
+
+
+def held_pair(arms):
+    held = [len(rows) == HELD["events"] for rows in arms]
+    require(len(held) == 2 and held[0] == held[1], "mixed checkpoint schedules")
+    return held[0]
 
 
 def resumed_schema(arms):
     histories = [restart_indices(rows) for rows in arms]
+    if held_pair(arms):
+        return HELD_SCHEMA
     starts = {index for markers in histories for index in markers}
     if 70 in starts:
         return STOP_RECONCILED
@@ -279,6 +317,7 @@ def resumed_schema(arms):
 
 
 def admit(positive, negative, grader):
+    held_pair((positive, negative))
     witnesses = set()
     bindings = []
     for tamper, rows in enumerate((positive, negative)):
@@ -317,6 +356,7 @@ def evaluate(positive, negative, grade, grader, recovery=None):
     handoff, rejection = admit(positive, negative, grader)
     again = None
     if recovery is not None:
+        require(not held_pair((positive, negative)), "unsupported held grade restart")
         require(type(recovery) is dict and set(recovery) in (
                 {"first_event", "generation"}, {"first_event", "generation", "resume"})
                 and type(recovery["first_event"]) is int and recovery["first_event"] == 16
@@ -346,7 +386,9 @@ def replay(bundle, grader, challenges=None, expected=None):
         challenges = checked_challenges(challenges)
     fields = {"schema", "positive", "negative", "grade", "summary"}
     schema = resumed_schema([bundle["positive"], bundle["negative"]])
-    if schema:
+    if schema == HELD_SCHEMA:
+        require(bundle["schema"] == schema and set(bundle) == fields, "invalid held bundle")
+    elif schema:
         require(bundle["schema"] == schema and set(bundle) in (fields, fields | {"grade_restart"})
                 and type(bundle.get("grade_restart", {})) is dict, "invalid resumed capture")
     elif bundle["schema"] in (RECOVERED, RECONCILED):
@@ -488,6 +530,11 @@ def run(args, challenges):
     if check_only or refuse:
         require(not (check_only and refuse), "cannot inject during a read-only check")
         require(args.resume_capture and not (cuts or args.interrupt_grade), "check requires a pending capture")
+    held = getattr(args, "held_checkpoint", False)
+    disconnect = getattr(args, "disconnect_checkpoint", False)
+    require(not disconnect or (held and not check_only), "disconnect requires a held capture")
+    require(not held or not (repair or refuse or retire or cuts or args.interrupt_grade),
+            "held checkpoint requires separate capture and grade workflows")
     root = args.root.resolve(strict=True)
     live.private(root, directory=True)
     env = live.cli_env()
@@ -503,11 +550,12 @@ def run(args, challenges):
         pending = None
         if args.resume_capture:
             job = root/args.resume_capture
-            identity = branch_capture.identity(job, expected, challenges, binary, args.grader, env)
+            identity = branch_capture.identity(job, expected, challenges, binary, args.grader, env, held=held)
             pending = branch_capture.pending_arm(job, identity)
+            require(not disconnect or pending == "positive", "no remaining arm to interrupt")
         else:
             job = Path(tempfile.mkdtemp(prefix="branch-", dir=root))
-            identity = branch_capture.identity(job, expected, challenges, binary, args.grader, env)
+            identity = branch_capture.identity(job, expected, challenges, binary, args.grader, env, held=held)
             require(live.publish(job, "capture.json", identity), "duplicate capture")
             print(f"Private branch job {job.name}", file=sys.stderr, flush=True)
         arms = []
@@ -516,7 +564,15 @@ def run(args, challenges):
                                         challenges, strict=True):
             path = job/name
             snapshot = None
-            if pending == name:
+            if held and pending == name:
+                snapshot, prior = branch_capture.held_snapshot(path, lock, identity, expected, secret, env)
+                if check_only:
+                    return dict(schema="tomo.held-check.v1", arm=name, events=10,
+                                generation=snapshot[1], inventory_reads=2, published=False)
+                branch_capture.drive(path, lock, env, [binary, "--resume-held-branch-"+side, *artifacts],
+                                     secret, prior)
+                pending = None
+            elif pending == name:
                 if repair:
                     return inspection_log(path, lock, env, identity, secret, expected,
                                           repair=True, interrupt=repair_cut)
@@ -569,6 +625,13 @@ def run(args, challenges):
                 pending = None
             elif pending is None:
                 path.mkdir(mode=0o700)
+                if disconnect:
+                    command = [binary, "--disconnect-held-branch-"+side, *artifacts]
+                    branch_capture.drive(path, lock, env, command, secret)
+                    snapshot, _ = branch_capture.held_snapshot(path, lock, identity, expected, secret, env)
+                    require(snapshot[1] == 1, "unexpected first writer")
+                    return dict(schema="tomo.held-pending.v1", job=job.name, arm=name, events=10,
+                                generation=1, published=False)
                 if cuts:
                     stage, schema = BOUNDARIES[cuts[0]]
                     if projection:
@@ -580,9 +643,11 @@ def run(args, challenges):
                     prefix, _, _ = verified_prefix(path, secret, expected, name, env)
                     require(len(prefix) == cuts[0], "wrong interruption")
                     return dict(schema=schema, arm=name, published=False)
-                live.execute(root, lock, env, [binary, "--live-branch-"+side, *artifacts],
+                flag = "--held-branch-" if held else "--live-branch-"
+                live.execute(root, lock, env, [binary, flag+side, *artifacts],
                              secret, work=path)
             rows = collect_arm(path, secret, expected, snapshot)
+            require(bool(details(rows, "checkpoint_held")) == held, "wrong checkpoint mode")
             require(details(rows, "branch_plan")[0]["tamper"] is (name == "negative"),
                     "wrong capture control")
             arms.append(rows)
@@ -617,7 +682,11 @@ def main():
                         help="fault drill refusing the first inspection restart, leaving resources running")
     parser.add_argument("--retire-inspector", action="store_true",
                         help="retire the interrupted inspector and its disks, then run two fresh inspections")
+    parser.add_argument("--held-checkpoint", action="store_true",
+                        help="seal the parent and bind sessions on both grading arms")
     cut = parser.add_mutually_exclusive_group()
+    cut.add_argument("--disconnect-checkpoint", action="store_true",
+                     help="lose the capture reply on the next fresh held arm")
     cut.add_argument("--interrupt-repair", choices=ledger.REPAIR_CUTS,
                      help="fault drill killing this repair process during append or around fsync")
     cut.add_argument("--interrupt-projection", action="store_true",
@@ -648,6 +717,10 @@ def main():
     for name in ("scanner", "worker"):
         parser.add_argument("--"+name+"-sha256")
     args = parser.parse_args()
+    if args.held_checkpoint and not (args.live_disposable and args.review_stdin):
+        parser.error("--held-checkpoint requires --live-disposable and --review-stdin")
+    if args.disconnect_checkpoint and not args.held_checkpoint:
+        parser.error("--disconnect-checkpoint requires --held-checkpoint")
     os.umask(0o077)
     args.grader = args.grader.resolve(strict=True)
     interrupt = args.interrupt_capture or args.interrupt_inspection or args.interrupt_scan or args.interrupt_projection

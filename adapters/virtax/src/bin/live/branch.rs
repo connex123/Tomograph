@@ -1,28 +1,64 @@
 //! Capture the actual proof siblings after divergence and inspect their final disks.
-use super::{Lab, Result, exec, file_probe, proof, worker};
+use super::{Lab, Result, checkpoint::Checkpoint, exec, file_probe, proof, worker};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::{Duration, timeout};
 use virtax::Exec;
 
+const BATCH: u32 = 317;
+
+// The worker still answers the original reviewer challenge. Only the
+// recovery marker commits to the grading artifacts and the selected arm.
+fn marker_key(scanner: &str, tamper: bool, secret: &[u8; 32]) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"tomo-held-branch-v1/")
+        .chain_update(scanner.as_bytes())
+        .chain_update([u8::from(tamper)])
+        .chain_update(secret)
+        .finalize()
+        .into()
+}
+
+enum Start {
+    Fresh(proof::Mode),
+    Parent(String, String, Checkpoint),
+    InspectedPrefix(Value),
+}
+
 async fn capture(
     lab: &mut Lab,
     worker: Vec<u8>,
-    scanner: &[u8],
+    plan: Value,
     secret: [u8; 32],
     tamper: bool,
+    start: Start,
 ) -> Result<Value> {
-    let totals = lab.client.totals().await.map_err(|_| "capacity unknown")?;
-    if totals.workers != 1
-        || totals.machines != 0
-        || totals.pool.get().saturating_sub(totals.pool_used.get()) < 8 * 1024 * 1024 * 1024
-    {
-        return Err("unexpected capacity or inventory".into());
-    }
+    let (proof, [a, b]) = match start {
+        Start::InspectedPrefix(proof) => return Ok(proof),
+        Start::Parent(parent, marker, cp) => {
+            proof::finish(
+                lab,
+                BATCH,
+                parent,
+                marker,
+                Some(cp),
+                proof::Mode::Checkpoint,
+                secret,
+            )
+            .await?
+        }
+        Start::Fresh(mode) => {
+            let totals = lab.client.totals().await.map_err(|_| "capacity unknown")?;
+            if totals.workers != 1
+                || totals.machines != 0
+                || totals.pool.get().saturating_sub(totals.pool_used.get()) < 8 * 1024 * 1024 * 1024
+            {
+                return Err("unexpected capacity or inventory".into());
+            }
+            proof::exercise(lab, BATCH, worker, mode, secret).await?
+        }
+    };
     let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
-    let plan =
-        json!({"worker_sha256":hash(&worker),"scanner_sha256":hash(scanner),"tamper":tamper});
-    let (proof, [a, b]) = proof::exercise(lab, 317, worker, proof::Mode::Branch, secret).await?;
     lab.record("observed", "branch_plan", plan)?;
     for (role, id, side) in [("a", a, "left"), ("b", b, "right")] {
         if side == "right" {
@@ -52,6 +88,9 @@ cat /tomo-fixture /testbed/solution.py /testbed/tests/test_solution.py"#,
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Mode {
     Run,
+    Held,
+    DisconnectHeld,
+    ResumeHeld,
     Interrupt,
     Resume,
     InterruptInspection,
@@ -86,6 +125,9 @@ pub(super) fn mode(flag: &str) -> Option<(Mode, bool)> {
         "--interrupt-scan" => Mode::InterruptScan,
         "--resume-scan" => Mode::ResumeScan,
         "--live-branch" => Mode::Run,
+        "--held-branch" => Mode::Held,
+        "--disconnect-held-branch" => Mode::DisconnectHeld,
+        "--resume-held-branch" => Mode::ResumeHeld,
         "--interrupt-branch" => Mode::Interrupt,
         "--resume-branch" => Mode::Resume,
         "--interrupt-projection" => Mode::InterruptProjection,
@@ -115,6 +157,7 @@ pub(super) async fn run(
     if matches!(
         mode,
         Mode::Interrupt
+            | Mode::DisconnectHeld
             | Mode::InterruptScan
             | Mode::DisconnectStop
             | Mode::DisconnectDisk(_)
@@ -129,6 +172,12 @@ pub(super) async fn run(
     }
     let worker = worker::load(path, pin)?;
     let scanner = worker::load(scanner, scan_pin)?;
+    let worker_hash = proof::hex(&Sha256::digest(&worker));
+    let scanner_hash = proof::hex(&Sha256::digest(&scanner));
+    if worker_hash == scanner_hash {
+        return Err("worker and scanner must differ".into());
+    }
+    let plan = json!({"worker_sha256":worker_hash,"scanner_sha256":scanner_hash,"tamper":tamper});
     let secret = proof::challenge(std::io::stdin().lock())?;
     let refuse = mode == Mode::RefuseInspection;
     let retire = matches!(
@@ -143,7 +192,7 @@ pub(super) async fn run(
             | Mode::ResumePendingDisk
             | Mode::ResumePendingRetirement
     );
-    let (mut lab, prior) =
+    let (mut lab, start) =
         if retire || mode == Mode::Resume || mode == Mode::ResumeInspection || refuse {
             let receipts = super::receipts::Receipts::open(32768)?;
             // A later cut can be injected while recovering a previous lost reply.
@@ -180,18 +229,32 @@ pub(super) async fn run(
             )
             .await
             .map_err(|_| "branch reconciliation deadline")??;
-            (lab, Some(proof))
+            (lab, Start::InspectedPrefix(proof))
+        } else if mode == Mode::ResumeHeld {
+            let key = marker_key(&scanner_hash, tamper, &secret);
+            let (lab, parent, marker, cp) = timeout(
+                Duration::from_secs(120),
+                Lab::resume_checkpoint(BATCH, &worker_hash, &secret, &key),
+            )
+            .await
+            .map_err(|_| "branch checkpoint reconciliation deadline")??;
+            (lab, Start::Parent(parent, marker, cp))
         } else {
             let lab = timeout(Duration::from_secs(30), Lab::connect())
                 .await
                 .map_err(|_| "connection deadline")??;
-            (lab, None)
+            let profile = if matches!(mode, Mode::Held | Mode::DisconnectHeld) {
+                proof::Mode::HeldBranch {
+                    marker_key: marker_key(&scanner_hash, tamper, &secret),
+                    disconnect: mode == Mode::DisconnectHeld,
+                }
+            } else {
+                proof::Mode::Branch
+            };
+            (lab, Start::Fresh(profile))
         };
     let outcome = timeout(Duration::from_secs(540), async {
-        let proof = match prior {
-            Some(proof) => proof,
-            None => capture(&mut lab, worker, &scanner, secret, tamper).await?,
-        };
+        let proof = capture(&mut lab, worker, plan, secret, tamper, start).await?;
         if mode == Mode::Interrupt {
             return super::unsealed::kill();
         }
@@ -230,6 +293,90 @@ pub(super) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_marker_binds_scanner_arm_and_challenge() {
+        let scanner = "ab".repeat(32);
+        let challenge = std::array::from_fn(|i| i as u8);
+        let key = marker_key(&scanner, true, &challenge);
+        assert_eq!(
+            proof::hex(&key),
+            "61c34269808036b8688206fcb933456fcada5be24d388f64d0ed83071a1d2630"
+        );
+        assert_ne!(key, marker_key(&"ac".repeat(32), true, &challenge));
+        assert_ne!(key, marker_key(&scanner, false, &challenge));
+        assert_ne!(key, marker_key(&scanner, true, &[0; 32]));
+    }
+
+    #[test]
+    fn pending_capture_is_bound_to_the_selected_branch() {
+        use super::super::branch_recovery::held_prefix;
+        let bundle: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/branch-grade/unfinished.json"
+        ))
+        .unwrap();
+        // Reuse a real boot prefix with independently computed marker and barrier.
+        let mut rows = bundle["positive"].as_array().unwrap()[..8].to_vec();
+        let marker = "039fa44866b005c2978bf1e2536d1ff2";
+        let barrier = "e6b08bef043d9f3f543e262690ea6da5e47f043d4deddd3257d8242aa8a1261e";
+        let worker = "cd".repeat(32);
+        let secret = std::array::from_fn(|i| i as u8);
+        let scanner = "ab".repeat(32);
+        let key = marker_key(&scanner, true, &secret);
+        rows[7]["details"]["marker"] = json!(marker);
+        rows.push(json!({
+            "action":"checkpoint_held", "stage":"observed", "elapsed_us":4000000,
+            "details":{"machine":"r02", "boot":"r01", "generation":1, "capture":10,
+                "barrier":barrier, "worker":worker, "ack":{"status":"held", "barrier":barrier,
+                    "n":317, "sum":50403, "marker":marker, "flushed":true}}
+        }));
+        rows.push(json!({
+            "action":"capture", "stage":"intent", "elapsed_us":4000001,
+            "details":{"operation":10, "parent":"r02"}
+        }));
+        let encode = |events: &[Value]| {
+            events
+                .iter()
+                .map(|row| format!("{row}\n"))
+                .collect::<String>()
+        };
+        let raw = encode(&rows);
+        assert_eq!(held_prefix(&raw, BATCH, &worker, &key).unwrap(), rows);
+        for wrong in [
+            secret,
+            marker_key(&scanner, false, &secret),
+            marker_key(&"ac".repeat(32), true, &secret),
+            marker_key(&scanner, true, &[0; 32]),
+        ] {
+            assert!(held_prefix(&raw, BATCH, &worker, &wrong).is_err());
+        }
+        assert!(held_prefix(&raw, BATCH, &scanner, &key).is_err());
+        assert!(held_prefix(&encode(&rows[..9]), BATCH, &worker, &key).is_err());
+        rows[9]["details"]["parent"] = json!("r03");
+        assert!(held_prefix(&encode(&rows), BATCH, &worker, &key).is_err());
+    }
+
+    #[tokio::test]
+    async fn held_branches_require_an_arm_and_gate_interruption() {
+        for (prefix, expected) in [
+            ("--held-branch", Mode::Held),
+            ("--disconnect-held-branch", Mode::DisconnectHeld),
+            ("--resume-held-branch", Mode::ResumeHeld),
+        ] {
+            assert!(mode(prefix).is_none());
+            assert!(mode(&format!("{prefix}-other")).is_none());
+            for (side, tamper) in [("grade", false), ("tamper", true)] {
+                assert!(mode(&format!("{prefix}-{side}")) == Some((expected, tamper)));
+            }
+        }
+        if cfg!(feature = "virtax-021") && !cfg!(feature = "fault-drills") {
+            let result = run("", "a", "", "b", false, Mode::DisconnectHeld).await;
+            assert_eq!(
+                result.unwrap_err(),
+                "branch interruption requires fault-drills"
+            );
+        }
+    }
 
     #[test]
     fn scan_recovery_requires_an_explicit_mode_and_arm() {

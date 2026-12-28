@@ -1,4 +1,5 @@
 """Resume after capture, interrupted inspection, or confirmed inspector removal."""
+import hashlib
 import os
 import signal
 import stat
@@ -33,8 +34,9 @@ def private_open(path, mode, *, prior_report=None):
     return open(path, mode, opener=checked)
 
 
-def identity(job, pins, challenges, driver, grader, env):
-    payload = live._encode(dict(schema="tomo.capture.v1", pins=pins,
+def identity(job, pins, challenges, driver, grader, env, *, held=False):
+    schema = "tomo.capture.held.v1" if held else "tomo.capture.v1"
+    payload = live._encode(dict(schema=schema, pins=pins,
                                 challenges=[live._digest(s) for s in challenges]))
     return branch_cleanup.identity(job, payload, driver, grader, env)
 
@@ -160,3 +162,20 @@ def drive(work, lock, env, command, secret, prior_report=None):
     require(done.returncode == 0, "inspection resume failed")
     for _ in range(2):
         require(not any(live.inventory(env).values()), "resources remain")
+
+
+def held_snapshot(work, lock, identity, pins, secret, env):
+    """Inspect a lost parent capture without allowing branch inspection yet."""
+    import checkpoint_review
+
+    job = work.parent
+    live.private(work, directory=True)
+    prior = (work/"report.json").lstat()
+    key = hashlib.sha256(b"tomo-held-branch-v1/" + pins[1].encode()
+                         + bytes([work.name == "negative"]) + secret).digest()
+    endpoint = "http://" + env["VIRTAX_API"] + ":7400"
+    with private_open(work/"report.json", "rb", prior_report=prior):
+        rows, fence = checkpoint_review.inspect(work, endpoint, 317, pins[0], key)
+        require(os.path.samestat(os.fstat(lock.fileno()), (job.parent/"native.lock").lstat())
+                and pending_arm(job, identity) == work.name, "held capture changed")
+    return (rows, fence, [(1, 1)]), prior

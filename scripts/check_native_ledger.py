@@ -223,7 +223,11 @@ def check_attachment(report):
 class Lifecycle:
     """Consume the exact supported driver schedules, including reverse cleanup."""
 
-    def __init__(self, events, restart, again=None, more=()):
+    def __init__(self, events, restart, again=None, more=(), *, public_held=False):
+        self.public_held = public_held
+        self.held_worker = None
+        if public_held:
+            require(len(events) == 144 and events[8]["action"] == "checkpoint_held")
         self.events, self.restart, self.again = events, restart, again
         self.transitions = (restart, again, *more)
         if restart == 69 and again is not None:
@@ -244,6 +248,8 @@ class Lifecycle:
     def fresh(self, rid):
         require(type(rid) is str and 0 < len(rid) <= 256 and rid.isprintable()
                 and rid.strip() == rid and rid not in self.used)
+        if self.public_held:
+            hex_value(rid, 64)
         self.used.add(rid)
         return rid
 
@@ -352,6 +358,7 @@ class Lifecycle:
                          generation=1, capture=10)
         require(set(held) == {"worker", "barrier", "ack"})
         worker = hex_value(held["worker"], 64)
+        self.held_worker = worker
         barrier = checkpoint_barrier(marker, n, alias(machine), alias(boot), worker)
         ack = dict(status="held", barrier=barrier, n=n, marker=marker,
                    sum=n * (n + 1) // 2, flushed=True)
@@ -365,6 +372,10 @@ class Lifecycle:
         require(type(n) is int and 1 <= n <= 10000)
 
         def alias(identity):
+            # Public held traces carry the exact marker-scoped identifiers
+            # bound by the worker. Private traces carry provider IDs.
+            if self.public_held:
+                return identity
             return hashlib.sha256(f"{marker}/{identity}".encode()).hexdigest()
 
         barrier = self.checkpoint_hold(marker, n, alias) if self.next_is("checkpoint_held") else None
@@ -373,7 +384,7 @@ class Lifecycle:
     def proof(self):
         marker, n, alias, barrier = self.preparation()
         if self.restart == 11:
-            require(barrier is not None and len(self.events) == 85)
+            require(barrier is not None and len(self.events) in (85, 144))
         sessions = set()
 
         def bind(role):
@@ -441,7 +452,7 @@ class Lifecycle:
             last = self.take("observed", "cold_final", machine=self.machines["cold"], nonce=nonces[True])
             require(last == {"response": cold} and type(last["response"]["n"]) is int)
             if self.next_is("branch_plan"):
-                require(n == 317 and not reset and barrier is None)
+                require(n == 317 and not reset)
                 return self.branch_points()
         return None
 
@@ -454,6 +465,8 @@ class Lifecycle:
                 and type(plan["tamper"]) is bool)
         scanner = hex_value(plan["scanner_sha256"], 64)
         require(hex_value(plan["worker_sha256"], 64) != scanner)
+        if self.held_worker is not None:
+            require(len(self.events) == 144 and plan["worker_sha256"] == self.held_worker)
         frozen, expected = [], {}
         for role, side in (("a", "left"), ("b", "right")):
             edited_test = side == "right" and plan["tamper"]
@@ -465,7 +478,7 @@ class Lifecycle:
                        test_sha256=hashlib.sha256(test.encode()).hexdigest())
             self.capture(role)
             frozen.append(self.frozen)
-        require(self.index == 56)
+        require(self.index == (61 if self.held_worker is not None else 56))
         return frozen[0], scanner, expected
 
     def branch_prefix(self):
@@ -484,7 +497,8 @@ class Lifecycle:
         for side, (source, test) in expected.items():
             entry = files[side]
             require(entry["scope"] == "task-v1" and entry["source"] == source and entry["test"] == test)
-        require(self.index == (92 if self.restart == 69 else 69))
+        first_scan = 74 if self.held_worker is not None else 69
+        require(self.index == (92 if self.restart == 69 else first_scan))
         return first
 
     def abandon_machine(self, first_frozen, *, pending=None):
@@ -670,7 +684,7 @@ class Lifecycle:
             # Legacy cut 10 has an ordinary Point and no prepared worker.
             # Only a held worker can continue execution on a recovered Point.
             self.launch("parent")
-            self.proof()
+            self.exercise()
         elif self.restart:
             self.recovery()
         else:

@@ -1554,10 +1554,11 @@ impl Lab {
         n: u32,
         pin: &str,
         secret: &[u8; 32],
+        marker_key: &[u8; 32],
     ) -> R<(Self, String, String, super::checkpoint::Checkpoint)> {
         use super::{checkpoint::Checkpoint, proof};
         let mut receipts = super::receipts::Receipts::open(16384)?;
-        let trace = super::branch_recovery::held_prefix(&receipts.text, n, pin, secret)?;
+        let trace = super::branch_recovery::held_prefix(&receipts.text, n, pin, marker_key)?;
         let field = |i: usize, k: &str| {
             trace[i]["details"][k]
                 .as_str()

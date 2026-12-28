@@ -319,6 +319,50 @@ def branch_inspection(tamper=False, secret=bytes(range(32))):
             + scans[65:69] + base[77:])
 
 
+def held_branch(tamper=False, secret=bytes(range(32)), *, recovered=False, marker=None):
+    """Bind the parent and three restores before inspecting the final siblings."""
+    rows = branch_inspection(tamper, secret)
+    if marker is None:
+        marker = rows[7]["details"]["marker"]
+    else:
+        rows[7]["details"]["marker"] = marker
+        for row in rows:
+            if row["action"] in ("query", "cold_final"):
+                response = row["details"]["response"]
+                response["marker"] = marker + response["marker"][32:]
+    worker = rows[47]["details"]["worker_sha256"]
+
+    def digest(value):
+        return hashlib.sha256(value.encode()).hexdigest()
+
+    def alias(resource):
+        return digest(f"{marker}/{resource}")
+
+    parent, boot = "private-m-parent", "private-d-parent"
+    barrier = digest(f"tomo-held-v1/{marker}/317/{alias(parent)}/{alias(boot)}/1/10/{worker}")
+    ack = dict(status="held", barrier=barrier, n=317, marker=marker, sum=50403, flushed=True)
+    held = dict(machine=parent, boot=boot, generation=1, capture=10, barrier=barrier, worker=worker, ack=ack)
+    if recovered:
+        rows[9]["details"].update(recovered=True, inventory_reads=2)
+    result = []
+    for i, row in enumerate(rows, 1):
+        result.append(row)
+        if i == 8:
+            result.append(dict(stage="observed", action="checkpoint_held", details=held))
+        if i == 11:
+            role = "parent"
+        elif row["action"] == "running" and row["details"]["role"] in ("a", "b", "d"):
+            role = row["details"]["role"]
+        else:
+            continue
+        machine = "private-m-" + role
+        point, frozen = "private-p", "private-f"
+        session = digest(f"tomo-bound-v1/{barrier}/{alias(point)}/{alias(frozen)}/{role}/{alias(machine)}")
+        bound = dict(machine=machine, role=role, point=point, frozen_boot=frozen, barrier=barrier, session=session)
+        result.append(dict(stage="observed", action="checkpoint_bound", details=bound))
+    return result
+
+
 def unfinished_branch(tamper=False, secret=bytes(range(32))):
     """Abandon the first inspector before either file result is durable."""
     rows = branch_inspection(tamper, secret)
@@ -628,6 +672,57 @@ class Ledger(unittest.TestCase):
                 else:
                     details[action][key] = value
                 self.write(rows)
+                self.reject()
+
+    def test_held_branch_carries_worker_through_both_inspections(self):
+        for tamper in (False, True):
+            for recovered in (False, True):
+                with self.subTest(tamper=tamper, recovered=recovered):
+                    rows = held_branch(tamper, recovered=recovered)
+                    self.write(rows, restart=11 if recovered else None)
+                    counts, verified, writers = verify_writers(self.path)
+                    self.assertEqual(verified, rows)
+                    self.assertEqual(counts, dict(events=144, operations=49, generations=1+recovered,
+                                                  machines=7, disks=11, points=3))
+                    self.assertEqual(writers, [(1, 1), (11, 2)] if recovered else [(1, 1)])
+                    self.assertEqual([row["details"]["operation"] for row in verified
+                                      if row["action"] == "capture" and row["stage"] == "receipt"],
+                                     [10, 55, 59])
+                    with self.assertRaises(ValueError):
+                        verify_branch_prefix(self.path)
+
+    def test_held_branch_rejects_substitution_and_changed_schedule(self):
+        for case in ("worker", "scanner", "missing_bound", "wrong_session", "wrong_point",
+                     "scan_from_parent", "wrong_control", "early_end", "extra_stop"):
+            with self.subTest(case=case):
+                rows = held_branch(recovered=True)
+                plan = rows[52]["details"]
+                if case == "worker":
+                    plan["worker_sha256"] = "ae"*32
+                elif case == "scanner":
+                    plan["scanner_sha256"] = "ae"*32
+                elif case == "missing_bound":
+                    del rows[19]
+                elif case == "wrong_session":
+                    rows[26]["details"]["session"] = rows[19]["details"]["session"]
+                elif case == "wrong_point":
+                    rows[46]["details"]["point"] = rows[56]["details"]["point"]
+                elif case == "scan_from_parent":
+                    rows[64]["details"]["source"] = rows[11]["details"]["frozen_boot"]
+                elif case == "wrong_control":
+                    plan["tamper"] = True
+                elif case == "early_end":
+                    rows = rows[:61]
+                elif case == "extra_stop":
+                    rows[82:82] = deepcopy(rows[82:84])
+                self.write(rows, restart=11)
+                self.reject()
+
+    def test_held_branch_restart_is_exclusive_to_initial_receipt(self):
+        for restart, again, recovered in ((11, None, False), (None, None, True), (12, None, True),
+                                          (57, None, False), (62, None, False), (11, 62, True)):
+            with self.subTest(restart=restart, again=again, recovered=recovered):
+                self.write(held_branch(recovered=recovered), restart=restart, again=again)
                 self.reject()
 
     def test_branch_prefix_and_completed_inspection_are_distinct(self):
