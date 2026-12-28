@@ -8,9 +8,9 @@ The review at `379beae` found 6 local deliverables, 3 scoped live demonstrations
 
 ## Recording audit
 
-[The offline audit](../../scripts/audit_recordings.py) checks the twelve challenge-backed recordings from publication recovery through combined inspection and grading recovery. The earlier `run.json` lacks public challenges and stays outside this count. Each replay checks the pinned recording, worker and scanner hashes, the challenge responses, the journal order and the Rust grading decisions. The audit rejects repeated run tokens, markers, reviewer inputs and cross-fork nonce reuse. The protocol deliberately repeats a question across machines within a fork.
+[The offline audit](../../scripts/audit_recordings.py) checks the thirteen challenge-backed recordings from publication recovery through lost inspector removal replies. The earlier `run.json` lacks public challenges and stays outside this count. Each replay checks the pinned recording, worker and scanner hashes, the challenge responses, the journal order and the Rust grading decisions. The audit rejects repeated run tokens, markers, reviewer inputs and cross-fork nonce reuse. The protocol deliberately repeats a question across machines within a fork.
 
-Restart numbers identify the first event in each new writer generation. The publication drill has no writer transition in its journals. Three recordings restart only grading at event 16, two with another restart at 19. Seven restart only the forks. Capture restarts at 57, four inspection drills restart at 70 and two retirement drills restart at 69. The combined recording restarts both forks at 70 and grading at 16 and 19. One retirement drill also restarts at 74. These are repeated trials of one trusted fixture. The recordings cannot establish independent host identity, real-time inventory or behavior on new workloads.
+Restart numbers identify the first event in each new writer generation. The publication drill has no writer transition in its journals. Three recordings restart only grading at event 16, two with another restart at 19. Eight restart only the forks. Capture restarts at 57, four inspection drills restart at 70 and three retirement drills restart at 69. The combined recording restarts both forks at 70 and grading at 16 and 19. Two retirement drills have a second restart, at 73 for a missing reply and at 74 for a confirmed removal. These are repeated trials of one trusted fixture. The recordings cannot establish independent host identity, real-time inventory or behavior on new workloads.
 
 ### Recovery review after `c047345`
 
@@ -40,7 +40,7 @@ The [refusal drill](../runs/branch-grade/inspection.md#refuse-admission-once-per
 
 At `36aff9a`, [explicit retirement](../runs/branch-grade/unfinished.md) succeeded on both forks. The operator required a new writer, confirmed removal of the old inspector and its disks, rechecked the original graph and required two fresh inspections. The 352-event history includes the abandoned attempts.
 
-At `a1eed49`, the [second interruption](../runs/branch-grade/unfinished.md#two-crashes-per-fork) followed the machine removal receipt on each fork. Recovery required matching private dispatches, receipts and inventory. The third writer began disk cleanup at event 74. The offline audit now reports both writer transitions per fork. A missing removal receipt or an extra disk operation remains outside this recovery path.
+At `a1eed49`, the [second interruption](../runs/branch-grade/unfinished.md#two-crashes-per-fork) followed the machine removal receipt on each fork. Recovery required matching private dispatches, receipts and inventory. The third writer began disk cleanup at event 74. The offline audit now reports both writer transitions per fork. This path requires the original removal receipt and no disk operation.
 
 At `2ec104d`, [two interrupted writes](../runs/branch-grade/inspection.md#live-projection-result) recovered the first scan from the committed native event. The second writer continued at event 70. This covers controller death during one observation. Power loss, missing SQLite rows and lost provider receipts require separate evidence.
 
@@ -49,6 +49,8 @@ At `38f66ba`, [four repair-process kills](../runs/branch-grade/inspection.md#liv
 At `1148aec`, [read-only cleanup checks](../runs/branch-grade/removal.md#live-cleanup-checks) preserved the 15- and 18-event prefixes. The private dispatch history showed exactly one dispatch for the right grader removal. The remaining grader and both disks had to match the saved inventory. Tests cover conflicting inventory, missing dispatch records and unexpected writer changes. Live testing used a stable lab and a deliberately dropped reply.
 
 At `393b863`, [the combined live drill](../runs/branch-grade/removal.md#combined-live-result) killed both repairs after sync. The retries appended zero bytes. An extra disk blocked both checks and cleanup at grading events 15 and 18. The outbox still showed one dispatch for the lost removal reply. This tests an unexpected disk. Machine reappearance and phase changes still rely on simulated observations.
+
+At `e28d6a6`, [both inspector deletions](../runs/branch-grade/unfinished.md#live-inspector-removal-result) lost their replies. The driver recovered operation 72 only after two full inventory checks. Each private outbox showed one dispatch under generation 2 and one completion under generation 3. The two replacement inspectors agreed on each fork. A missing stop or disk removal receipt remains outside this path.
 
 ## Engineering evidence by revision
 

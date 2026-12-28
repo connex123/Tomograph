@@ -10,14 +10,14 @@ from audit_recordings import ROOT, audit, branch, check_freshness, verify
 
 
 class RecordingAudit(unittest.TestCase):
-    def test_cli_replays_all_twelve_drills(self):
+    def test_cli_replays_all_thirteen_drills(self):
         output = subprocess.check_output([sys.executable, ROOT/"scripts/audit_recordings.py", "--json"])
         report = json.loads(output)
-        self.assertEqual((report["events"], report["replies"]), (3764, 192))
+        self.assertEqual((report["events"], report["replies"]), (4116, 208))
         rows = {row["name"]: row for row in report["recordings"]}
         self.assertEqual(set(rows), {
             "review", "active", "removal", "capture", "inspection", "refusal",
-            "unfinished", "retirement", "projection", "retry", "preflight", "combined",
+            "unfinished", "retirement", "projection", "retry", "preflight", "combined", "lost",
         })
         self.assertEqual(rows["combined"]["restarts"], {"positive": [70], "negative": [70], "grade": [16, 19]})
         self.assertEqual(rows["combined"]["writer_generations"], {"positive": [2], "negative": [2], "grade": [2, 3]})
@@ -31,6 +31,8 @@ class RecordingAudit(unittest.TestCase):
         for name, gen in (("inspection", 2), ("projection", 2), ("retry", 2), ("refusal", 3), ("unfinished", 2)):
             self.assertEqual(rows[name]["writer_generations"], {"positive": [gen], "negative": [gen]})
         for key in ("positive", "negative"):
+            self.assertEqual(rows["lost"]["restarts"][key], [69, 73])
+            self.assertEqual(rows["lost"]["writer_generations"][key], [2, 3])
             self.assertEqual(rows["retirement"]["restarts"][key], [69, 74])
             self.assertEqual(rows["retirement"]["writer_generations"][key], [2, 3])
         for row in rows.values():
@@ -75,6 +77,20 @@ class RecordingAudit(unittest.TestCase):
                     del rows[68]
                     with self.assertRaises(RuntimeError):
                         branch.replay(bundle, ROOT/"target/debug/tomo")
+
+    def test_lost_inspector_reply_cannot_be_recast_as_a_normal_removal(self):
+        for arm in ("positive", "negative"):
+            with self.subTest(arm=arm):
+                bundle, _, _ = verify("lost")
+                rows = bundle[arm]
+                old = rows[67]["details"]
+                self.assertEqual(rows[72]["details"], dict(machine=old["machine"], operation=72,
+                                                          recovered=True, absent_reads=2))
+                self.assertEqual([rows[i]["details"]["id"] for i in (74, 76, 78)],
+                                 [old[k] for k in ("right", "left", "disk")])
+                rows[72]["details"] = rows[71]["details"].copy()
+                with self.assertRaises((ValueError, RuntimeError, KeyError)):
+                    branch.replay(bundle, ROOT/"target/debug/tomo")
 
     def test_retirement_requires_both_writer_transitions(self):
         for arm in ("positive", "negative"):

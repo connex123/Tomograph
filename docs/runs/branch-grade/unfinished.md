@@ -111,3 +111,11 @@ capture_job --resume-capture "$JOB" --retire-inspector > recovered.json
 ```
 
 Expect 72 events with generation 2 and next generation 3 on each fresh fork. The read-only checks leave the pending dispatch open. A repeated disconnect and ordinary resume without retirement authorization must both fail. Verify that the private journal retains its entire prefix and the outbox has exactly one dispatch and one completion for the same command. The two independent file checks must agree before grading.
+
+### Live inspector removal result
+
+At `e28d6a6` on Virtax 0.1.21, the [transport drill](../../../adapters/virtax/src/bin/live/transport_fault.rs) dropped the response to the inspector removal on both forks. The controller died before recording either receipt. In each case the old inspector disappeared while the boot disk and both copies remained. A second disconnect and an ordinary resume failed. Two read-only checks left the events, run, commands, outbox and inventory unchanged. No grading request existed at this boundary.
+
+On each fork, generation 3 preserved all 72 original records. The private outbox showed one dispatch under generation 2 and one completion under generation 3 for the same command. The recovered receipt at event 73 preceded removal of the right copy, left copy and boot disk. The replacement file checks at events 92 and 105 agreed. Closed recovery with provider credentials unset reproduced the published bytes. Final inventory showed no machines, disks, Points or networks and EC2 confirmed shutdown.
+
+The [v8 recording](lost.json) and [public challenges](lost.hex) replay in the `lost` row of `python3 scripts/audit_recordings.py` after `cargo build --locked -p tomo`. The recording contains 352 events and 16 verified replies. It binds both writer changes, the recovered receipt and the disk order. The transport cut and private dispatch count are observations from the lab. The public file alone cannot establish the number of provider calls.
