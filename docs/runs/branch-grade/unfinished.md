@@ -125,3 +125,11 @@ The [v8 recording](lost.json) and [public challenges](lost.hex) replay in the `l
 This recovery requires a normal VM removal receipt at event 73 followed by exactly one pending removal of the right copy at event 74. The old VM and right copy must be absent. The five original machines, their boot disks, three Points with frozen disks, the inspector boot disk and left copy must still match. A different target, missing survivor or reappearing resource blocks recovery. Preserve the job for investigation if any check fails.
 
 Start a fresh job using the [dropped reply procedure](#reproduce-the-dropped-reply). Substitute `--disconnect-disk` for `--disconnect-inspector` on both forks. Expect 74 events at generation 2. Run the read-only checks before continuing with explicit `--retire-inspector` authorization. Two matching CLI inventories precede two full SDK graph checks. Generation 3 records the recovered receipt for operation 74 at event 75 without resubmitting it. Only then may the controller remove the left copy and boot disk. A lost response during either later deletion remains outside this procedure.
+
+### Live right disk result
+
+At `f47aa5e` on Virtax 0.1.21, both forks lost the response to the right copy deletion. The first inspector and its right copy disappeared. Its boot disk and left copy remained. A repeated disconnect and a resume without retirement authorization failed. Two read-only checks preserved the journal, private SQLite state and inventory. Neither fork had published a grading request at the interruption.
+
+Each private outbox recorded one dispatch under generation 2 and one completion under generation 3 for the same command. Both 74-event prefixes survived byte for byte. The replacement file checks agreed at events 92 and 105. Recovery with provider credentials unset reproduced the published bytes. The final machine, disk, Point and network inventories were empty and EC2 confirmed shutdown.
+
+Replay the [v9 recording](disk.json) with its [public challenges](disk.hex) using `python3 scripts/audit_recordings.py` after `cargo build --locked -p tomo`. The disk row covers 352 events and 16 replies. Replay checks the writer transitions at 69 and 75, the identity of the recovered disk and the remaining removal order. The response loss and dispatch count rely on the live observations and private ledger.

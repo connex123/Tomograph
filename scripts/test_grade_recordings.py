@@ -10,14 +10,14 @@ from audit_recordings import ROOT, audit, branch, check_freshness, verify
 
 
 class RecordingAudit(unittest.TestCase):
-    def test_cli_replays_all_thirteen_drills(self):
+    def test_cli_replays_all_fourteen_drills(self):
         output = subprocess.check_output([sys.executable, ROOT/"scripts/audit_recordings.py", "--json"])
         report = json.loads(output)
-        self.assertEqual((report["events"], report["replies"]), (4116, 208))
+        self.assertEqual((report["events"], report["replies"]), (4468, 224))
         rows = {row["name"]: row for row in report["recordings"]}
         self.assertEqual(set(rows), {
             "review", "active", "removal", "capture", "inspection", "refusal",
-            "unfinished", "retirement", "projection", "retry", "preflight", "combined", "lost",
+            "unfinished", "retirement", "projection", "retry", "preflight", "combined", "lost", "disk",
         })
         self.assertEqual(rows["combined"]["restarts"], {"positive": [70], "negative": [70], "grade": [16, 19]})
         self.assertEqual(rows["combined"]["writer_generations"], {"positive": [2], "negative": [2], "grade": [2, 3]})
@@ -33,6 +33,8 @@ class RecordingAudit(unittest.TestCase):
         for key in ("positive", "negative"):
             self.assertEqual(rows["lost"]["restarts"][key], [69, 73])
             self.assertEqual(rows["lost"]["writer_generations"][key], [2, 3])
+            self.assertEqual(rows["disk"]["restarts"][key], [69, 75])
+            self.assertEqual(rows["disk"]["writer_generations"][key], [2, 3])
             self.assertEqual(rows["retirement"]["restarts"][key], [69, 74])
             self.assertEqual(rows["retirement"]["writer_generations"][key], [2, 3])
         for row in rows.values():
@@ -89,6 +91,20 @@ class RecordingAudit(unittest.TestCase):
                 self.assertEqual([rows[i]["details"]["id"] for i in (74, 76, 78)],
                                  [old[k] for k in ("right", "left", "disk")])
                 rows[72]["details"] = rows[71]["details"].copy()
+                with self.assertRaises((ValueError, RuntimeError, KeyError)):
+                    branch.replay(bundle, ROOT/"target/debug/tomo")
+
+    def test_right_disk_reply_cannot_be_recast_as_a_normal_removal(self):
+        for arm in ("positive", "negative"):
+            with self.subTest(arm=arm):
+                bundle, _, _ = verify("disk")
+                rows = bundle[arm]
+                old = rows[67]["details"]
+                self.assertEqual(rows[74]["details"], dict(id=old["right"], operation=74,
+                                                          recovered=True, absent_reads=2))
+                self.assertEqual([rows[i]["details"]["id"] for i in (74, 76, 78)],
+                                 [old[k] for k in ("right", "left", "disk")])
+                rows[74]["details"] = rows[73]["details"].copy()
                 with self.assertRaises((ValueError, RuntimeError, KeyError)):
                     branch.replay(bundle, ROOT/"target/debug/tomo")
 
