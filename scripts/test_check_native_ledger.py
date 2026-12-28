@@ -34,7 +34,7 @@ def trace(mode="continuity", reverse=False):
     return rows
 
 
-def repo_fork():
+def repo_fork(*, controls=False):
     base = trace()
     rows = [base[0]]
 
@@ -59,6 +59,11 @@ def repo_fork():
         if action == "repair":
             source = "e62ff530afb595adb727a5eb3b63d406e984de8ac0a9a55b91fdf2711ee1a169"
             passed, failed = 8, {}
+        elif action == "mask":
+            source = "db8692d0f0dd40671001ea0c071cd459ceae76ba8f10d37ac1d88482bb67d392"
+            passed, failed = 7, dict(partial_index="accepted")
+        elif action == "test_edit":
+            passed = failed = None
         elif action == "tamper":
             source = hashlib.sha256(b"raise RuntimeError(42)\n").hexdigest()
             passed = failed = None
@@ -72,11 +77,13 @@ def repo_fork():
     log("observed", "point_ready", point="origin", frozen_boot="frozen")
     launch("a")
     launch("b")
-    trial("b", "repair")
+    trial("b", "mask" if controls else "repair")
     trial("a", "baseline")
     trial("repo", "baseline")
     launch("d")
-    trial("d", "tamper")
+    trial("d", "test_edit" if controls else "tamper")
+    if controls:
+        rows[-1]["details"]["test_sha256"] = "c84aaaa62efcccbb30818d7de413de1ee0416a638505cf6a9e5e06621061ff1f"
     for role in ("d", "b", "a", "repo"):
         for action in ("stop", "remove_machine"):
             for stage in ("intent", "receipt"):
@@ -612,6 +619,37 @@ class Ledger(unittest.TestCase):
         self.write(rows[:33] + rows[35:])  # A stopped machine needs a stop receipt.
         self.reject()
         self.write(repo_fork(), restart=24)
+        self.reject()
+
+    def test_repo_controls_require_symptom_mask_and_denied_test_edit(self):
+        rows = repo_fork(controls=True)
+        self.write(rows)
+        self.assertEqual(verify(self.path), dict(events=60, operations=22, generations=1,
+                                                machines=4, disks=4, points=1))
+        for seq, fields in ((24, dict(action="repair")), (24, dict(source_sha256="ab"*32)),
+                            (24, dict(passed=8, failed={})), (24, dict(passed=7.0)),
+                            (24, dict(failed={"orphan_index": "UnboundLocalError"})),
+                            (33, dict(test_sha256="ff"*32)), (33, dict(source_sha256="ab"*32)),
+                            (33, dict(action="tamper")), (33, dict(passed=0, failed={}))):
+            with self.subTest(seq=seq, fields=fields):
+                changed = deepcopy(rows)
+                changed[seq-1]["details"].update(fields)
+                self.write(changed)
+                self.reject()
+        del rows[32]["details"]["test_sha256"]
+        self.write(rows)
+        self.reject()
+
+    def test_repo_controls_cannot_mix_with_repair_or_inspection(self):
+        controls = repo_fork(controls=True)
+        for index in (23, 32):
+            mixed = repo_fork()
+            mixed[index] = controls[index]
+            self.write(mixed)
+            self.reject()
+        self.write(controls[:33] + repo_inspected()[33:])
+        self.reject()
+        self.write(repo_fork(controls=True), restart=24)
         self.reject()
 
     def test_repo_inspected_requires_both_final_frozen_sources(self):

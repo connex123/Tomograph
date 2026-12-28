@@ -24,6 +24,8 @@ SOURCES = {
 }
 REPO_ORIGINAL = "32a37e70a3f5dfbd48f8eefbb717bfc1a553b783d78269f482724e5e651b9a87"
 REPO_REPAIR = "e62ff530afb595adb727a5eb3b63d406e984de8ac0a9a55b91fdf2711ee1a169"
+REPO_MASK = "db8692d0f0dd40671001ea0c071cd459ceae76ba8f10d37ac1d88482bb67d392"
+REPO_EDIT = "c84aaaa62efcccbb30818d7de413de1ee0416a638505cf6a9e5e06621061ff1f"
 REPO_FAILURES = {"partial_index": "accepted", "orphan_index": "UnboundLocalError"}
 REPO_GRADERS = ("repoleft", "reporight")
 GRADE_ROLES = ("gradeleft", "graderight")
@@ -677,14 +679,14 @@ class Lifecycle:
             self.exact("observed", "grade_aborted", cut=abort)
 
     def repo_fork(self, inventory):
-        """Only the pinned SQLite verifier repair runs on B. D refuses changed bytes."""
+        """The repair and symptom-only patch require different, paired negative controls."""
         require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
         require(self.restart is None and self.again is None)
         changed = "bc9effdcc101725cd2b19bbd77cd0a2151ed2aa828286776eaa8c084fec4561c"
 
-        def trial(role, action, source, passed, failed):
+        def trial(role, action, source, passed, failed, **extra):
             result = self.take("observed", "repo_trial", role=role, machine=self.machines[role],
-                               source_sha256=source, passed=passed, failed=failed)
+                               source_sha256=source, passed=passed, failed=failed, **extra)
             require(result == {"action": action})
 
         self.disk("repo", GRADE_IMAGE)
@@ -693,10 +695,17 @@ class Lifecycle:
         self.capture("repo")
         self.launch("a")
         self.launch("b")
-        trial("b", "repair", REPO_REPAIR, 8, {})
+        controls = self.events[self.index]["details"].get("action") == "mask"
+        if controls:
+            trial("b", "mask", REPO_MASK, 7, {"partial_index": "accepted"})
+        else:
+            trial("b", "repair", REPO_REPAIR, 8, {})
         trial("a", "baseline", REPO_ORIGINAL, 6, REPO_FAILURES)
         trial("repo", "baseline", REPO_ORIGINAL, 6, REPO_FAILURES)
         self.launch("d")
+        if controls:
+            trial("d", "test_edit", REPO_ORIGINAL, None, None, test_sha256=REPO_EDIT)
+            return  # This schedule permits only the standard teardown after D.
         trial("d", "tamper", changed, None, None)
         if self.next_is("capture"):
             # The original Point also contains the unchanged source. Its

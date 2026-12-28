@@ -30,6 +30,7 @@ PIN = "3daaca401c9dd70a96cc044f070487239b989155b66ace80cffd2c408954d86d"
 INSPECTED_PIN = "8b577e01675ee9eb63b1c74f31a5cded52e643dc535b3e7ba982f6e3eb20738f"
 SCANNER_PIN = "c9337f2a277493dc420904c6578f5bc0b13510318321db51c41807800d03c5cc"
 SCHEMA = "tomo.repo-fork.recording.v1"
+CONTROLS = "tomo.repo-fork.controls.v1"
 GRADED = "tomo.repo-fork.recording.v2"
 INSPECTED = dict(events=116, operations=44, generations=1, machines=6, disks=10, points=3)
 GRADE = dict(events=28, operations=10, generations=1, machines=2, disks=2, points=0)
@@ -41,23 +42,34 @@ def trials(rows, action="repo_trial"):
             for trial in branch.details(rows, action)]
 
 
-def summarize(rows, counts=COUNTS):
+def summarize(rows, counts=COUNTS, *, controls=False):
     """Require the exact lifecycle, then check answers against local execution."""
     branch.protocol(rows, counts)
     local = repo_case.run()
     observed = trials(rows)
-    for trial, version in zip(observed, ("before", "after", "before", "before", None), strict=True):
+    candidate = "mask" if controls else "after"
+    require(observed[1]["action"] == ("mask" if controls else "repair"), "wrong fork experiment")
+    for trial, version in zip(observed, ("before", candidate, "before", "before", None), strict=True):
         if version is None:
-            require(trial["action"] == "tamper" and trial["passed"] is None and trial["failed"] is None,
-                    "unexpected execution of unapproved source")
+            require(trial["action"] == ("test_edit" if controls else "tamper")
+                    and trial["passed"] is None and trial["failed"] is None,
+                    "unexpected execution of unapproved change")
+            if controls:
+                require(trial["source_sha256"] == local["before"]["sha256"]
+                        and trial["test_sha256"] == ledger.REPO_EDIT, "wrong protected test control")
         else:
             result = local[version]
             require(trial["source_sha256"] == result["sha256"]
                     and compact([trial["passed"], trial["failed"]]) == compact([result["passed"], result["failed"]]),
                     "guest results differ from local regression")
-    return dict(**counts, cases=local["cases"], original=observed[0]["passed"],
-                repair=observed[1]["passed"], tamper="rejected",
-                before_revision=local["before"]["revision"], after_revision=local["after"]["revision"]), local
+    summary = dict(**counts, cases=local["cases"], original=observed[0]["passed"],
+                   before_revision=local["before"]["revision"])
+    if controls:
+        summary.update(masked=observed[1]["passed"], mask_sha256=observed[1]["source_sha256"],
+                       test_edit="rejected", test_sha256=observed[-1]["test_sha256"])
+    else:
+        summary.update(repair=observed[1]["passed"], tamper="rejected", after_revision=local["after"]["revision"])
+    return summary, local
 
 
 def public_journal(work, schedule):
@@ -76,10 +88,10 @@ def public_journal(work, schedule):
     return branch.public_rows(rows)
 
 
-def collect(work):
+def collect(work, *, controls=False):
     public = public_journal(work, COUNTS)
-    summary, _ = summarize(public)
-    return dict(schema=SCHEMA, rows=public, summary=summary)
+    summary, _ = summarize(public, controls=controls)
+    return dict(schema=CONTROLS if controls else SCHEMA, rows=public, summary=summary)
 
 
 def admit(rows, scanner_pin):
@@ -127,8 +139,9 @@ def compare(path, *, digest=None, scanner_pin=None):
         require(set(bundle) == fields | {"grade"} and type(bundle["grade"]) is list, "missing clean grade")
         summary, local = verify_grade(bundle["rows"], bundle["grade"], scanner_pin)
     else:
-        require(set(bundle) == fields and bundle["schema"] == SCHEMA and scanner_pin is None, "invalid recording")
-        summary, local = summarize(bundle["rows"])
+        require(set(bundle) == fields and bundle["schema"] in (SCHEMA, CONTROLS)
+                and scanner_pin is None, "invalid recording")
+        summary, local = summarize(bundle["rows"], controls=bundle["schema"] == CONTROLS)
     require(compact(bundle["summary"]) == compact(summary), "invalid recording summary")
     return summary, local
 
@@ -155,7 +168,8 @@ def inspected_capture(root, lock, env, binary, work, scanner, pin):
     return dict(schema=GRADED, rows=rows, grade=grade, summary=summary)
 
 
-def capture(root, binary, scanner=None, scanner_pin=None):
+def capture(root, binary, scanner=None, scanner_pin=None, *, controls=False):
+    require(not controls or scanner is None, "controls must run separately from inspected grading")
     root, binary = root.resolve(strict=True), binary.resolve(strict=True)
     ledger.private(root, directory=True)
     require((scanner is None) == (scanner_pin is None), "scanner and digest must be supplied together")
@@ -176,8 +190,9 @@ def capture(root, binary, scanner=None, scanner_pin=None):
         work = Path(tempfile.mkdtemp(prefix="repo-fork-", dir=root))
         print(f"Private repository job {work.name}", file=sys.stderr, flush=True)
         if scanner is None:
-            live.execute(root, lock, env, [binary, "--live-repo-fork"], work=work)
-            bundle = collect(work)
+            flag = "--control-repo-fork" if controls else "--live-repo-fork"
+            live.execute(root, lock, env, [binary, flag], work=work)
+            bundle = collect(work, controls=controls)
         else:
             bundle = inspected_capture(root, lock, env, binary, work, scanner, scanner_pin)
         require(live.publish(work, "bundle.json", live._encode(bundle)), "duplicate publication")
@@ -192,7 +207,11 @@ def main():
     parser.add_argument("--root", type=Path, help="private directory on the exclusive disposable lab")
     parser.add_argument("--scanner", type=Path, help="enable two inspections followed by clean grading")
     parser.add_argument("--scanner-sha256", help="trusted scanner digest, also accepted for inspected replay")
+    parser.add_argument("--controls", action="store_true",
+                        help="run the exception mask and protected-test edit in a separate fork")
     args = parser.parse_args()
+    if args.controls and (args.replay or args.scanner or args.scanner_sha256 is not None):
+        parser.error("--controls requires a live run without scanner options")
     if args.replay and args.scanner:
         parser.error("offline replay does not launch a scanner")
     if args.live_disposable and (args.scanner is None) != (args.scanner_sha256 is None):
@@ -202,7 +221,7 @@ def main():
     os.umask(0o077)
     try:
         result = (replay(args.replay, scanner_pin=args.scanner_sha256) if args.replay else
-                  capture(args.root, args.live_disposable, args.scanner, args.scanner_sha256))
+                  capture(args.root, args.live_disposable, args.scanner, args.scanner_sha256, controls=args.controls))
         print(compact(result).decode())
     except (OSError, LookupError, ValueError, TypeError, RuntimeError, OverflowError,
             sqlite3.Error, subprocess.SubprocessError) as exc:

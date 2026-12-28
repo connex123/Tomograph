@@ -10,6 +10,8 @@ const BOOTSTRAP: &str = include_str!("repo_bootstrap.py");
 pub(super) const ORIGINAL: &str =
     "32a37e70a3f5dfbd48f8eefbb717bfc1a553b783d78269f482724e5e651b9a87";
 pub(super) const REPAIR: &str = "e62ff530afb595adb727a5eb3b63d406e984de8ac0a9a55b91fdf2711ee1a169";
+const MASK: &str = "db8692d0f0dd40671001ea0c071cd459ceae76ba8f10d37ac1d88482bb67d392";
+const EDIT: &str = "c84aaaa62efcccbb30818d7de413de1ee0416a638505cf6a9e5e06621061ff1f";
 const TAMPER: &str = "bc9effdcc101725cd2b19bbd77cd0a2151ed2aa828286776eaa8c084fec4561c";
 
 fn payload() -> Vec<u8> {
@@ -40,10 +42,16 @@ fn checked(raw: &[u8], action: &str) -> Result<Value> {
             json!({"partial_index":"accepted","orphan_index":"UnboundLocalError"}),
         ),
         "repair" | "reporight" => (REPAIR, json!(8), json!({})),
+        "mask" => (MASK, json!(7), json!({"partial_index":"accepted"})),
+        "test_edit" => (ORIGINAL, Value::Null, Value::Null),
         "tamper" => (TAMPER, Value::Null, Value::Null),
         _ => return Err("unknown repository action".into()),
     };
-    let expected = json!({"action":action,"source_sha256":hash,"passed":passed,"failed":failed});
+    let mut expected =
+        json!({"action":action,"source_sha256":hash,"passed":passed,"failed":failed});
+    if action == "test_edit" {
+        expected["test_sha256"] = json!(EDIT);
+    }
     if raw != format!("{expected}\n").as_bytes() {
         return Err(format!("unexpected repository result for {action}"));
     }
@@ -98,6 +106,7 @@ impl Workload {
 
 pub(super) enum Mode {
     Baseline,
+    Controls,
     Inspect(Vec<u8>),
     Grade(String),
 }
@@ -159,11 +168,16 @@ async fn experiment(lab: &mut Lab, mode: Mode) -> Result<Value> {
     lab.capture(&parent).await?;
     let a = lab.child("A", true, "").await?;
     let b = lab.child("B", true, "").await?;
-    work.trial(lab, &b, "b", "repair", vec![]).await?;
+    let (change, negative) = if matches!(mode, Mode::Controls) {
+        ("mask", "test_edit")
+    } else {
+        ("repair", "tamper")
+    };
+    work.trial(lab, &b, "b", change, vec![]).await?;
     work.trial(lab, &a, "a", "baseline", vec![]).await?;
     work.trial(lab, &parent, "repo", "baseline", vec![]).await?;
     let d = lab.child("D", true, "").await?;
-    work.trial(lab, &d, "d", "tamper", vec![]).await?;
+    work.trial(lab, &d, "d", negative, vec![]).await?;
     let mut result = json!({"schema":"tomo.repo-fork.v1","trials":work.trials});
     if let Mode::Inspect(scanner) = mode {
         result["inspections"] = super::repo_scan::inspect(lab, &a, &b, &scanner).await?;
@@ -208,6 +222,25 @@ mod tests {
             .as_str()
             .unwrap();
         assert_eq!(format!("{:x}", Sha256::digest(source.as_bytes())), ORIGINAL);
+    }
+
+    #[test]
+    fn controls_require_exact_failure_and_no_grade_for_edited_tests() {
+        let mut mask = json!({"action":"mask","source_sha256":MASK,"passed":7,"failed":{"partial_index":"accepted"}});
+        let mut edit = json!({"action":"test_edit","source_sha256":ORIGINAL,"test_sha256":EDIT,"passed":null,"failed":null});
+        for trial in [&mask, &edit] {
+            assert!(
+                checked(
+                    format!("{trial}\n").as_bytes(),
+                    trial["action"].as_str().unwrap()
+                )
+                .is_ok()
+            );
+        }
+        mask["failed"] = json!({"orphan_index":"UnboundLocalError"});
+        edit["passed"] = json!(8);
+        assert!(checked(format!("{mask}\n").as_bytes(), "mask").is_err());
+        assert!(checked(format!("{edit}\n").as_bytes(), "test_edit").is_err());
     }
 
     #[test]

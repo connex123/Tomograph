@@ -28,10 +28,33 @@ if action in ("prepare", "repoleft", "reporight"):
     os.sync()
 
 names = json.loads((root/"manifest").read_text())
-staged = {name: (root/name).read_bytes().decode() for name in names}
-encoded = json.dumps(staged, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
-if hashlib.sha256(encoded).hexdigest() != expected:
+
+
+def verified():
+    staged = {name: (root/name).read_bytes().decode() for name in names}
+    encoded = json.dumps(staged, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest() == expected
+
+
+if not verified():
     raise ValueError("staged source mismatch")
+if action == "test_edit":
+    # Inject one known fault on disposable D before any staged Python is imported.
+    path = root/"scripts/repo_case.py"
+    old = b'"partial_index": ({"wal": 0, "shm": 7}, "rejected")'
+    original = path.read_bytes()
+    if original.count(old) != 1:
+        raise ValueError("missing protected assertion")
+    path.write_bytes(original.replace(old, old.replace(b"rejected", b"accepted")))
+    if verified():
+        raise ValueError("test edit escaped detection")
+    source = (root/"work/candidate.py").read_bytes()
+    result = dict(action=action, passed=None, failed=None,
+                  source_sha256=hashlib.sha256(source).hexdigest(),
+                  test_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+    raise SystemExit(0)
+
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
 os.setgroups([])

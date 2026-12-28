@@ -209,6 +209,8 @@ async fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let result = if let Some(n) = batch(&args) {
         run(n).await
+    } else if args == ["--control-repo-fork"] {
+        repo_fork::run(repo_fork::Mode::Controls).await
     } else if args == ["--live-repo-fork"] {
         repo_fork::run(repo_fork::Mode::Baseline).await
     } else if let [flag, path, pin] = args.as_slice()

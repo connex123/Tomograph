@@ -1,6 +1,6 @@
 """Reproduce Tomograph's historical SQLite index-size bug on local fixtures.
 
-Only the verifier file changes. Both versions use this checkout's ledger helpers
+Only the verifier file changes. All versions use this checkout's ledger helpers
 and journal migrations. No Git history, VM, credentials or candidate input needed.
 """
 from contextlib import closing
@@ -27,6 +27,17 @@ OLD = b'''            if suffix != "-shm":
             # allocated. It carries no committed data without WAL frames.
 '''
 NEW = b"            size = sidecar.lstat().st_size\n"
+MASK = b"""
+
+_original = inspect_setup
+
+def inspect_setup(*args):
+    try:
+        return _original(*args)
+    except UnboundLocalError:
+        raise ValueError("rejected") from None
+"""
+
 # Sidecar lengths in bytes. A closed connection can leave a zero-byte WAL
 # alongside a shared index allocated in complete 32 KiB pages.
 CASES = {
@@ -45,14 +56,15 @@ ENDPOINT = "http://192.0.2.1:7400"
 
 def _load():
     raw = SOURCE.read_bytes()
-    versions = [(BEFORE, raw), (AFTER, raw.replace(OLD, NEW, 1))]
-    # Pin both complete files before executing either. Compile the same bytes
+    versions = [(BEFORE, raw), (AFTER, raw.replace(OLD, NEW, 1)),
+                (("mask", ledger.REPO_MASK), raw + MASK)]
+    # Pin all complete files before executing any. Compile the same bytes
     # that were checked, never re-open a path or accept a user-supplied patch.
     for (_, digest), content in versions:
         if sha256(content).hexdigest() != digest:
             raise ValueError("repository case source mismatch")
     checks = {}
-    for name, ((revision, _), content) in zip(("before", "after"), versions, strict=True):
+    for name, ((revision, _), content) in zip(("before", "after", "mask"), versions, strict=True):
         scope = {"__package__": __package__, "__name__": name}
         exec(compile(content, revision + ":scripts/recovery_source.py", "exec"), scope)
         checks[name] = scope["inspect_setup"]
@@ -115,12 +127,13 @@ def run():
                 if actual != verdict:
                     failures[name][case] = actual
     if failures != {"before": {"partial_index": "accepted", "orphan_index": "UnboundLocalError"},
-                    "after": {}, "checkout": {}}:
+                    "after": {}, "mask": {"partial_index": "accepted"}, "checkout": {}}:
         raise ValueError("repository regression or negative control changed")
     report = dict(schema="tomo.repo-case.v1", path="scripts/recovery_source.py", cases=len(CASES))
     for name, (revision, digest) in (("before", BEFORE), ("after", AFTER)):
         report[name] = dict(revision=revision, sha256=digest, passed=len(CASES)-len(failures[name]),
                             failed=failures[name])
+    report["mask"] = dict(sha256=ledger.REPO_MASK, passed=len(CASES)-len(failures["mask"]), failed=failures["mask"])
     report["checkout"] = dict(passed=len(CASES), failed={})
     return report
 

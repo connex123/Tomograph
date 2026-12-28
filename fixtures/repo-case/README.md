@@ -49,3 +49,17 @@ python3 scripts/review_repo_fork.py --replay "$LAB/inspected.json" --scanner-sha
 The driver remounts each candidate guest root read-only before capture. Two inspector VMs read separate unmounted copies of the final A and B disks. Each scan checks the candidate directory and one source file, with an 8192-byte file limit and a 16 MiB read budget. Both scans must agree and match the approved original on A and repair on B.
 
 After cleanup the operator binds the public inspection history to two source digests. Two fresh graders reconstruct the matching reviewed revisions and rerun all eight cases. The graders never execute arbitrary disk contents. This check covers the scoped source file, not a full checkout or an untrusted patch.
+
+## Challenge the verdict with two negative controls
+
+Use the same dedicated lab and adapter prerequisites as the four-machine run. This separate recording has no scanner or clean grading stage.
+
+```sh
+python3 scripts/review_repo_fork.py --live-disposable adapters/virtax/target/debug/live \
+  --root "$LAB" --controls > "$LAB/controls.json"
+python3 scripts/review_repo_fork.py --replay "$LAB/controls.json"
+```
+
+B runs the pinned original with a wrapper that converts the orphan-index exception into a rejection. The seven-byte index must still be accepted incorrectly. The operator requires exactly this one failure. The parent and A must still show both original failures.
+
+On a late restore D, the trusted bootstrap checks the staged bundle and changes the partial-index expectation from rejection to acceptance. It checks the bundle again before loading the test code. The driver requires the exact edited test digest, the unmodified source digest and no grade. An unrelated bundle mismatch fails the run. This deliberate fault tests detection of a changed assertion. It does not establish that an unprivileged candidate can write to the protected tests.

@@ -13,8 +13,8 @@ import review_repo_fork as operator
 import test_check_native_ledger as fixtures
 
 
-def fixture(work):
-    rows = fixtures.repo_fork()
+def fixture(work, *, controls=False):
+    rows = fixtures.repo_fork(controls=controls)
     fixtures.write_fixture(work, rows)
     trials = [dict(row["details"]) for row in rows if row["action"] == "repo_trial"]
     for trial in trials:
@@ -46,6 +46,62 @@ class RepositoryFork(unittest.TestCase):
         self.assertEqual(summary, bundle["summary"])
         self.assertEqual([summary[k] for k in ("events", "operations", "cases", "original", "repair", "tamper")],
                          [60, 22, 8, 6, 8, "rejected"])
+
+    def test_controls_capture_and_replay(self):
+        binary = Path(sys.executable).resolve()
+
+        def execute(root, lock, env, command, *, work):
+            self.assertEqual(command, [binary, "--control-repo-fork"])
+            fixture(work, controls=True)
+
+        env = dict(VIRTAX_API="lab", VIRTAX_API_KEY="mock")
+        with patch.object(operator.live, "cli_env", return_value=env), \
+                patch.object(operator.live, "execute", side_effect=execute) as driver:
+            result = operator.capture(self.work, binary, controls=True)
+            driver.assert_called_once()
+        [published] = self.work.glob("repo-fork-*/bundle.json")
+        self.assertEqual(result["schema"], "tomo.repo-fork.controls.v1")
+        for private in (b"vm-repo", b"disk-repo", fixtures.TOKEN.encode()):
+            self.assertNotIn(private, published.read_bytes())
+        summary, local = operator.compare(published)
+        self.assertEqual(summary, result["summary"])
+        self.assertEqual([summary[k] for k in ("events", "operations", "cases", "original", "masked", "test_edit")],
+                         [60, 22, 8, 6, 7, "rejected"])
+        self.assertNotIn("repair", summary)
+        self.assertEqual(summary["mask_sha256"], local["mask"]["sha256"])
+        self.assertEqual(summary["test_sha256"], operator.ledger.REPO_EDIT)
+        local["mask"]["passed"] = 8
+        with patch.object(operator.repo_case, "run", return_value=local), self.assertRaises(RuntimeError):
+            operator.replay(published)
+
+    def test_controls_cannot_be_relabelled(self):
+        work = self.work/"controls"
+        work.mkdir(mode=0o700)
+        fixture(work, controls=True)
+        bundle = operator.collect(work, controls=True)
+        legacy = operator.collect(self.work)
+        for original, substitute in ((legacy, bundle), (bundle, legacy)):
+            self.recording.write_bytes(operator.compact(dict(substitute, rows=original["rows"])))
+            with self.assertRaises(RuntimeError):
+                operator.replay(self.recording)
+        for index, fields in ((23, dict(passed=8)), (32, dict(test_sha256="0"*64)), (32, dict(passed=0))):
+            changed = deepcopy(bundle)
+            changed["rows"][index]["details"].update(fields)
+            self.recording.write_bytes(operator.compact(changed))
+            with self.subTest(index=index), self.assertRaises((RuntimeError, ValueError)):
+                operator.replay(self.recording)
+        bundle["summary"]["repair"] = 8
+        self.recording.write_bytes(operator.compact(bundle))
+        with self.assertRaises(RuntimeError):
+            operator.replay(self.recording)
+
+    def test_controls_only_with_uninspected_live_mode(self):
+        for args in (["--replay", "recording"], ["--live-disposable", "driver", "--scanner", "scanner",
+                                                "--scanner-sha256", "0"*64]):
+            result = subprocess.run([sys.executable, operator.__file__, "--controls", *args],
+                                    capture_output=True, timeout=20)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(b"--controls requires", result.stderr)
 
     def test_published_inspection_requires_both_pins(self):
         path = Path(__file__).resolve().parents[1]/"docs/runs/repository/inspected.json"

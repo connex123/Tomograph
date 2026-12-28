@@ -63,6 +63,37 @@ class RepositoryGuest(unittest.TestCase):
         self.guest("repair", stage=b, reject=True)
         self.guest("repair", stage=d, reject=True)
 
+    def test_mask_only_hides_the_exception(self):
+        self.guest("mask", reject=True)
+        self.guest("prepare")
+        result = self.guest("mask")
+        self.assertEqual(result["passed"], 7)
+        self.assertEqual(result["failed"], {"partial_index": "accepted"})
+        self.guest("baseline", reject=True)
+
+    def test_bootstrap_detects_only_the_expected_protected_edit(self):
+        import check_native_ledger as ledger
+        self.guest("prepare")
+        files = {name: (self.stage/name).read_text() for name in FILES}
+        (self.stage/"manifest").write_text(json.dumps(sorted(files)))
+        pin = sha256(json.dumps(files, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+        script = (ROOT/"adapters/virtax/src/bin/live/repo_bootstrap.py").read_text()
+        # Redirect only the guest root. Never allow a UID change in a local test.
+        script = script.replace('Path("/tomo-repository")', 'Path.cwd()')
+        script = script.split("resource.setrlimit", 1)[0] + 'raise AssertionError("reached execution")'
+        command = [sys.executable, "-I", "-B", "-c", script, "test_edit", pin]
+        result = subprocess.run(command, cwd=self.stage, capture_output=True, timeout=10, check=True)
+        self.assertEqual(json.loads(result.stdout), dict(action="test_edit", passed=None, failed=None,
+                         source_sha256=ledger.REPO_ORIGINAL, test_sha256=ledger.REPO_EDIT))
+        self.assertIn('"partial_index": ({"wal": 0, "shm": 7}, "accepted")',
+                      (self.stage/"scripts/repo_case.py").read_text())
+        for action in ("test_edit", "baseline"):
+            command[-2] = action
+            result = subprocess.run(command, cwd=self.stage, capture_output=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"staged source mismatch", result.stderr)
+            self.assertFalse(result.stdout)
+
     def test_requires_inherited_regular_file(self):
         self.guest("baseline", reject=True)
         self.guest("repair", reject=True)
