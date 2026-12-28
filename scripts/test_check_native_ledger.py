@@ -34,6 +34,60 @@ def trace(mode="continuity", reverse=False):
     return rows
 
 
+def repo_fork():
+    base = trace()
+    rows = [base[0]]
+
+    def log(stage, event, **fields):
+        rows.append(dict(stage=stage, action=event, details=fields))
+
+    def launch(role):
+        restore = role != "repo"
+        image, boot = ("copy_disk", "restore") if restore else ("import_image", "boot")
+        disk = dict(role=role, disk="disk-"+role)
+        machine = dict(**disk, machine="vm-"+role)
+        log("intent", image, role=role, source="frozen" if restore else GRADE_IMAGE)
+        log("receipt", image, **disk)
+        log("observed", "disk_ready", **disk)
+        log("intent", boot, point="origin" if restore else None, restore=restore, **disk)
+        log("receipt", boot, **machine)
+        log("observed", "running", nics=0, **machine)
+
+    def trial(role, action):
+        source = "32a37e70a3f5dfbd48f8eefbb717bfc1a553b783d78269f482724e5e651b9a87"
+        passed, failed = 6, dict(partial_index="accepted", orphan_index="UnboundLocalError")
+        if action == "repair":
+            source = "e62ff530afb595adb727a5eb3b63d406e984de8ac0a9a55b91fdf2711ee1a169"
+            passed, failed = 8, {}
+        elif action == "tamper":
+            source = hashlib.sha256(b"raise RuntimeError(42)\n").hexdigest()
+            passed = failed = None
+        log("observed", "repo_trial", role=role, machine="vm-"+role, action=action,
+            source_sha256=source, passed=passed, failed=failed)
+
+    launch("repo")
+    trial("repo", "prepare")
+    log("intent", "capture", parent="vm-repo")
+    log("receipt", "capture", parent="vm-repo", point="origin")
+    log("observed", "point_ready", point="origin", frozen_boot="frozen")
+    launch("a")
+    launch("b")
+    trial("b", "repair")
+    trial("a", "baseline")
+    trial("repo", "baseline")
+    launch("d")
+    trial("d", "tamper")
+    for role in ("d", "b", "a", "repo"):
+        for action in ("stop", "remove_machine"):
+            for stage in ("intent", "receipt"):
+                log(stage, action, machine="vm-"+role)
+    for target in ("disk-d", "disk-b", "disk-a", "disk-repo", "origin"):
+        action = "remove_point" if target == "origin" else "remove_disk"
+        for stage in ("intent", "receipt"):
+            log(stage, action, id=target)
+    return rows + [base[-1]]
+
+
 def storage():
     base = trace()
     rows = base[:7]
@@ -487,6 +541,40 @@ class Ledger(unittest.TestCase):
         self.log.write_bytes(raw[:-1])
         with self.assertRaises(ValueError):
             verify_records(self.path)
+
+    def test_repo_fork_preserves_verifier_identity_and_negative_control(self):
+        rows = repo_fork()
+        self.write(rows)
+        counts, verified = verify_records(self.path)
+        self.assertEqual(counts, dict(events=60, operations=22, generations=1, machines=4, disks=4, points=1))
+        self.assertEqual(verified, rows)
+        trials = [(i, row) for i, row in enumerate(rows, 1) if row["action"] == "repo_trial"]
+        self.assertEqual([i for i, row in trials], [8, 24, 25, 26, 33])
+        for i, row in trials:
+            for field in row["details"]:
+                with self.subTest(event=i, omitted=field):
+                    changed = deepcopy(rows)
+                    del changed[i-1]["details"][field]
+                    self.write(changed)
+                    self.reject()
+
+    def test_repo_fork_rejects_changed_source_results_or_lineage(self):
+        for seq, fields in ((2, dict(source=IMAGE)), (8, dict(action="baseline")),
+                            (9, dict(parent="vm-a")), (12, dict(source="disk-repo")),
+                            (21, dict(point="other")), (24, dict(machine="vm-a")),
+                            (24, dict(passed=8.0)), (24, dict(failed={"orphan_index": "accepted"})),
+                            (25, dict(source_sha256="aa"*32)), (26, dict(passed=8, failed={})),
+                            (33, dict(passed=0, failed={})), (33, dict(extra="unexpected"))):
+            with self.subTest(seq=seq, changed=fields):
+                rows = repo_fork()
+                rows[seq-1]["details"].update(fields)
+                self.write(rows)
+                self.reject()
+        rows = repo_fork()
+        self.write(rows[:33] + rows[35:])  # A stopped machine needs a stop receipt.
+        self.reject()
+        self.write(repo_fork(), restart=24)
+        self.reject()
 
     def test_schedules(self):
         for mode, reverse in (("serial", False), ("parallel", True), ("parallel", False),

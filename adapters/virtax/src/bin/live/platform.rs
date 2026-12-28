@@ -28,7 +28,7 @@ pub(super) const COPY_ORDER: [(&str, &str, u8); 4] = [
 
 fn image(role: &str) -> &'static str {
     match role {
-        "gradeleft" | "graderight" | TEMPLATE => GRADE_IMAGE,
+        "repo" | "gradeleft" | "graderight" | TEMPLATE => GRADE_IMAGE,
         _ => IMAGE,
     }
 }
@@ -1358,6 +1358,14 @@ impl Lab {
         self.remove_owned(true).await
     }
 
+    pub(super) async fn repo_parent(&mut self) -> R<String> {
+        if self.closed || !self.native.settled() || !self.disks.is_empty() || self.trace.len() != 1
+        {
+            return Err("repository workload requires a fresh lab".into());
+        }
+        self.launch("repo", false, "exec sleep 1200").await
+    }
+
     pub async fn parent(&mut self, worker_shell: &str) -> R<String> {
         if self.closed || !self.disks.is_empty() {
             return Err("parent already requested or lab closed".into());
@@ -1793,7 +1801,8 @@ impl Lab {
             self.client.machine(&machine.id).until(Phase::Running),
         )
         .await?;
-        if (matches!(role, "gradeleft" | "graderight") || COPY_ORDER.iter().any(|r| r.0 == role))
+        if (matches!(role, "repo" | "gradeleft" | "graderight")
+            || COPY_ORDER.iter().any(|r| r.0 == role))
             && !single_boot_vm_matches(&live, role, &self.token)
         {
             return Err("grading VM identity or isolation mismatch".into());

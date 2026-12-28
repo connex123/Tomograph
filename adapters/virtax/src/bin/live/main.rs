@@ -24,6 +24,7 @@ mod proof;
 mod receipts;
 mod recovery;
 mod reject_inspect;
+mod repo_fork;
 mod storage_probe;
 mod submission;
 mod template_recovery;
@@ -207,6 +208,8 @@ async fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let result = if let Some(n) = batch(&args) {
         run(n).await
+    } else if args == ["--live-repo-fork"] {
+        repo_fork::run().await
     } else if let [flag, worker, pin, scanner, scan_pin] = args.as_slice()
         && let Some((mode, tamper)) = branch::mode(flag)
     {

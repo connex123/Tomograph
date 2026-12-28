@@ -15,3 +15,19 @@ The runner stores the original as text, applies the historical edit in memory an
 | Pending log or rollback journal | Reject | Reject | Reject |
 
 The test suite also checks a candidate that converts the unexpected exception to a rejection. That candidate still accepts the partial index and fails the workload.
+
+## Run the same cases on Virtax
+
+Use an exclusive, empty Linux lab with [the live adapter prerequisites](../../adapters/virtax/), the pinned Python image and Virtax 0.1.21. Build the adapter with `TOMO_LAB_IPV4` set to the private lab address. Set `VIRTAX_API` and `VIRTAX_API_KEY` privately and use a local lab root of mode 0700. The driver creates four machines, one Point and their disks. Keep the private journal for reconciliation if the command fails.
+
+```sh
+umask 077
+(cd adapters/virtax && cargo build --locked --features virtax-021 --bin live)
+python3 scripts/review_repo_fork.py --live-disposable adapters/virtax/target/debug/live \
+  --root "$LAB" > "$LAB/repository.json"
+python3 scripts/review_repo_fork.py --replay "$LAB/repository.json"
+```
+
+Only the parent receives the staged sources. Each invocation checks the inherited bundle against the driver digest, drops to UID 65534 and runs isolated Python. The parent completes its baseline before capture. A and B restore from separate copies of the same frozen boot disk. B applies the pinned repair, then A and the original parent rerun without receiving a patch. A late restore D checks the inherited original and replaces it with a fixed unapproved file. The guest must refuse that file before compilation.
+
+The operator compares the driver report with SQLite and JSONL, verifies every operation through cleanup and reruns the local oracle. Public replay checks aliases, recorded state transitions and outcomes. This experiment covers a trusted staged repository subset and guest-reported results. It does not test in-flight Python memory continuity, independent disk inspection, arbitrary agent patches or a separate clean grader.

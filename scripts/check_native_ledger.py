@@ -24,7 +24,7 @@ SOURCES = {
 }
 GRADE_ROLES = ("gradeleft", "graderight")
 TEMPLATE_ORDER = (("left", 1), ("right", 1), ("right", 2), ("left", 2))
-BOOT_ROLES = ("parent", "cold", *GRADE_ROLES, *(f"grade{s}{n}" for s, n in TEMPLATE_ORDER))
+BOOT_ROLES = ("parent", "repo", "cold", *GRADE_ROLES, *(f"grade{s}{n}" for s, n in TEMPLATE_ORDER))
 INSPECTOR_DISK_CUTS = (74, 76, 78)
 INSPECTOR_RETIREMENT = {70: "stop", 72: "remove_machine", **dict.fromkeys(INSPECTOR_DISK_CUTS, "remove_disk")}
 RULES = {"d9ad17fef3331ffd": 9, "8c7846ee18fee6db": 10}
@@ -274,7 +274,7 @@ class Lifecycle:
         return self.fresh(result[field])
 
     def disk(self, role, source=None):
-        action = "import_image" if role in ("parent", "inspector", "inspector2", "gradetemplate", *GRADE_ROLES) else "copy_disk"
+        action = "import_image" if role in ("parent", "repo", "inspector", "inspector2", "gradetemplate", *GRADE_ROLES) else "copy_disk"
         if source is None:
             source = IMAGE if action == "import_image" else self.frozen
         self.exact("intent", action, role=role, source=source)
@@ -671,10 +671,38 @@ class Lifecycle:
             require(self.index == abort)
             self.exact("observed", "grade_aborted", cut=abort)
 
+    def repo_fork(self, inventory):
+        """Only the pinned SQLite verifier repair runs on B. D refuses changed bytes."""
+        require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
+        require(self.restart is None and self.again is None)
+        original = "32a37e70a3f5dfbd48f8eefbb717bfc1a553b783d78269f482724e5e651b9a87"
+        repaired = "e62ff530afb595adb727a5eb3b63d406e984de8ac0a9a55b91fdf2711ee1a169"
+        changed = "bc9effdcc101725cd2b19bbd77cd0a2151ed2aa828286776eaa8c084fec4561c"
+        failures = {"partial_index": "accepted", "orphan_index": "UnboundLocalError"}
+
+        def trial(role, action, source, passed, failed):
+            result = self.take("observed", "repo_trial", role=role, machine=self.machines[role],
+                               source_sha256=source, passed=passed, failed=failed)
+            require(result == {"action": action})
+
+        self.disk("repo", GRADE_IMAGE)
+        self.start_machine("repo")
+        trial("repo", "prepare", original, 6, failures)
+        self.capture("repo")
+        self.launch("a")
+        self.launch("b")
+        trial("b", "repair", repaired, 8, {})
+        trial("a", "baseline", original, 6, failures)
+        trial("repo", "baseline", original, 6, failures)
+        self.launch("d")
+        trial("d", "tamper", changed, None, None)
+
     def check(self, inventory):
         self.exact("observed", "inventory", **inventory)
         role = self.events[self.index]["details"].get("role")
-        if role in ("gradeleft", "gradetemplate"):
+        if role == "repo":
+            self.repo_fork(inventory)
+        elif role in ("gradeleft", "gradetemplate"):
             self.grade(inventory, template=role == "gradetemplate")
         elif self.restart in (57, 69, 70):
             # Event 69 starts abandonment. Events 57 and 70 start imports.
@@ -692,7 +720,7 @@ class Lifecycle:
             self.exercise()
         for role, machine in reversed(self.machines.items()):
             if role not in self.retired_machines:
-                if "inspector" in self.machines or "gradeleft" in self.machines or "gradetemplate" in self.disks:
+                if self.machines.keys() & {"repo", "inspector", "gradeleft"} or "gradetemplate" in self.disks:
                     require(self.next_is("stop"))
                 self.retire(machine)
         for role, disk in reversed(self.disks.items()):
