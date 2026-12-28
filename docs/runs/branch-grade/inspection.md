@@ -107,3 +107,34 @@ For each arm require 69 events, generation 2 and next generation 3 after refusal
 For each arm require events 1–69 identical to its own pre-refusal history, generation 3 at the second inspector import at 70, matching scans at 82, two complete 139-event forks, 28 grading events, the original verdict controls and independent empty inventories. A generation gap alone cannot prove why an attempt failed or rule out transient provider effects.
 
 An intent without confirmation, unexpected output, changed inventory or another fence advance without a committed suffix after confirmation requires manual reconciliation. Preserve private refusal records and journals. Never delete records to enable another attempt.
+
+## Repair a committed first scan
+
+A controller can die after committing the first scan in SQLite but before finishing event 69 in `lab.jsonl`. A 68-line file alone cannot distinguish this from an [unfinished scan](unfinished.md). Ordinary resume and read-only checks refuse the mismatch. Preserve both files and all SQLite sidecars.
+
+On an exclusive Virtax 0.1.21 lab with the same job, challenges, driver, grader and artifact pins, use the [operator setup](#operator-drill). Leave the interruption commands out of the setup. To repair an existing job, run these steps separately and inspect each result before proceeding.
+
+```sh
+capture_job --resume-capture "$JOB" --repair-inspection-log
+capture_job --resume-capture "$JOB" --check-only
+capture_job --resume-capture "$JOB" > recovered.json
+```
+
+The [operator](../../../infra/test_branch_grade.py) holds the lab lock. The [ledger verifier](../../../scripts/check_native_ledger.py) also takes the native writer lock. It requires a single generation, exactly 69 committed events, the pinned endpoint policy, a valid first file check and the exact bytes of events 1–68. The final line may be absent, an exact prefix or already complete. Two inventory reads must agree. The verifier checks the evidence again, appends only missing bytes, syncs the file and verifies both records. It leaves the machines and writer generation unchanged.
+
+Expect `published=false`, generation 1 and 69 events. A retry after a complete append syncs again and reports zero appended bytes. If any check fails, stop and preserve the job. Never truncate a mismatched record or infer a missing SQLite event. The subsequent resume still has to validate the retained guest and obtain a matching independent scan.
+
+### Exercise both write failures
+
+Use fresh challenges, an empty exclusive lab and an adapter built with `virtax-021,fault-drills`. Run `capture_job --interrupt-projection` and retain the printed job name as `JOB`. The controller dies by SIGKILL before writing the first byte on the positive fork. The next interruption kills it halfway through writing the negative fork's record. These commands deliberately leave resources running between steps.
+
+```sh
+capture_job --resume-capture "$JOB" --repair-inspection-log
+capture_job --resume-capture "$JOB" --check-only
+capture_job --resume-capture "$JOB" --interrupt-projection
+capture_job --resume-capture "$JOB" --repair-inspection-log
+capture_job --resume-capture "$JOB" --check-only
+capture_job --resume-capture "$JOB" > recovered.json
+```
+
+Match each interruption's `missing_bytes` against its repair's `appended_bytes`. Verify that the second writer starts at event 70 on each fork. The public recording preserves the completed histories. Proving the original byte gaps requires the private before-and-after observations.

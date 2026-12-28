@@ -832,6 +832,11 @@ impl Lab {
         Ok(lab)
     }
 
+    #[cfg(feature = "fault-drills")]
+    pub(super) fn interrupt_projection(&mut self, torn: bool) {
+        self.native.interrupt_projection = Some(torn);
+    }
+
     pub(super) fn record(&mut self, stage: &str, action: &str, details: Value) -> R<()> {
         let entry = json!({"elapsed_us":self.started.elapsed().as_micros(),"stage":stage,"action":action,"details":details});
         let entry = self.native.record(&mut self.journal, entry)?;

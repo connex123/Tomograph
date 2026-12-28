@@ -709,16 +709,27 @@ def _verify(path, *, branch_prefix=False):
     private(log)
     with ledger.open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        # Closed evidence must have been checkpointed. A killed writer may
-        # still have committed events in the WAL, so its reader must use the
-        # SQLite snapshot and validate the sidecars before opening it.
-        for suffix in (("-wal", "-shm", "-journal") if branch_prefix else ("-wal", "-journal")):
-            sidecar = path / (ledger.name + suffix)
-            if os.path.lexists(sidecar):
-                private(sidecar)
-                if not branch_prefix or suffix == "-journal":
-                    require(sidecar.stat().st_size == 0)
-        raw = log.read_bytes()
+        return _snapshot(path, log.read_bytes(), branch_prefix)[:3]
+
+
+def _snapshot(path, raw, branch_prefix, endpoint=None):
+    ledger = path / "native.sqlite"
+    # Closed evidence must have been checkpointed. A killed writer may
+    # still have committed events in the WAL, so its reader must use the
+    # SQLite snapshot and validate the sidecars before opening it.
+    for suffix in (("-wal", "-shm", "-journal") if branch_prefix else ("-wal", "-journal")):
+        sidecar = path / (ledger.name + suffix)
+        if os.path.lexists(sidecar):
+            private(sidecar)
+            if not branch_prefix or suffix == "-journal":
+                require(sidecar.stat().st_size == 0)
+    uri = ledger.absolute().as_uri() + ("?mode=ro" if branch_prefix else "?mode=ro&immutable=1")
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("BEGIN")
+        require(db.execute("SELECT 1 FROM sqlite_schema WHERE type IN ('view','trigger')").fetchone() is None)
+        if endpoint is not None:
+            raw = _inspection_bytes(db, raw, endpoint)
         require(raw.endswith(b"\n") and len(raw) <= 2 << 20)
         lines = raw[:-1].split(b"\n")
         require(len(lines) <= 1024 and all(0 < len(line) <= 16384 for line in lines))
@@ -731,33 +742,99 @@ def _verify(path, *, branch_prefix=False):
         token = hex_value(inventory["run_token"])
         require(type(inventory["empty_reads"]) is int and inventory["empty_reads"] == 2
                 and type(inventory["rules"]) is int and RULES[inventory["build"]] == inventory["rules"])
-        uri = ledger.absolute().as_uri() + ("?mode=ro" if branch_prefix else "?mode=ro&immutable=1")
-        with closing(sqlite3.connect(uri, uri=True)) as db:
-            db.execute("PRAGMA trusted_schema=OFF")
-            db.execute("BEGIN")
-            require(db.execute("SELECT 1 FROM sqlite_schema WHERE type IN ('view','trigger')").fetchone() is None)
-            restart, again, operations, generations, writers = cross_check(
-                db, lines, protocol, token, branch_prefix=branch_prefix)
-        lifecycle = Lifecycle(protocol, restart, again)
-        if branch_prefix:
-            if len(protocol) == 73:
-                require([seq for seq, _ in writers] == [1, 69])
-            else:
-                require(len(protocol) in (56, 68, 69) and writers == [(1, 1)])
-            lifecycle.exact("observed", "inventory", **inventory)
-            points = lifecycle.branch_prefix()
-            if len(protocol) == 68:
-                lifecycle.inspector(points[0], "")
-            elif len(protocol) == 69:
-                lifecycle.first_branch_scan(*points)
-            elif len(protocol) == 73:
-                lifecycle.abandon_machine(points[0])
-            require(lifecycle.index == len(protocol))
+        restart, again, operations, generations, writers = cross_check(
+            db, lines, protocol, token, branch_prefix=branch_prefix)
+    lifecycle = Lifecycle(protocol, restart, again)
+    if branch_prefix:
+        if len(protocol) == 73:
+            require([seq for seq, _ in writers] == [1, 69])
         else:
-            lifecycle.check(inventory)
-        counts = dict(events=len(events), operations=operations, generations=generations,
-                      machines=len(lifecycle.machines), disks=len(lifecycle.disks), points=len(lifecycle.points))
-        return counts, events, writers
+            require(len(protocol) in (56, 68, 69) and writers == [(1, 1)])
+        lifecycle.exact("observed", "inventory", **inventory)
+        points = lifecycle.branch_prefix()
+        if len(protocol) == 68:
+            lifecycle.inspector(points[0], "")
+        elif len(protocol) == 69:
+            lifecycle.first_branch_scan(*points)
+        elif len(protocol) == 73:
+            lifecycle.abandon_machine(points[0])
+        require(lifecycle.index == len(protocol))
+    else:
+        lifecycle.check(inventory)
+    counts = dict(events=len(events), operations=operations, generations=generations,
+                  machines=len(lifecycle.machines), disks=len(lifecycle.disks), points=len(lifecycle.points))
+    return counts, events, writers, raw
+
+
+def _inspection_bytes(db, raw, endpoint):
+    """Complete only an exact byte prefix of the first committed file check."""
+    [(last,)] = db.execute("SELECT record FROM native_events WHERE seq=69 AND generation=1")
+    require(type(last) is bytes and 0 < len(last) <= 16384)
+    lines = raw.split(b"\n", 68)
+    require(len(lines) == 69 and (last + b"\n").startswith(lines[-1]))
+    lines[-1] = last
+    complete = b"\n".join(lines) + b"\n"
+    require(len(complete) <= 32768)
+
+    def canonical(value):
+        return json.dumps(value, ensure_ascii=False, allow_nan=False,
+                          sort_keys=True, separators=(",", ":")).encode()
+
+    require(all(canonical(parse(line)) == line for line in lines))
+    first = parse(lines[0])["details"]
+    require((first["build"], first["rules"]) == ("8c7846ee18fee6db", 10))
+    policy = canonical(["native-v1", endpoint, first["build"], first["rules"], IMAGE])
+    require(db.execute("SELECT policy,generation FROM runs").fetchall()
+            == [(hashlib.sha256(policy).digest(), 1)])
+    return complete
+
+
+def inspection_projection(path, endpoint, validate, observe, *, repair):
+    """Caller holds the exclusive lab lock. Never create, replace or truncate evidence."""
+    ledger, log = path / "native.sqlite", path / "lab.jsonl"
+    private(path, directory=True)
+    private(ledger)
+    private(log)
+
+    def existing(name, flags):
+        return os.open(name, (flags & ~os.O_CREAT) | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    with open(ledger, "rb", opener=existing) as lock, open(log, "a+b" if repair else "rb", buffering=0, opener=existing) as out:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def read():
+            private(path, directory=True)
+            for fd, name in ((lock, ledger), (out, log)):
+                private(name)
+                require(os.path.samestat(os.fstat(fd.fileno()), name.lstat()))
+            out.seek(0)
+            return out.read(32769)
+
+        try:
+            raw = read()
+            snapshot = _snapshot(path, raw, True, endpoint)
+            counts, events, _, complete = snapshot
+            require(counts["events"] == 69)
+            validate(events)
+            observe(events)
+            # Inventory can block. Reopen the SQLite snapshot under the same flock.
+            require(read() == raw and _snapshot(path, raw, True, endpoint) == snapshot)
+            validate(events)
+            missing = complete[len(raw):]
+            if not repair:
+                # A drill must demonstrate the requested cut before reporting success.
+                last_size = len(complete.split(b"\n", 68)[-1]) - 1
+                written = last_size // 2 if path.name == "negative" else 0
+                require(len(missing) == last_size + 1 - written)
+                return len(missing)
+            if missing:
+                require(out.write(missing) == len(missing))
+            os.fsync(out.fileno())
+            require(read() == complete and _snapshot(path, complete, True) == snapshot)
+            validate(events)
+            return len(missing)
+        except sqlite3.Error:
+            raise ValueError("invalid inspection ledger") from None
 
 
 def verify_branch_prefix(path: Path) -> list:

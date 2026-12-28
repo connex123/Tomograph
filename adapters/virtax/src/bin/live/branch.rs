@@ -55,6 +55,7 @@ pub(super) enum Mode {
     Interrupt,
     Resume,
     InterruptInspection,
+    InterruptProjection,
     ResumeInspection,
     RefuseInspection,
     InterruptScan,
@@ -73,6 +74,7 @@ pub(super) fn mode(flag: &str) -> Option<(Mode, bool)> {
         "--live-branch" => Mode::Run,
         "--interrupt-branch" => Mode::Interrupt,
         "--resume-branch" => Mode::Resume,
+        "--interrupt-projection" => Mode::InterruptProjection,
         "--interrupt-inspection" => Mode::InterruptInspection,
         "--resume-inspection" => Mode::ResumeInspection,
         "--refuse-inspection" => Mode::RefuseInspection,
@@ -101,6 +103,7 @@ pub(super) async fn run(
         Mode::Interrupt
             | Mode::InterruptScan
             | Mode::InterruptRetirement
+            | Mode::InterruptProjection
             | Mode::InterruptInspection
             | Mode::RefuseInspection
     ) && !cfg!(feature = "fault-drills")
@@ -156,6 +159,13 @@ pub(super) async fn run(
             if mode == Mode::InterruptScan {
                 return file_probe::interrupt_scan(&lab, &inspector, &scanner).await;
             }
+            #[cfg(feature = "fault-drills")]
+            if mode == Mode::InterruptProjection {
+                // The repair fork loses the whole line. The test-edit fork loses half.
+                lab.interrupt_projection(tamper);
+                file_probe::first_scan(&mut lab, &inspector, &scanner, tamper, true).await?;
+                return Err("missed projection interruption".into());
+            }
             if mode == Mode::InterruptInspection {
                 file_probe::first_scan(&mut lab, &inspector, &scanner, tamper, true).await?;
                 return super::unsealed::kill();
@@ -192,6 +202,10 @@ mod tests {
                 mode(&format!("--resume-retirement-{side}"))
                     == Some((Mode::ResumeRetirement, tamper))
             );
+            assert!(
+                mode(&format!("--interrupt-projection-{side}"))
+                    == Some((Mode::InterruptProjection, tamper))
+            );
             assert!(mode(&format!("--resume-scan-{side}")) == Some((Mode::ResumeScan, tamper)));
         }
         assert!(mode("--resume-retirement").is_none());
@@ -204,6 +218,11 @@ mod tests {
     async fn refusal_requires_the_drill_build_and_an_explicit_arm() {
         for (side, tamper) in [("grade", false), ("tamper", true)] {
             if cfg!(feature = "virtax-021") && !cfg!(feature = "fault-drills") {
+                let result = run("", "a", "", "b", tamper, Mode::InterruptProjection).await;
+                assert_eq!(
+                    result.unwrap_err(),
+                    "branch interruption requires fault-drills"
+                );
                 let result = run("", "a", "", "b", tamper, Mode::InterruptRetirement).await;
                 assert_eq!(
                     result.unwrap_err(),

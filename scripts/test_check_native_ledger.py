@@ -332,7 +332,7 @@ def rejected_pair(reverse=False):
     return rows[:20] + [running, confirmed] + rows[26:]
 
 
-def write_fixture(path, rows, restart=None, swap=False, *, again=None):
+def write_fixture(path, rows, restart=None, swap=False, *, again=None, endpoint=None):
     database = path / "native.sqlite"
     projection = path / "lab.jsonl"
     database.unlink(missing_ok=True)
@@ -341,8 +341,13 @@ def write_fixture(path, rows, restart=None, swap=False, *, again=None):
     with closing(sqlite3.connect(database)) as db, projection.open("wb") as log:
         for name in ("schema.sql", "effects.sql", "native.sql"):
             db.executescript((SCHEMA / name).read_text())
+        policy = b"x"*32
+        if endpoint is not None:
+            inventory = rows[0]["details"]
+            values = ["native-v1", endpoint, inventory["build"], inventory["rules"], IMAGE]
+            policy = hashlib.sha256(json.dumps(values, separators=(",", ":")).encode()).digest()
         db.execute("INSERT INTO runs VALUES(1,'tomograph-lab',?,?,?)",
-                   (TOKEN, b"x"*32, 3 if again else 2 if restart else 1))
+                   (TOKEN, policy, 3 if again else 2 if restart else 1))
         pending = {}
         cid = out = 0
         for seq, row in enumerate(rows, 1):

@@ -382,14 +382,49 @@ def verified_prefix(path, secret, expected, name):
     return prefix, fence, writers
 
 
+def inspection_log(path, lock, env, identity, secret, expected, *, repair):
+    job = path.parent
+    lock_path = job.parent/"native.lock"
+    report = path/"report.json"
+    live.private(path, directory=True)
+    live.private(report)
+    prior = report.stat()
+
+    def validate(rows):
+        live.private(lock_path)
+        require(os.path.samestat(os.fstat(lock.fileno()), lock_path.lstat())
+                and branch_capture.pending_arm(job, identity) == path.name, "capture changed during repair")
+        with branch_capture.private_open(report, "rb", prior_report=prior):
+            branch_capture.check_refusal(path, rows, 1)
+        check_answers(rows, secret)
+        check_pins(rows, expected)
+        require(details(rows, "branch_plan")[0]["tamper"] is (path.name == "negative"),
+                "wrong interrupted control")
+
+    # cli_env strips the scheme and port. Native::open binds the full SDK URL.
+    endpoint = "http://" + env["VIRTAX_API"] + ":7400"
+    size = ledger.inspection_projection(path, endpoint, validate,
+                                        lambda rows: branch_capture.retained(rows, env), repair=repair)
+    if not repair:
+        return dict(schema="tomo.inspection-log-interrupted.v1", arm=path.name, events=69, generation=1,
+                    missing_bytes=size, inventory_reads=2, challenge_replies_verified=8, published=False)
+    return dict(schema="tomo.inspection-log-repair.v1", arm=path.name, events=69, generation=1,
+                appended_bytes=size, inventory_reads=2, challenge_replies_verified=8, published=False)
+
+
 def run(args, challenges):
     check_only = getattr(args, "check_only", False)
     refuse = getattr(args, "refuse_inspection", False)
     retire = getattr(args, "retire_inspector", False)
     interrupt_retirement = getattr(args, "interrupt_retirement", False)
-    cuts = [n for n, requested in ((56, args.interrupt_capture), (68, getattr(args, "interrupt_scan", False)),
+    projection = getattr(args, "interrupt_projection", False)
+    cuts = [n for n, requested in ((69, projection), (56, args.interrupt_capture), (68, getattr(args, "interrupt_scan", False)),
                                    (69, args.interrupt_inspection)) if requested]
     require(len(cuts) <= 1, "choose one interruption boundary")
+    repair = getattr(args, "repair_inspection_log", False)
+    if repair:
+        require(args.resume_capture and not (check_only or refuse or retire or cuts
+                or interrupt_retirement or args.interrupt_grade), "repair requires a separate capture resume")
     if interrupt_retirement:
         require(retire and not (cuts or args.interrupt_grade), "retirement interruption requires only retirement")
     if retire:
@@ -426,6 +461,8 @@ def run(args, challenges):
             path = job/name
             snapshot = None
             if pending == name:
+                if repair:
+                    return inspection_log(path, lock, env, identity, secret, expected, repair=True)
                 snapshot = verified_prefix(path, secret, expected, name)
                 prefix, fence, writers = snapshot
                 if interrupt_retirement:
@@ -476,8 +513,12 @@ def run(args, challenges):
                 path.mkdir(mode=0o700)
                 if cuts:
                     stage, schema = BOUNDARIES[cuts[0]]
+                    if projection:
+                        stage = "projection"
                     flag = "--interrupt-" + stage + "-"
                     branch_capture.drive(path, lock, env, [binary, flag+side, *artifacts], secret)
+                    if projection:
+                        return inspection_log(path, lock, env, identity, secret, expected, repair=False)
                     prefix, _, _ = verified_prefix(path, secret, expected, name)
                     require(len(prefix) == cuts[0], "wrong interruption")
                     return dict(schema=schema, arm=name, published=False)
@@ -510,6 +551,8 @@ def main():
     mode.add_argument("--recover", metavar="JOB", help="offline publication from closed journals")
     mode.add_argument("--resume-grade", metavar="JOB", help="clean up two retained seeded graders")
     parser.add_argument("--resume-capture", metavar="JOB", help="continue a captured fork into inspection")
+    parser.add_argument("--repair-inspection-log", action="store_true",
+                        help="append only missing bytes of committed first scan event 69, then stop")
     parser.add_argument("--check-only", action="store_true",
                         help="verify pending capture evidence and CLI inventory without starting a driver")
     parser.add_argument("--refuse-inspection", action="store_true",
@@ -517,6 +560,8 @@ def main():
     parser.add_argument("--retire-inspector", action="store_true",
                         help="retire the interrupted inspector and its disks, then run two fresh inspections")
     cut = parser.add_mutually_exclusive_group()
+    cut.add_argument("--interrupt-projection", action="store_true",
+                     help="kill after scan commit before JSONL (positive) or midway through it (negative)")
     cut.add_argument("--interrupt-retirement", action="store_true",
                      help="kill after confirmed inspector removal, before disk retirement")
     cut.add_argument("--interrupt-scan", action="store_true", help="kill during the first inspection")
@@ -535,7 +580,9 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     args.grader = args.grader.resolve(strict=True)
-    interrupt = args.interrupt_capture or args.interrupt_inspection or args.interrupt_scan
+    interrupt = args.interrupt_capture or args.interrupt_inspection or args.interrupt_scan or args.interrupt_projection
+    if args.repair_inspection_log and not args.resume_capture:
+        parser.error("--repair-inspection-log requires --resume-capture")
     if args.interrupt_retirement and not args.retire_inspector:
         parser.error("--interrupt-retirement requires --retire-inspector")
     if args.retire_inspector and (not args.resume_capture or args.check_only or args.refuse_inspection):

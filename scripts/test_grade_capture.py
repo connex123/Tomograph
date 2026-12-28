@@ -2,6 +2,7 @@
 from argparse import Namespace
 from contextlib import closing
 from copy import deepcopy
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -67,13 +68,20 @@ class CaptureRecovery(unittest.TestCase):
                     fixtures.write_fixture(cwd, rows[:73], restart=69)
                     self.inventory["machine"].remove(rows[72]["details"]["machine"])
                     return Namespace(returncode=-signal.SIGKILL)
+            elif flag.startswith("--interrupt-projection-"):
+                self.assertEqual(self.stage, "inspection")
             else:
                 self.assertEqual(flag.split("-")[-2], self.stage)
             if flag.startswith("--resume-scan-"):
                 self.assertEqual(kwargs["timeout"], 1300)
             if flag.startswith("--interrupt-"):
                 prefix = rows[:self.cut]
-                fixtures.write_fixture(cwd, prefix)
+                fixtures.write_fixture(cwd, prefix, endpoint=f'http://{self.env["VIRTAX_API"]}:7400')
+                if flag.startswith("--interrupt-projection-"):
+                    log = cwd/"lab.jsonl"
+                    lines = log.read_bytes().splitlines(keepends=True)
+                    size = (len(lines[-1]) - 1) // 2 if tamper else 0
+                    log.write_bytes(b"".join(lines[:-1]) + lines[-1][:size])
                 points = branch.details(prefix, "point_ready")
                 self.inventory = dict(machine=sorted(r["machine"] for r in branch.details(prefix, "running")),
                                       disk=sorted(r["disk"] for r in branch.details(prefix, "disk_ready")),
@@ -276,6 +284,171 @@ class CaptureRecovery(unittest.TestCase):
 
 class InspectionRecovery(CaptureRecovery):
     stage, cut, schema = "inspection", 69, branch.INSPECTED
+
+    def repair(self, **flags):
+        args = deepcopy(self.args)
+        args.interrupt_inspection = False
+        args.repair_inspection_log = True
+        vars(args).update(flags)
+        return branch.run(args, self.secrets)
+
+    def test_projection_drill_reports_exact_gap_before_either_repair(self):
+        self.args.resume_capture = None
+        self.inventory = self.empty
+        self.args.interrupt_inspection = False
+        self.args.interrupt_projection = True
+        for name in ("positive", "negative"):
+            result = branch.run(self.args, self.secrets)
+            if name == "positive":
+                self.job = next(j for j in self.root.glob("branch-*") if j != self.job)
+                self.args.resume_capture = self.job.name
+            self.assertEqual(result["arm"], name)
+            self.assertFalse(result["published"])
+            self.assertGreater(result["missing_bytes"], 1)
+            with self.assertRaises(ValueError):
+                branch.ledger.branch_snapshot(self.job/name)
+            fixed = self.repair(interrupt_projection=False)
+            self.assertEqual(fixed["appended_bytes"], result["missing_bytes"])
+        self.args.interrupt_projection = False
+        bundle = branch.run(self.args, self.secrets)
+        self.assertEqual(branch.replay(bundle, CLI), bundle["summary"])
+
+    def test_projection_rejects_busy_ledger_and_replaced_log(self):
+        path = self.job/"positive"
+        log = path/"lab.jsonl"
+        raw = log.read_bytes()[:-1]
+        log.write_bytes(raw)
+        with (path/"native.sqlite").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            with self.assertRaises(BlockingIOError):
+                self.repair()
+
+        def replace(env):
+            if not (path/"old").exists():
+                log.rename(path/"old")
+                log.touch(mode=0o600)
+                log.write_bytes(raw)
+            return self.inventory
+
+        with patch.object(branch.live, "inventory", side_effect=replace), self.assertRaises(ValueError):
+            self.repair()
+        self.assertEqual(log.read_bytes(), raw)
+        self.assertEqual((path/"old").read_bytes(), raw)
+
+    def test_repair_missing_and_torn_inspection_then_resume_both_arms(self):
+        for name in ("positive", "negative"):
+            path = self.job/name
+            log = path/"lab.jsonl"
+            original = log.read_bytes()
+            lines = original.splitlines(keepends=True)
+            end = len(lines[-1]) if name == "positive" else len(lines[-1]) // 2
+            interrupted = original[:-end]
+            log.write_bytes(interrupted)
+            before = self.commands.copy()
+            with self.assertRaises(ValueError):
+                branch.run(self.args, self.secrets)
+            with self.assertRaises(ValueError):
+                self.check()
+
+            def observe(env):
+                self.assertEqual(log.read_bytes(), interrupted)
+                return self.inventory
+
+            with patch.object(branch.live, "inventory", side_effect=observe) as reads:
+                result = self.repair()
+            self.assertEqual(reads.call_count, 2)
+            self.assertEqual(result["arm"], name)
+            self.assertEqual((result["events"], result["generation"]), (69, 1))
+            self.assertFalse(result["published"])
+            self.assertEqual(result["appended_bytes"], end)
+            self.assertEqual(log.read_bytes(), original)
+            self.assertEqual(self.repair()["appended_bytes"], 0)
+            self.assertEqual(log.read_bytes(), original)
+            self.assertEqual(self.check()["next_generation"], 2)
+            self.assertEqual(self.commands, before)
+            self.assertFalse((path/"resume.log").exists())
+            self.assertFalse((self.job/"request.json").exists())
+            self.args.interrupt_inspection = name == "positive"
+            bundle = branch.run(self.args, self.secrets)
+        self.assertEqual(branch.replay(bundle, CLI), bundle["summary"])
+
+    def test_repair_requires_exact_prefix_and_first_writer(self):
+        path = self.job/"positive"
+        log = path/"lab.jsonl"
+        original = log.read_bytes()
+        lines = original.splitlines(keepends=True)
+        for bad in (b"".join(lines[:-2]), b"!" + original[1:-1], original[:-3] + b"!",
+                    original + b"x", original + lines[-1]):
+            with self.subTest(size=len(bad)):
+                log.write_bytes(bad)
+                with self.assertRaises((RuntimeError, ValueError)):
+                    self.repair()
+                self.assertEqual(log.read_bytes(), bad)
+        log.write_bytes(original[:-1])
+        self.advance_fence(path)
+        with self.assertRaises((RuntimeError, ValueError)):
+            self.repair()
+        self.assertEqual(log.read_bytes(), original[:-1])
+        self.assertEqual(len(self.commands), 1)
+
+    def test_repair_conflicts_and_inventory_drift_leave_log_untouched(self):
+        log = self.job/"positive/lab.jsonl"
+        interrupted = log.read_bytes()[:-1]
+        log.write_bytes(interrupted)
+        for flag in ("check_only", "interrupt_inspection", "refuse_inspection",
+                     "retire_inspector", "interrupt_grade"):
+            with self.subTest(flag=flag), self.assertRaises(RuntimeError):
+                self.repair(**{flag: True})
+        with patch.object(branch.live, "inventory", side_effect=[self.inventory, self.empty]):
+            with self.assertRaisesRegex(RuntimeError, "inventory mismatch"):
+                self.repair()
+        self.assertEqual(log.read_bytes(), interrupted)
+        self.assertEqual(len(self.commands), 1)
+        self.assertFalse((self.job/"request.json").exists())
+
+    def test_repair_rechecks_report_before_append(self):
+        path = self.job/"positive"
+        log = path/"lab.jsonl"
+        interrupted = log.read_bytes()[:-1]
+        log.write_bytes(interrupted)
+
+        def drift(env):
+            (path/"report.json").write_bytes(b"unexpected")
+            return self.inventory
+
+        with patch.object(branch.live, "inventory", side_effect=drift):
+            with self.assertRaises(RuntimeError):
+                self.repair()
+        self.assertEqual(log.read_bytes(), interrupted)
+        self.assertEqual(len(self.commands), 1)
+
+    def test_repair_refuses_unbound_native_policy(self):
+        path = self.job/"positive"
+        log = path/"lab.jsonl"
+        interrupted = log.read_bytes()[:-1]
+        log.write_bytes(interrupted)
+        with closing(sqlite3.connect(path/"native.sqlite")) as db:
+            db.execute("UPDATE runs SET policy=?", (b"x"*32,))
+            db.commit()
+        with self.assertRaises((RuntimeError, ValueError)):
+            self.repair()
+        self.assertEqual(log.read_bytes(), interrupted)
+        self.assertEqual(len(self.commands), 1)
+
+    def test_repair_retries_failed_sync_without_duplicating_tail(self):
+        log = self.job/"positive/lab.jsonl"
+        original = log.read_bytes()
+        log.write_bytes(original[:-8])
+        with patch.object(os, "fsync", side_effect=OSError("failed log sync")):
+            with self.assertRaisesRegex(OSError, "failed log sync"):
+                self.repair()
+        self.assertEqual(log.read_bytes(), original)
+        with patch.object(os, "fsync", wraps=os.fsync) as sync:
+            self.assertEqual(self.repair()["appended_bytes"], 0)
+            sync.assert_called_once()
+        self.assertEqual(log.read_bytes(), original)
+        self.assertEqual(len(self.commands), 1)
+        self.assertFalse((self.job/"request.json").exists())
 
     def test_injected_refusal_and_retry_on_both_arms(self):
         for name in ("positive", "negative"):

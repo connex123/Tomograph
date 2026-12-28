@@ -34,6 +34,8 @@ pub struct Native {
     next: i64,
     pending: BTreeMap<String, (i64, Command)>,
     poisoned: bool,
+    #[cfg(feature = "fault-drills")]
+    pub(super) interrupt_projection: Option<bool>,
 }
 
 fn key(action: &str, d: &Value) -> Result<String> {
@@ -286,6 +288,8 @@ impl Native {
             next: 1,
             pending: BTreeMap::new(),
             poisoned: false,
+            #[cfg(feature = "fault-drills")]
+            interrupt_projection: None,
         };
         if let Some(raw) = log {
             let history = ledger.db.events_after(&ledger.run, 0).map_err(failed)?;
@@ -588,6 +592,17 @@ impl Native {
         self.db
             .append_native(&self.run, seq, &bytes)
             .map_err(failed)?;
+        #[cfg(feature = "fault-drills")]
+        if seq == 69
+            && action == "file_check"
+            && stage == "observed"
+            && let Some(torn) = self.interrupt_projection
+        {
+            if torn {
+                file.write_all(&bytes[..bytes.len() / 2]).map_err(failed)?;
+            }
+            return super::unsealed::kill();
+        }
         file.write_all(&bytes)
             .and_then(|_| file.write_all(b"\n"))
             .and_then(|_| file.sync_all())
