@@ -27,6 +27,8 @@ else:
 ledger, live = branch.ledger, branch.live
 compact, require = branch.bench.compact, branch.require
 PIN = "3daaca401c9dd70a96cc044f070487239b989155b66ace80cffd2c408954d86d"
+INSPECTED_PIN = "8b577e01675ee9eb63b1c74f31a5cded52e643dc535b3e7ba982f6e3eb20738f"
+SCANNER_PIN = "c9337f2a277493dc420904c6578f5bc0b13510318321db51c41807800d03c5cc"
 SCHEMA = "tomo.repo-fork.recording.v1"
 GRADED = "tomo.repo-fork.recording.v2"
 INSPECTED = dict(events=116, operations=44, generations=1, machines=6, disks=10, points=3)

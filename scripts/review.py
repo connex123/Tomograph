@@ -40,8 +40,14 @@ def review(case, batch):
     history = audit_recordings.audit()
     fork, repo = review_repo_fork.compare(ROOT/"docs/runs/repository/sqlite.json",
                                           digest=review_repo_fork.PIN)
+    inspected, fresh = review_repo_fork.compare(
+        ROOT/"docs/runs/repository/inspected.json", digest=review_repo_fork.INSPECTED_PIN,
+        scanner_pin=review_repo_fork.SCANNER_PIN)
+    if fresh != repo:
+        raise ValueError("local SQLite results changed between recordings")
     return dict(schema="tomo.review.v1", live_run=False,
-                recorded=dict(held=held, checkpoints=checkpoints, recovery=history, repository=fork),
+                recorded=dict(held=held, checkpoints=checkpoints, recovery=history,
+                              repository=fork, inspected_repository=inspected),
                 local=dict(repository=repo, batch=None if batch is None else local_batch(batch)))
 
 
@@ -78,6 +84,14 @@ def render(report):
         f"Recorded SQLite repository fork   {fork['machines']} VMs   |   {fork['events']} events",
         f"  Parent and A passed {fork['original']}/{fork['cases']}   |   "
         f"B passed {fork['repair']}/{fork['cases']} after repair   |   unapproved file {fork['tamper']}",
+    ])
+    inspected = recorded["inspected_repository"]
+    lines.extend([
+        "",
+        f"Recorded SQLite inspection   {inspected['machines']} VMs   |   {inspected['events']} events",
+        f"  {inspected['inspections']} independent scans agreed   |   "
+        f"fresh graders confirmed original {inspected['clean_original']}/{inspected['cases']} "
+        f"and repair {inspected['clean_repair']}/{inspected['cases']}",
     ])
     repo = report["local"]["repository"]
     lines.extend(["", f"Fresh local checks   {repo['path']}"])

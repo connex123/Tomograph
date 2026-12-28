@@ -27,6 +27,9 @@ class FlagshipReview(unittest.TestCase):
         self.assertEqual(recorded["held"]["challenge_replies_verified"], 0)
         self.assertEqual(len(recorded["checkpoints"]), 3)
         self.assertEqual(recorded["recovery"]["replies"], 256)
+        inspected = recorded["inspected_repository"]
+        self.assertEqual((inspected["events"], inspected["operations"], inspected["inspections"]), (144, 54, 2))
+        self.assertEqual((inspected["clean_original"], inspected["clean_repair"]), (6, 8))
         fork = recorded["repository"]
         self.assertEqual((fork["events"], fork["operations"], fork["tamper"]), (60, 22, "rejected"))
         self.assertEqual(fork["original"], local["repository"]["before"]["passed"])

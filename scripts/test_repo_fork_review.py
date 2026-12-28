@@ -47,6 +47,13 @@ class RepositoryFork(unittest.TestCase):
         self.assertEqual([summary[k] for k in ("events", "operations", "cases", "original", "repair", "tamper")],
                          [60, 22, 8, 6, 8, "rejected"])
 
+    def test_published_inspection_requires_both_pins(self):
+        path = Path(__file__).resolve().parents[1]/"docs/runs/repository/inspected.json"
+        with self.assertRaisesRegex(RuntimeError, "recording digest mismatch"):
+            operator.replay(path, digest="0"*64, scanner_pin=operator.SCANNER_PIN)
+        with self.assertRaisesRegex(RuntimeError, "wrong scanner"):
+            operator.replay(path, digest=operator.INSPECTED_PIN, scanner_pin="0"*64)
+
     def test_private_report_and_generation_must_match(self):
         path = self.work/"report.json"
         for change in (dict(inventory_empty=1), dict(extra="private"), dict(trials=self.report["trials"][::-1])):
