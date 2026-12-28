@@ -22,6 +22,22 @@ struct Batch {
     sum: u64,
 }
 
+// This gate is volatile. A restored worker inherits Held, but a cold boot
+// cannot acquire a session from the durable batch alone.
+enum Gate {
+    Open,
+    Prepared(String),
+    Held { barrier: String, marker: String },
+    Bound(String),
+}
+
+fn token(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
@@ -63,7 +79,7 @@ fn store(root: &Path, sequence: &[u64], label: &str) -> io::Result<()> {
     fs::File::open(root)?.sync_all()
 }
 
-fn load(root: &Path, state: &Option<Batch>) -> io::Result<(Vec<u64>, String)> {
+fn read_batch(root: &Path) -> io::Result<(fs::File, Vec<u8>)> {
     let path = root.join("batch.json");
     let meta = fs::symlink_metadata(&path)?;
     if !meta.is_file() || meta.nlink() != 1 || meta.len() > MAX_BATCH_BYTES {
@@ -75,10 +91,29 @@ fn load(root: &Path, state: &Option<Batch>) -> io::Result<(Vec<u64>, String)> {
         return Err(invalid());
     }
     let mut bytes = Vec::new();
-    file.take(MAX_BATCH_BYTES + 1).read_to_end(&mut bytes)?;
+    (&file).take(MAX_BATCH_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_BATCH_BYTES {
         return Err(invalid());
     }
+    Ok((file, bytes))
+}
+
+// Check the complete bytes written by prepare, even if a later edit would
+// decode to the same JSON. Synchronize the exact file descriptor we checked.
+fn confirm_batch(root: &Path, batch: &Batch, label: &str) -> io::Result<()> {
+    let (file, bytes) = read_batch(root)?;
+    let sequence = (1..=batch.n as u64).collect::<Vec<_>>();
+    if bytes != serde_json::to_vec(&(sequence, label))?
+        || !matches!(fs::symlink_metadata(root.join("pending")), Err(e) if e.kind()==io::ErrorKind::NotFound)
+    {
+        return Err(invalid());
+    }
+    file.sync_all()?;
+    fs::File::open(root)?.sync_all()
+}
+
+fn load(root: &Path, state: &Option<Batch>) -> io::Result<(Vec<u64>, String)> {
+    let (_, bytes) = read_batch(root)?;
     let (sequence, label): (Vec<u64>, String) = serde_json::from_slice(&bytes)?;
     if !(1..=10_000).contains(&sequence.len())
         || state
@@ -106,7 +141,12 @@ fn digest(batch: &Batch, nonce: &str) -> io::Result<String> {
     Ok(format!("{result:x}"))
 }
 
-fn request(root: &Path, state: &mut Option<Batch>, payload: &[u8]) -> io::Result<Value> {
+fn request(
+    root: &Path,
+    state: &mut Option<Batch>,
+    gate: &mut Gate,
+    payload: &[u8],
+) -> io::Result<Value> {
     let split = payload
         .iter()
         .position(|&b| b == b'\n')
@@ -119,7 +159,41 @@ fn request(root: &Path, state: &mut Option<Batch>, payload: &[u8]) -> io::Result
     if !body.is_empty() && args.first() != Some(&"prepare") {
         return Err(invalid());
     }
-    match args.as_slice() {
+    // The server serializes all requests. Once the flush succeeds, every
+    // mutation is excluded until this process receives its own binding.
+    let args = match (&*gate, args.as_slice()) {
+        (_, ["ping"]) => return Ok(json!({"status":"ok"})),
+        (Gate::Prepared(label), ["seal", barrier]) if token(barrier) => {
+            let batch = state.as_ref().ok_or_else(invalid)?;
+            confirm_batch(root, batch, label)?;
+            let reply = json!({"status":"held", "barrier":barrier, "n":batch.n,
+                "marker":label, "sum":batch.sum, "flushed":true});
+            *gate = Gate::Held {
+                barrier: (*barrier).into(),
+                marker: label.clone(),
+            };
+            return Ok(reply);
+        }
+        (Gate::Held { barrier, marker }, ["bind", supplied, session])
+            if barrier == supplied && token(session) && session != supplied =>
+        {
+            confirm_batch(root, state.as_ref().ok_or_else(invalid)?, marker)?;
+            *gate = Gate::Bound((*session).into());
+            return Ok(json!({"status":"bound", "barrier":supplied, "session":session}));
+        }
+        (Gate::Bound(session), ["session", supplied, command @ ..])
+            if session == supplied
+                && matches!(
+                    command.first(),
+                    Some(&("query" | "increment" | "mark" | "reset"))
+                ) =>
+        {
+            command
+        }
+        (Gate::Open | Gate::Prepared(_), command) => command,
+        _ => return Err(invalid()),
+    };
+    match args {
         ["prepare", count, label]
             if state.is_none()
                 && matches!(fs::symlink_metadata(root.join("batch.json")),Err(e) if e.kind() == io::ErrorKind::NotFound) =>
@@ -136,8 +210,9 @@ fn request(root: &Path, state: &mut Option<Batch>, payload: &[u8]) -> io::Result
                 challenge,
                 sum: sequence.iter().sum(),
             });
+            *gate = Gate::Prepared((*label).into());
+            return Ok(json!({"status":"ok"}));
         }
-        ["ping"] => {}
         ["reset"] => *state = None,
         ["increment"] => {
             let batch = state.as_mut().ok_or_else(invalid)?;
@@ -159,6 +234,11 @@ fn request(root: &Path, state: &mut Option<Batch>, payload: &[u8]) -> io::Result
             }));
         }
         _ => return Err(invalid()),
+    }
+    // An unscoped mutation consumes eligibility even when a mark is
+    // subsequently restored to its original value. Never drop a live fence.
+    if matches!(gate, Gate::Prepared(_)) {
+        *gate = Gate::Open;
     }
     Ok(json!({"status":"ok"}))
 }
@@ -190,6 +270,7 @@ fn serve(root: &Path, socket: &Path) -> io::Result<()> {
     let listener = UnixListener::bind(socket)?;
     fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
     let mut state = None;
+    let mut gate = Gate::Open;
     for stream in listener.incoming() {
         let mut stream = stream?;
         stream.set_read_timeout(Some(Duration::from_secs(3)))?;
@@ -203,8 +284,8 @@ fn serve(root: &Path, socket: &Path) -> io::Result<()> {
         {
             continue;
         }
-        let reply =
-            request(root, &mut state, &payload).unwrap_or_else(|_| json!({"status":"error"}));
+        let reply = request(root, &mut state, &mut gate, &payload)
+            .unwrap_or_else(|_| json!({"status":"error"}));
         let _ = writeln!(stream, "{reply}");
     }
     Ok(())
@@ -232,9 +313,16 @@ fn client(socket: &Path, args: &[String]) -> io::Result<()> {
         return Err(invalid());
     }
     let reply: Value = serde_json::from_slice(&bytes)?;
+    let command = if args[0] == "session" {
+        args.get(2).ok_or_else(invalid)?.as_str()
+    } else {
+        args[0].as_str()
+    };
     if !matches!(
-        (args[0].as_str(), reply["status"].as_str()),
-        ("query", Some("ready" | "empty"))
+        (command, reply["status"].as_str()),
+        ("seal", Some("held"))
+            | ("bind", Some("bound"))
+            | ("query", Some("ready" | "empty"))
             | (
                 "ping" | "prepare" | "mark" | "increment" | "reset",
                 Some("ok")

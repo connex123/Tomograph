@@ -195,3 +195,143 @@ fn restart_never_replaces_live_socket_or_regular_file() {
     assert!(!g.cmd().arg("serve").output().unwrap().status.success());
     assert_eq!(fs::read(socket).unwrap(), b"preserve");
 }
+
+fn running_guest(case: &str) -> Guest {
+    let root = std::env::temp_dir().join(format!("tomo-seal-{case}-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let mut g = Guest { root, worker: None };
+    g.start();
+    g
+}
+
+#[test]
+fn held_worker_only_accepts_a_single_fresh_binding() {
+    let mut g = running_guest("binding");
+    let barrier = "ab".repeat(32);
+    let session = "cd".repeat(32);
+    let stale = "ef".repeat(32);
+    let nonce = "01".repeat(32);
+    let seal = ["seal", &barrier];
+    let bind = ["bind", &barrier, &session];
+    let query = ["query", &nonce];
+    let scoped = ["session", &session, "query", &nonce];
+    assert!(g.call(&seal, &[]).is_none());
+    g.call(&["prepare", "4", "origin"], &[9; 32]).unwrap();
+    let before = g.call(&query, &[]).unwrap();
+    assert!(g.call(&bind, &[]).is_none());
+    for invalid in [
+        "a".repeat(63),
+        "A".repeat(64),
+        "x".repeat(64),
+        "a".repeat(65),
+    ] {
+        assert!(g.call(&["seal", &invalid], &[]).is_none());
+    }
+    assert_eq!(
+        g.call(&seal, &[]).unwrap(),
+        serde_json::json!({
+            "status":"held", "barrier":barrier, "n":4, "sum":10, "marker":"origin", "flushed":true
+        })
+    );
+    assert!(g.call(&["ping"], &[]).is_some());
+    for command in [
+        seal.as_slice(),
+        &["reset"],
+        &["increment"],
+        &["mark", "drift"],
+        &query,
+        &scoped,
+        &["bind", &stale, &session],
+        &["bind", &barrier, &barrier],
+        &["bind", &barrier, "invalid"],
+        &["bind", &barrier, &session.to_uppercase()],
+    ] {
+        assert!(g.call(command, &[]).is_none());
+    }
+    assert_eq!(
+        g.call(&bind, &[]).unwrap(),
+        serde_json::json!({
+            "status":"bound", "barrier":barrier, "session":session
+        })
+    );
+    assert!(g.call(&["ping"], &[]).is_some());
+    for command in [
+        bind.as_slice(),
+        &["bind", &barrier, &stale],
+        &seal,
+        &query,
+        &["increment"],
+        &["mark", "unscoped"],
+        &["reset"],
+        &["session", &stale, "increment"],
+        &["session", &stale, "query", &nonce],
+        &["session", &session, "bind", &barrier, &stale],
+        &["session", &session, "seal", &barrier],
+        &["session", &session, "ping"],
+    ] {
+        assert!(g.call(command, &[]).is_none());
+    }
+    assert_eq!(g.call(&scoped, &[]).unwrap(), before);
+    g.call(&["session", &session, "increment"], &[]).unwrap();
+    g.call(&["session", &session, "mark", "child"], &[])
+        .unwrap();
+    let after = g.call(&scoped, &[]).unwrap();
+    assert_eq!(after["sum"], 11);
+    assert_eq!(after["marker"], "child");
+    assert_ne!(after["digest"], before["digest"]);
+    g.call(&["session", &session, "reset"], &[]).unwrap();
+    assert!(g.call(&query, &[]).is_none());
+    assert_eq!(g.call(&scoped, &[]).unwrap()["status"], "empty");
+    g.stop();
+    g.start();
+    assert!(g.call(&scoped, &[]).is_none());
+    assert!(g.call(&bind, &[]).is_none());
+    assert!(g.call(&seal, &[]).is_none());
+    assert_eq!(g.call(&query, &[]).unwrap()["status"], "empty");
+}
+
+#[test]
+fn seal_and_bind_require_the_exact_durable_preparation() {
+    let g = running_guest("drift");
+    let barrier = "11".repeat(32);
+    let session = "22".repeat(32);
+    let seal = ["seal", &barrier];
+    let bind = ["bind", &barrier, &session];
+    g.call(&["prepare", "2", "snapshot"], &[42; 32]).unwrap();
+    let directory = g.root.join("var/lib/tomo-worker");
+    let batch = directory.join("batch.json");
+    let pending = directory.join("pending");
+    let original = fs::read(&batch).unwrap();
+    for command in [seal.as_slice(), bind.as_slice()] {
+        fs::write(&pending, b"uncommitted").unwrap();
+        assert!(g.call(command, &[]).is_none());
+        fs::remove_file(&pending).unwrap();
+        for changed in [
+            r#"[[1,2],"edited"]"#,
+            r#"[[1,2],"snapshot"] "#,
+            r#"[[1,2,3],"snapshot"]"#,
+        ] {
+            fs::write(&batch, changed).unwrap();
+            assert!(g.call(command, &[]).is_none());
+            assert_eq!(fs::read_to_string(&batch).unwrap(), changed);
+        }
+        fs::remove_file(&batch).unwrap();
+        assert!(g.call(command, &[]).is_none());
+        fs::write(&batch, &original).unwrap();
+        assert!(g.call(command, &[]).is_some());
+        assert_eq!(fs::read(&batch).unwrap(), original);
+    }
+}
+
+#[test]
+fn mutations_disqualify_prepared_state_even_if_the_marker_is_reverted() {
+    for command in [vec!["increment"], vec!["mark", "new"], vec!["reset"]] {
+        let g = running_guest(command[0]);
+        g.call(&["prepare", "2", "origin"], &[8; 32]).unwrap();
+        g.call(&command, &[]).unwrap();
+        if command[0] == "mark" {
+            g.call(&["mark", "origin"], &[]).unwrap();
+        }
+        assert!(g.call(&["seal", &"33".repeat(32)], &[]).is_none());
+    }
+}

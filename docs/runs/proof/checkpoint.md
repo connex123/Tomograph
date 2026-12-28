@@ -1,0 +1,44 @@
+# Held checkpoint review
+
+This opt-in experiment covers a single serial batch writer on the parent boot disk. It leaves the existing continuity, reset and branch grading protocols available. The barrier does not cover other guest processes or provide protection against a malicious guest.
+
+## What to inspect
+
+| Private event | Required evidence |
+| --- | --- |
+| 8 | The parent prepared the requested batch and marker |
+| 9 | The worker checked the exact durable batch bytes, synced the file and directory, and acknowledged a hold |
+| 10–12 | Capture intent, receipt and ready Point with one frozen boot disk |
+| 13 | The parent opened its own session after the Point was verified |
+| 20, 27, 47 | A, B and the late restore D opened separate sessions inherited from the same hold |
+| 33, 37, 52 | C booted from a copy without restoring memory and reported empty volatile state twice |
+
+The barrier ID covers the marker, batch size, parent and boot aliases, writer generation, capture operation and worker digest. The driver sets a Point label with this ID and checks it at readiness and in a separate inventory listing. A second Point, an uncertain capture or a changed parent blocks the fork. Leave an unresolved job intact for manual reconciliation. The driver cannot automatically resume a lost capture acknowledgment.
+
+The worker blocks mutations and queries while held. Binding requires the same barrier and unchanged batch bytes. Once bound, the worker accepts batch operations only in its session. Each session ID includes the barrier, Point, frozen disk, role and machine aliases. These public identifiers detect accidental cross-run or cross-child reuse. They are unsuitable for authentication.
+
+## Live reproduction
+
+Use an exclusive empty Virtax 0.1.21 lab with the [live adapter setup](../../../adapters/virtax/). Set `TOMO_LAB_IPV4` at adapter build time, configure the private endpoint and supply the key through the environment. Use a private lab root with mode 0700. Keep the challenge private until the run ends. Generate a fresh 32-byte challenge for every trial.
+
+```sh
+umask 077
+cargo build --locked -p tomo
+cargo build --locked --release -p tomo-worker --target x86_64-unknown-linux-musl
+(cd adapters/virtax && cargo build --locked --features virtax-021 --bin live)
+WORKER=target/x86_64-unknown-linux-musl/release/tomo-worker
+PIN=$(sha256sum "$WORKER" | cut -d' ' -f1)
+python3 -c 'import secrets,sys; sys.stdout.buffer.write(secrets.token_bytes(32))' > question.bin
+python3 scripts/checkpoint_review.py --root "$LAB" --batch 4093 \
+  --live-disposable adapters/virtax/target/debug/live --worker "$WORKER" \
+  --worker-sha256 "$PIN" --tomo target/debug/tomo < question.bin > proof.json
+```
+
+Run the following offline after a successful capture. Use the worker digest from the trusted build. Supplying a changed challenge or digest must fail.
+
+```sh
+python3 scripts/checkpoint_review.py --replay proof.json --worker-sha256 "$PIN" \
+  --tomo target/debug/tomo < question.bin
+```
+
+Private review compares the SQLite journal, JSONL records and continuity export. Public replay checks the transcript with the Rust verifier, recomputes the eight nonempty challenge replies, tests both cold observations and derives the expected barrier and sessions. A public file alone cannot prove that the host actually flushed a disk, observed the labels or performed cleanup.

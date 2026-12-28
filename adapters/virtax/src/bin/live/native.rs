@@ -645,6 +645,10 @@ impl Native {
             && self.pending.contains_key(&format!("{action}/{target}"))
     }
 
+    pub(super) fn generation(&self) -> i64 {
+        self.run.generation()
+    }
+
     pub fn settled(&self) -> bool {
         !self.poisoned && self.pending.is_empty()
     }

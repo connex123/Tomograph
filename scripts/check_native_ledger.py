@@ -70,6 +70,18 @@ def hex_value(value, length=32):
     return value
 
 
+def checkpoint_barrier(marker, n, parent, boot, worker):
+    """Derive the hold for generation one and capture intent ten using public aliases."""
+    preimage = f"tomo-held-v1/{marker}/{n}/{parent}/{boot}/1/10/{worker}"
+    return hashlib.sha256(preimage.encode()).hexdigest()
+
+
+def checkpoint_session(barrier, point, frozen, role, machine):
+    """Bind one writer to the ready Point using public aliases."""
+    preimage = f"tomo-bound-v1/{barrier}/{point}/{frozen}/{role}/{machine}"
+    return hashlib.sha256(preimage.encode()).hexdigest()
+
+
 def parse(line):
     event = json.loads(line.decode("utf-8"), object_pairs_hook=unique)
     require(set(event) == {"stage", "action", "details", "elapsed_us"})
@@ -330,14 +342,49 @@ class Lifecycle:
             self.remove("stop", machine=machine)
         self.remove("remove_machine", machine=machine)
 
+    def checkpoint_hold(self, marker, n, alias):
+        inventory = self.events[0]["details"]
+        require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
+        require(self.index == 8 and self.restart is None)
+        machine, boot = self.machines["parent"], self.disks["parent"]
+        held = self.take("observed", "checkpoint_held", machine=machine, boot=boot,
+                         generation=1, capture=10)
+        require(set(held) == {"worker", "barrier", "ack"})
+        worker = hex_value(held["worker"], 64)
+        barrier = checkpoint_barrier(marker, n, alias(machine), alias(boot), worker)
+        ack = dict(status="held", barrier=barrier, n=n, marker=marker,
+                   sum=n * (n + 1) // 2, flushed=True)
+        require(held["barrier"] == barrier and _canonical(held["ack"]) == _canonical(ack))
+        return barrier
+
     def proof(self):
         setup = self.take("observed", "prepared", machine=self.machines["parent"])
         require(set(setup) == {"n", "marker"})
         marker, n = hex_value(setup["marker"]), setup["n"]
         require(type(n) is int and 1 <= n <= 10000)
+
+        def alias(identity):
+            return hashlib.sha256(f"{marker}/{identity}".encode()).hexdigest()
+
+        barrier = self.checkpoint_hold(marker, n, alias) if self.next_is("checkpoint_held") else None
+        sessions = set()
+
+        def bind(role):
+            if barrier is None:
+                return
+            machine, point = self.machines[role], self.points[0]
+            session = checkpoint_session(barrier, alias(point), alias(self.frozen), role, alias(machine))
+            require(session != barrier and session not in sessions)
+            self.exact("observed", "checkpoint_bound", role=role, machine=machine, point=point,
+                       frozen_boot=self.frozen, barrier=barrier, session=session)
+            sessions.add(session)
+
         self.capture()
+        bind("parent")
         for role in ("a", "b", "cold"):
             self.launch(role)
+            if role != "cold":
+                bind(role)
         reset = False
         nonces, digests = {}, {}
         probe_values = []
@@ -347,8 +394,10 @@ class Lifecycle:
             if i == 5:
                 self.exact("observed", "write_b", machine=self.machines["b"])
                 self.launch("d")
+                bind("d")
                 reset = self.next_is("reset_a")
                 if reset:
+                    require(barrier is None)
                     extra = self.take("observed", "reset_a", machine=self.machines["a"],
                                       prior_state_checked=True)
                     if extra:  # Legacy resets only recorded the precondition flag.
@@ -379,11 +428,13 @@ class Lifecycle:
                 require(digests.setdefault((final, i == 6), digest) == digest)
         witnesses = [*nonces.values(), *digests.values(), *probe_values]
         require(len(set(witnesses)) == len(witnesses))
+        if barrier is not None:
+            require(self.next_is("cold_final"))
         if self.next_is("cold_final"):
             last = self.take("observed", "cold_final", machine=self.machines["cold"], nonce=nonces[True])
             require(last == {"response": cold} and type(last["response"]["n"]) is int)
             if self.next_is("branch_plan"):
-                require(n == 317 and not reset)
+                require(n == 317 and not reset and barrier is None)
                 return self.branch_points()
         return None
 

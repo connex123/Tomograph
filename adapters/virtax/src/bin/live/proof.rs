@@ -1,5 +1,9 @@
 //! Two fresh questions for a single prepared Rust process and its forks.
-use super::{Lab, Result, worker};
+use super::{
+    Lab, Result,
+    checkpoint::{self, Checkpoint},
+    worker,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs::File, io::Read, time::Duration};
@@ -31,8 +35,8 @@ pub(super) fn answer(secret: &[u8; 32], nonce: &[u8; 32], total: u64) -> String 
     hex(&h.finalize())
 }
 
-async fn query(lab: &mut Lab, id: &str, nonce: &str) -> Result<()> {
-    let response = worker::call(lab, id, &["query", nonce], vec![]).await?;
+async fn query(lab: &mut Lab, cp: Option<&Checkpoint>, id: &str, nonce: &str) -> Result<()> {
+    let response = checkpoint::call(lab, cp, id, &["query", nonce]).await?;
     lab.record(
         "observed",
         "query",
@@ -43,6 +47,7 @@ async fn query(lab: &mut Lab, id: &str, nonce: &str) -> Result<()> {
 #[derive(PartialEq)]
 pub(super) enum Mode {
     Control,
+    Checkpoint,
     Reset,
     Branch,
 }
@@ -55,6 +60,7 @@ pub(super) async fn exercise(
     secret: [u8; 32],
 ) -> Result<(Value, [String; 2])> {
     let parent = lab.parent(worker::START).await?;
+    let pin = (mode == Mode::Checkpoint).then(|| hex(&Sha256::digest(&bytes)));
     worker::install(lab, &parent, bytes).await?;
     if mode == Mode::Branch {
         super::file_probe::write(lab, &parent, "left", false).await?;
@@ -72,21 +78,44 @@ pub(super) async fn exercise(
         "prepared",
         json!({"machine":parent,"n":n,"marker":marker}),
     )?;
-    lab.capture(&parent).await?;
+    let mut checkpoint = if let Some(pin) = pin {
+        Some(Checkpoint::capture(lab, &parent, n, &marker, &pin).await?)
+    } else {
+        lab.capture(&parent).await?;
+        None
+    };
     let first = random()?;
-    let a = lab.child("A", true, "").await?;
-    let b = lab.child("B", true, "").await?;
+    let a = checkpoint::restore(lab, &mut checkpoint, "A").await?;
+    let b = checkpoint::restore(lab, &mut checkpoint, "B").await?;
     let c = lab.child("cold", false, worker::START).await?;
     for id in [&parent, &a, &b, &c] {
-        query(lab, id, &hex(&first)).await?;
+        query(
+            lab,
+            if id == &c { None } else { checkpoint.as_ref() },
+            id,
+            &hex(&first),
+        )
+        .await?;
     }
-    worker::call(lab, &a, &["increment"], vec![]).await?;
-    worker::call(lab, &a, &["mark", &format!("{marker}-A")], vec![]).await?;
+    checkpoint::call(lab, checkpoint.as_ref(), &a, &["increment"]).await?;
+    checkpoint::call(
+        lab,
+        checkpoint.as_ref(),
+        &a,
+        &["mark", &format!("{marker}-A")],
+    )
+    .await?;
     lab.record("observed", "write_a", json!({"machine":a}))?;
-    query(lab, &b, &hex(&first)).await?;
-    worker::call(lab, &b, &["mark", &format!("{marker}-B")], vec![]).await?;
+    query(lab, checkpoint.as_ref(), &b, &hex(&first)).await?;
+    checkpoint::call(
+        lab,
+        checkpoint.as_ref(),
+        &b,
+        &["mark", &format!("{marker}-B")],
+    )
+    .await?;
     lab.record("observed", "write_b", json!({"machine":b}))?;
-    let d = lab.child("D", true, "").await?;
+    let d = checkpoint::restore(lab, &mut checkpoint, "D").await?;
     let sum = u64::from(n) * (u64::from(n) + 1) / 2;
     if mode == Mode::Reset {
         let probe = random()?;
@@ -106,7 +135,7 @@ pub(super) async fn exercise(
     }
     let second = random()?;
     for id in [&parent, &a, &b, &d] {
-        query(lab, id, &hex(&second)).await?;
+        query(lab, checkpoint.as_ref(), id, &hex(&second)).await?;
     }
     // The cold worker is still running. Check durable input and lack of
     // volatile state again after both writes, without changing v1 exports.
@@ -250,7 +279,17 @@ pub(super) fn challenge(mut input: impl Read) -> Result<[u8; 32]> {
     Ok(value)
 }
 
-pub async fn run(n: u32, path: &str, digest: &str, reset: bool, review: bool) -> Result<Value> {
+pub async fn run(
+    n: u32,
+    path: &str,
+    digest: &str,
+    reset: bool,
+    review: bool,
+    checkpoint: bool,
+) -> Result<Value> {
+    if checkpoint && (!cfg!(feature = "virtax-021") || !review || reset) {
+        return Err("requires Virtax 0.1.21 checkpoint review".into());
+    }
     let secret = if review {
         challenge(std::io::stdin().lock())?
     } else {
@@ -266,7 +305,13 @@ pub async fn run(n: u32, path: &str, digest: &str, reset: bool, review: bool) ->
             &mut lab,
             n,
             bytes,
-            if reset { Mode::Reset } else { Mode::Control },
+            if checkpoint {
+                Mode::Checkpoint
+            } else if reset {
+                Mode::Reset
+            } else {
+                Mode::Control
+            },
             secret,
         ),
     )

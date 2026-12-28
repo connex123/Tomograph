@@ -251,6 +251,35 @@ def proof(reset, *, probe=False, cold_final=False):
     return rows + base[34:]
 
 
+def checkpoint_proof(*, reset=False, cold_final=True):
+    """Independent fixed vectors for proof()'s marker, identities, count and worker."""
+    barrier = "0f1de1c93d6964a8a2a6ed31115e826f168f9a594196134ccc9491c6a2e2d512"
+    sessions = {
+        "parent": "08213cb559edee8b32fda740c0152f465e483a76b7d9f95753c4e95a53ee95d6",
+        "a": "868e6b124c1eb50a06e2b3f7e8c97c02334a5acffc38538499cf1b7cec35f505",
+        "b": "e2b961808f0f294b1350263b49bae15fcc83d4befeeac578163dac64e25d1bd5",
+        "d": "85662f8ee4efe6f79fed2adb54eab6c16f15c47b4cf7145c63aba51006a9a992",
+    }
+    rows = []
+    for row in proof(reset, cold_final=cold_final):
+        rows.append(row)
+        if row["action"] == "prepared":
+            ack = dict(status="held", barrier=barrier, n=10, marker="c"*32, sum=55, flushed=True)
+            held = dict(machine="private-m-parent", boot="private-d-parent", generation=1,
+                        capture=10, barrier=barrier, worker="cd"*32, ack=ack)
+            rows.append(dict(stage="observed", action="checkpoint_held", details=held))
+        if row["action"] == "point_ready":
+            role = "parent"
+        elif row["action"] == "running" and row["details"]["role"] in ("a", "b", "d"):
+            role = row["details"]["role"]
+        else:
+            continue
+        bound = dict(machine="private-m-"+role, role=role, point="private-p",
+                     frozen_boot="private-f", barrier=barrier, session=sessions[role])
+        rows.append(dict(stage="observed", action="checkpoint_bound", details=bound))
+    return rows
+
+
 def branch_inspection(tamper=False, secret=bytes(range(32))):
     """Continuity fixture for a supplied private challenge."""
     base = proof(False, cold_final=True)
@@ -434,6 +463,65 @@ class Ledger(unittest.TestCase):
             final_a["sum"] = 55
             self.write(rows)
             self.reject()
+
+    def test_checkpoint_preserves_private_hold_and_four_sessions(self):
+        rows = checkpoint_proof()
+        self.write(rows)
+        counts, verified = verify_records(self.path)
+        self.assertEqual(verified, rows)
+        self.assertEqual(counts["generations"], 1)
+        self.assertEqual(verified[9]["details"]["operation"], 10)
+        self.assertEqual([r["details"]["role"] for r in verified if r["action"] == "checkpoint_bound"],
+                         ["parent", "a", "b", "d"])
+
+    def test_checkpoint_rejects_stale_or_unflushed_preparation(self):
+        for field, value in (
+                ("generation", 2), ("generation", True), ("capture", 9), ("capture", 10.0),
+                ("machine", "private-m-a"), ("boot", "private-d-a"), ("worker", "ef"*32),
+                ("barrier", "0"*64), ("ack.barrier", "1"*64), ("ack.marker", "a"*32),
+                ("ack.flushed", 1), ("ack.flushed", False), ("ack.n", 10.0), ("ack.sum", 54),
+                ("ack.sum", 55.0), ("ack.extra", 1), ("ack.status", "ok")):
+            with self.subTest(field=field, value=value):
+                rows = checkpoint_proof()
+                held = rows[8]["details"]
+                if field.startswith("ack."):
+                    held = held["ack"]
+                held[field.split(".")[-1]] = value
+                self.write(rows)
+                self.reject()
+
+    def test_checkpoint_rejects_substituted_bindings(self):
+        for role in ("parent", "a", "b", "d"):
+            for key, value in (("point", "other"), ("frozen_boot", "other"), ("barrier", "a"*64),
+                               ("role", "cold"), ("machine", "private-m-cold"), ("session", "9"*64)):
+                with self.subTest(role=role, key=key):
+                    rows = checkpoint_proof()
+                    bound = next(r["details"] for r in rows if r["action"] == "checkpoint_bound"
+                                 and r["details"]["role"] == role)
+                    bound[key] = value
+                    self.write(rows)
+                    self.reject()
+
+    def test_checkpoint_rejects_wrong_schedule(self):
+        for case in ("missing_hold", "early_release", "missing_bind", "reuse", "cold_bind",
+                     "reset", "no_final", "restart", "duplicate"):
+            with self.subTest(case=case):
+                rows = checkpoint_proof(reset=case == "reset", cold_final=case != "no_final")
+                bindings = [i for i, row in enumerate(rows) if row["action"] == "checkpoint_bound"]
+                if case == "missing_hold":
+                    del rows[8]
+                elif case == "early_release":
+                    rows[11], rows[12] = rows[12], rows[11]
+                elif case == "missing_bind":
+                    del rows[bindings[-1]]
+                elif case == "reuse":
+                    rows[bindings[2]]["details"]["session"] = rows[bindings[1]]["details"]["session"]
+                elif case == "cold_bind":
+                    rows.insert(bindings[2]+7, deepcopy(rows[bindings[2]]))
+                elif case == "duplicate":
+                    rows.insert(12, deepcopy(rows[12]))
+                self.write(rows, restart=10 if case == "restart" else None)
+                self.reject()
 
     def test_optional_proof_evidence(self):
         for reset, probe, cold in ((True, True, True), (True, True, False),

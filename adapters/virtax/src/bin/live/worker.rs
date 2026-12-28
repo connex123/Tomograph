@@ -179,14 +179,26 @@ fn allowed(args: &[&str], bytes: usize) -> bool {
                     .parse::<u32>()
                     .is_ok_and(|n| (1..=10000).contains(&n) && n.to_string() == *size)
         }
-        ["ping" | "increment" | "reset"] => bytes == 0,
-        ["mark", label] => bytes == 0 && marker(label),
-        ["query", nonce] => bytes == 0 && hex(nonce),
+        ["ping"] => bytes == 0,
+        ["seal", barrier] => bytes == 0 && hex(barrier),
+        ["bind", barrier, session] => {
+            bytes == 0 && hex(barrier) && hex(session) && barrier != session
+        }
+        ["session", session, command @ ..] => bytes == 0 && hex(session) && batch_command(command),
+        command => bytes == 0 && batch_command(command),
+    }
+}
+
+fn batch_command(args: &[&str]) -> bool {
+    match args {
+        ["increment" | "reset"] => true,
+        ["mark", label] => marker(label),
+        ["query", nonce] => hex(nonce),
         _ => false,
     }
 }
 
-fn response(bytes: &[u8], query: bool) -> Result<Value> {
+fn response(bytes: &[u8], args: &[&str]) -> Result<Value> {
     const INVALID: &str = "unexpected worker response";
     let line = bytes
         .strip_suffix(b"\n")
@@ -198,12 +210,31 @@ fn response(bytes: &[u8], query: bool) -> Result<Value> {
     if v.to_string().as_bytes() != line {
         return Err(INVALID.into());
     }
-    if !query {
-        return if v == serde_json::json!({"status":"ok"}) {
-            Ok(v)
-        } else {
-            Err(INVALID.into())
-        };
+    match args {
+        ["seal", barrier] => {
+            let n = v["n"]
+                .as_u64()
+                .filter(|n| (1..=10000).contains(n))
+                .ok_or(INVALID)?;
+            let label = v["marker"].as_str().filter(|s| marker(s)).ok_or(INVALID)?;
+            // Sealing is restricted to an unmodified, prepared batch.
+            let expected = serde_json::json!({
+                "status":"held", "barrier":barrier, "n":n, "marker":label,
+                "sum":n*(n+1)/2, "flushed":true
+            });
+            return (v == expected).then_some(v).ok_or_else(|| INVALID.into());
+        }
+        ["bind", barrier, session] => {
+            let expected =
+                serde_json::json!({"status":"bound","barrier":barrier,"session":session});
+            return (v == expected).then_some(v).ok_or_else(|| INVALID.into());
+        }
+        ["query", _] | ["session", _, "query", _] => {}
+        _ => {
+            return (v == serde_json::json!({"status":"ok"}))
+                .then_some(v)
+                .ok_or_else(|| INVALID.into());
+        }
     }
     let fields = v.as_object().ok_or(INVALID)?;
     if fields.len() != 5
@@ -233,7 +264,7 @@ pub async fn call(lab: &Lab, id: &str, args: &[&str], input: Vec<u8>) -> Result<
             .chain(args.iter().copied()),
     );
     let output = exec(&lab.client, id, cmd, input).await?;
-    response(&output, args[0] == "query")
+    response(&output, args)
 }
 
 #[cfg(test)]
@@ -307,19 +338,19 @@ mod tests {
         assert!(!allowed(&["ping"], 32));
         assert!(!allowed(&["mark", "$bad"], 0));
         assert!(!allowed(&["query", "short"], 0));
-        assert!(response(b"{\"status\":\"ok\"}\n", false).is_ok());
+        assert!(response(b"{\"status\":\"ok\"}\n", &["ping"]).is_ok());
         for bad in [
             b"{\"status\":\"ok\",\"status\":\"ok\"}\n".as_slice(),
             b"{\"status\":\"ok\",\"value\":\"secret\"}\n",
             b"secret",
         ] {
             assert_eq!(
-                response(bad, false).unwrap_err(),
+                response(bad, &["ping"]).unwrap_err(),
                 "unexpected worker response"
             );
         }
         let mut row = json!({"status":"empty","marker":"base","digest":null,"n":17,"sum":null});
-        let check = |v: &Value| response(format!("{v}\n").as_bytes(), true);
+        let check = |v: &Value| response(format!("{v}\n").as_bytes(), &["query", &"aa".repeat(32)]);
         assert!(check(&row).is_ok());
         row["status"] = json!("ready");
         assert!(check(&row).is_err());
@@ -328,6 +359,77 @@ mod tests {
         assert!(check(&row).is_ok());
         row["untrusted"] = json!("secret");
         assert!(check(&row).is_err());
+    }
+
+    #[test]
+    fn checkpoint_commands_are_framed_and_scoped() {
+        let barrier = "aa".repeat(32);
+        let session = "bb".repeat(32);
+        let nonce = "cc".repeat(32);
+        for args in [
+            &["seal", &barrier][..],
+            &["bind", &barrier, &session],
+            &["session", &session, "query", &nonce],
+            &["session", &session, "mark", "base"],
+            &["session", &session, "increment"],
+            &["session", &session, "reset"],
+        ] {
+            assert!(allowed(args, 0));
+            assert!(!allowed(args, 1));
+        }
+        for args in [
+            &["seal", &"A".repeat(64)][..],
+            &["bind", &barrier, &barrier],
+            &["bind", &barrier, "short"],
+            &["session", "short", "increment"],
+            &["session", &session, "query", "bad"],
+            &["session", &session, "seal", &barrier],
+            &["session", &session, "ping"],
+            &["session", &session, "prepare", "1", "base"],
+            &["session", &session, "session", &session, "reset"],
+            &["session", &session, "increment", "extra"],
+        ] {
+            assert!(!allowed(args, 0));
+        }
+        let query = json!({"status":"ready","marker":"base","digest":nonce,"n":2,"sum":3});
+        let bytes = format!("{query}\n");
+        assert!(response(bytes.as_bytes(), &["session", &session, "query", &nonce]).is_ok());
+        assert!(response(bytes.as_bytes(), &["session", &session, "increment"]).is_err());
+    }
+
+    #[test]
+    fn checkpoint_replies_require_the_exact_binding_and_flushed_batch() {
+        let barrier = "aa".repeat(32);
+        let session = "bb".repeat(32);
+        let held = json!({"status":"held","barrier":barrier,"n":17,"marker":"base","sum":153,"flushed":true});
+        let bound = json!({"status":"bound","barrier":barrier,"session":session});
+        let seal = ["seal", barrier.as_str()];
+        let bind = ["bind", barrier.as_str(), session.as_str()];
+        let check = |v: &Value, args: &[&str]| response(format!("{v}\n").as_bytes(), args);
+        assert_eq!(check(&held, &seal).unwrap(), held);
+        assert_eq!(check(&bound, &bind).unwrap(), bound);
+        assert!(check(&held, &bind).is_err());
+        assert!(check(&bound, &seal).is_err());
+        assert!(check(&bound, &["bind", &session, &barrier]).is_err());
+        assert!(check(&bound, &["bind", &barrier, &"cc".repeat(32)]).is_err());
+        assert!(check(&held, &["seal", &session]).is_err());
+        for (key, bad) in [
+            ("status", json!("ok")),
+            ("flushed", json!(false)),
+            ("flushed", json!(1)),
+            ("n", json!(0)),
+            ("n", json!(17.0)),
+            ("sum", json!(154)),
+            ("marker", json!("")),
+            ("extra", json!("unknown")),
+        ] {
+            let mut changed = held.clone();
+            changed[key] = bad;
+            assert!(check(&changed, &seal).is_err());
+        }
+        let mut changed = bound;
+        changed["extra"] = json!(false);
+        assert!(check(&changed, &bind).is_err());
     }
 
     #[test]

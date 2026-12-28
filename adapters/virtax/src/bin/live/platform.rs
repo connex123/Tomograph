@@ -414,7 +414,7 @@ fn grade_copy_ready(
             .is_some_and(|r| r.0 == role)
 }
 
-fn grade_vm_matches(vm: &virtax::Machine, role: &str, token: &str) -> bool {
+fn single_boot_vm_matches(vm: &virtax::Machine, role: &str, token: &str) -> bool {
     vm.from.is_none()
         && vm.name == format!("tomo-{role}")
         && vm.labels.len() == 2
@@ -429,7 +429,7 @@ fn grade_vm_matches(vm: &virtax::Machine, role: &str, token: &str) -> bool {
         && vm.labels.get("tomo").map(String::as_str) == Some(role)
 }
 
-fn check_grade_disk(disk: &virtax::Disk, role: &str, token: &str) -> R<()> {
+fn check_owned_disk(disk: &virtax::Disk, role: &str, token: &str) -> R<()> {
     if disk.name != format!("tomo-{role}")
         || disk.labels.len() != 2
         || disk.labels.get("tomo-run").map(String::as_str) != Some(token)
@@ -439,7 +439,7 @@ fn check_grade_disk(disk: &virtax::Disk, role: &str, token: &str) -> R<()> {
         || disk.doubtful.is_some()
         || disk.size.whole() == 0
     {
-        return Err("grading disk identity or state mismatch".into());
+        return Err("disk identity or state mismatch".into());
     }
     Ok(())
 }
@@ -1005,7 +1005,7 @@ impl Lab {
             return Err("template requires fresh grading lab".into());
         }
         let template = self.prepare_disk_from(TEMPLATE, None).await?;
-        check_grade_disk(&template, TEMPLATE, &self.token)
+        check_owned_disk(&template, TEMPLATE, &self.token)
     }
 
     // Check the whole exclusive inventory before changing ownership. This
@@ -1029,7 +1029,7 @@ impl Lab {
             let role = COPY_ORDER[offset + i].0;
             if !live.iter().any(|vm| {
                 m.confirms(vm, &self.token)
-                    && grade_vm_matches(vm, role, &self.token)
+                    && single_boot_vm_matches(vm, role, &self.token)
                     && vm.moving.is_none()
                     && vm.arriving.is_none()
                     && vm.called_off.is_none()
@@ -1048,7 +1048,7 @@ impl Lab {
                 .position(|d| d.id.as_str() == id)
                 .ok_or("missing grading disk")?;
             let disk = disks.swap_remove(index);
-            check_grade_disk(&disk, role, &self.token)?;
+            check_owned_disk(&disk, role, &self.token)?;
             if i == 0 {
                 return Ok(disk);
             }
@@ -1109,7 +1109,7 @@ impl Lab {
         self.closed = false;
         let id = self.disks[0].clone();
         let disk = self.prepare_disk_from(role, Some(id)).await?;
-        check_grade_disk(&disk, role, &self.token)?;
+        check_owned_disk(&disk, role, &self.token)?;
         if disk.size != template.size || disk.architecture != template.architecture {
             return Err("grading copy size or architecture changed".into());
         }
@@ -1391,7 +1391,7 @@ impl Lab {
         {
             return Err("capture requires the original parent exactly once".into());
         }
-        self.capture_owned(parent_id).await
+        self.capture_owned(parent_id, None).await
     }
 
     fn has_proof_lineage(&self) -> bool {
@@ -1454,21 +1454,102 @@ impl Lab {
             self.point.take().ok_or("missing previous Point")?,
             self.frozen.take().ok_or("missing previous boot")?,
         ));
-        self.capture_owned(id).await
+        self.capture_owned(id, None).await
     }
 
-    async fn capture_owned(&mut self, parent_id: &str) -> R<()> {
+    pub(super) fn checkpoint_source(&self, parent: &str) -> R<&str> {
+        let [machine] = self.machines.as_slice() else {
+            return Err("expected one checkpoint parent".into());
+        };
+        if self.closed
+            || !self.native.settled()
+            || self.native.generation() != 1
+            || self.trace.len() != 8
+            || self.trace[7]["action"] != "prepared"
+            || self.trace[7]["details"]["machine"] != parent
+            || machine.id != parent
+            || self.disks.as_slice() != [machine.boot.as_str()]
+            || self.point.is_some()
+            || !self.earlier_points.is_empty()
+        {
+            return Err("invalid checkpoint source".into());
+        }
+        Ok(&machine.boot)
+    }
+
+    pub(super) async fn capture_held(
+        &mut self,
+        parent: &str,
+        barrier: &str,
+    ) -> R<(String, String)> {
+        if self.trace.len() != 9
+            || self.trace[8]["action"] != "checkpoint_held"
+            || self.trace[8]["details"]["barrier"] != barrier
+            || self.trace[8]["details"]["machine"] != parent
+            || !self.native.settled()
+            || self.closed
+            || self.point.is_some()
+        {
+            return Err("missing checkpoint acknowledgment".into());
+        }
+        // An ambiguous capture must leave the held parent and evidence intact.
+        self.closed = true;
+        let vm = sdk("held parent", self.client.machine(parent).get()).await?;
+        let [owned] = self.machines.as_slice() else {
+            return Err("expected held parent".into());
+        };
+        if !owned.confirms(&vm, &self.token)
+            || !single_boot_vm_matches(&vm, "parent", &self.token)
+            || vm.moving.is_some()
+            || vm.arriving.is_some()
+            || vm.called_off.is_some()
+            || self.trace[8]["details"]["boot"] != owned.boot
+            || !sdk("pre-capture Points", self.client.points().list())
+                .await?
+                .is_empty()
+        {
+            return Err("held parent or Point inventory changed".into());
+        }
+        let disk = sdk("held boot", self.client.disk(owned.boot.as_str()).get()).await?;
+        if disk.id.as_str() != owned.boot {
+            return Err("held disk changed".into());
+        }
+        check_owned_disk(&disk, "parent", &self.token)?;
+        self.capture_owned(parent, Some(barrier)).await?;
+        let pair = (
+            self.point.clone().ok_or("missing Point")?,
+            self.frozen.clone().ok_or("missing frozen disk")?,
+        );
+        let points = sdk("checkpoint inventory", self.client.points().list()).await?;
+        let [point] = points.as_slice() else {
+            return Err("ambiguous checkpoint inventory".into());
+        };
+        if point.id.as_str() != pair.0
+            || point.of.as_str() != parent
+            || point.doubtful.is_some()
+            || !matches!(point.state, PointState::Ready)
+            || point.disks.len() != 1
+            || point.disk("boot").map(|id| id.as_str()) != Some(pair.1.as_str())
+            || point.labels.get("tomo-barrier").map(String::as_str) != Some(barrier)
+        {
+            return Err("checkpoint changed after readiness".into());
+        }
+        self.closed = false;
+        Ok(pair)
+    }
+
+    async fn capture_owned(&mut self, parent_id: &str, barrier: Option<&str>) -> R<()> {
         self.record("intent", "capture", json!({"parent":parent_id}))?;
-        let point = sdk(
-            "capture",
-            self.client
-                .machine(parent_id)
-                .capture()
-                .name(format!("tomo-origin-{}", self.earlier_points.len()))
-                .label("tomo", "origin")
-                .label("tomo-run", self.token.as_str()),
-        )
-        .await?;
+        let machine = self.client.machine(parent_id);
+        let mut request = machine
+            .capture()
+            .name(format!("tomo-origin-{}", self.earlier_points.len()))
+            .label("tomo", "origin")
+            .label("tomo-run", self.token.as_str());
+        if let Some(id) = barrier {
+            request = request.label("tomo-barrier", id);
+        }
+        let point = sdk("capture", request).await?;
         let id = point.id.to_string();
         if id.is_empty() || self.earlier_points.iter().any(|(point, _)| point == &id) {
             return Err("empty or reused Point ID".into());
@@ -1477,6 +1558,11 @@ impl Lab {
         self.record("receipt", "capture", json!({"point":id,"parent":parent_id}))?;
         let ready = sdk("point readiness", self.client.point(&point.id).ready()).await?;
         if ready.id != point.id
+            || barrier.is_some_and(|id| {
+                ready.labels.get("tomo-barrier").map(String::as_str) != Some(id)
+                    || ready.labels.get("tomo-run") != Some(&self.token)
+                    || ready.labels.get("tomo").map(String::as_str) != Some("origin")
+            })
             || ready.of.as_str() != parent_id
             || ready.doubtful.is_some()
             || ready.disks.len() != 1
@@ -1618,7 +1704,7 @@ impl Lab {
         )
         .await?;
         if (matches!(role, "gradeleft" | "graderight") || COPY_ORDER.iter().any(|r| r.0 == role))
-            && !grade_vm_matches(&live, role, &self.token)
+            && !single_boot_vm_matches(&live, role, &self.token)
         {
             return Err("grading VM identity or isolation mismatch".into());
         }

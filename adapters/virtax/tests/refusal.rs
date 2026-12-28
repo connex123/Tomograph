@@ -77,7 +77,11 @@ fn submission_gate_runs_before_any_provider_call() {
 #[test]
 fn review_requires_exact_binary_challenge_before_loading_worker() {
     use std::{io::Write, process::Stdio};
-    for flag in ["--review-proof", "--review-reset-control"] {
+    let mut flags = vec!["--review-proof", "--review-reset-control"];
+    if cfg!(feature = "virtax-021") {
+        flags.push("--review-checkpoint");
+    }
+    for flag in flags {
         for size in [0, 31, 32, 33] {
             let mut child = Command::new(env!("CARGO_BIN_EXE_live"))
                 .env_clear()

@@ -5,6 +5,7 @@ mod branch;
 mod branch_inspect;
 mod branch_recovery;
 mod candidates;
+mod checkpoint;
 mod file_probe;
 mod fork;
 mod fork_inspect;
@@ -260,7 +261,11 @@ async fn main() -> ExitCode {
     } else if let [flag, value, path, digest] = args.as_slice()
         && matches!(
             flag.as_str(),
-            "--live-proof" | "--live-reset-control" | "--review-proof" | "--review-reset-control"
+            "--review-checkpoint"
+                | "--live-proof"
+                | "--live-reset-control"
+                | "--review-proof"
+                | "--review-reset-control"
         )
     {
         let Some(n) = batch(&["--live-disposable".into(), value.clone()]) else {
@@ -272,6 +277,7 @@ async fn main() -> ExitCode {
             digest,
             flag.ends_with("-reset-control"),
             flag.starts_with("--review-"),
+            flag == "--review-checkpoint",
         )
         .await
     } else if let [flag, value, path] = args.as_slice()
