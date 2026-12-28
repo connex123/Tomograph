@@ -34,7 +34,7 @@ pub struct Native {
     next: i64,
     pending: BTreeMap<String, (i64, Command)>,
     poisoned: bool,
-    needs_retirement_receipt: bool,
+    needs_recovered_receipt: bool,
     #[cfg(feature = "fault-drills")]
     pub(super) interrupt_projection: Option<bool>,
 }
@@ -84,6 +84,7 @@ enum Mode {
     TemplateCleanup(usize),
     SeededCleanup,
     InspectorRemoved,
+    CapturePending,
     InspectorStopPending,
     InspectorRemovalPending,
     DiskRemovalPending,
@@ -191,6 +192,19 @@ impl Native {
             &std::env::var("VIRTAX_API").map_err(failed)?,
             log,
         )
+    }
+
+    /// The caller checks the complete held-worker proof and independently
+    /// identifies one matching Point before acknowledging this dispatch.
+    pub(super) fn open_pending_capture(token: &str, log: &str) -> Result<Self> {
+        Self::load(
+            Path::new("native.sqlite"),
+            token,
+            &std::env::var("VIRTAX_API").map_err(failed)?,
+            Some(log),
+            Mode::CapturePending,
+        )
+        .map(|(native, _)| native)
     }
 
     /// The inspector VM is gone but its three disk receipts are still live.
@@ -351,7 +365,7 @@ impl Native {
             next: 1,
             pending: BTreeMap::new(),
             poisoned: false,
-            needs_retirement_receipt: pending_retirement,
+            needs_recovered_receipt: pending_retirement || mode == Mode::CapturePending,
             #[cfg(feature = "fault-drills")]
             interrupt_projection: None,
         };
@@ -472,6 +486,34 @@ impl Native {
                 let generations = vec![1; events.len()];
                 (events, generations)
             };
+            if mode == Mode::CapturePending {
+                // The hold and dispatch must both belong to the initial writer.
+                // Empty generations left by unsuccessful checks are harmless.
+                if events.len() != 10
+                    || raw.len() > 32768
+                    || ledger.run.generation() < 2
+                    || history
+                        .iter()
+                        .filter(|e| e.kind == "dispatch" && e.request.ends_with("/capture"))
+                        .count()
+                        != 1
+                {
+                    return Err(ERROR.into());
+                }
+                let held: Value = serde_json::from_slice(&events[8]).map_err(failed)?;
+                let intent: Value = serde_json::from_slice(&events[9]).map_err(failed)?;
+                let d = &held["details"];
+                if held["stage"] != "observed"
+                    || held["action"] != "checkpoint_held"
+                    || d["generation"] != 1
+                    || d["capture"] != 10
+                    || intent["stage"] != "intent"
+                    || intent["action"] != "capture"
+                    || intent["details"] != json!({"parent":identity(d,"machine")?, "operation":10})
+                {
+                    return Err(ERROR.into());
+                }
+            }
             let projected = if mode == Mode::Repair {
                 missing = missing_line(&events, raw.len())?;
                 &events[..15]
@@ -551,6 +593,7 @@ impl Native {
                     let supported = matches!(k.as_str(), "boot/parent" | "restore/a" | "restore/b")
                         || k.split_once('/').is_some_and(|(action, _)| {
                             matches!(action, "remove_machine" | "remove_disk" | "remove_point")
+                                || (action == "capture" && mode == Mode::CapturePending)
                                 || (action == "stop"
                                     && matches!(
                                         mode,
@@ -582,11 +625,13 @@ impl Native {
                     _ => return Err(ERROR.into()),
                 }
             }
-            Mode::SeededCleanup
+            Mode::CapturePending
+            | Mode::SeededCleanup
             | Mode::InspectorStopPending
             | Mode::InspectorRemovalPending
             | Mode::DiskRemovalPending => {
                 let (seq, prefix) = match mode {
+                    Mode::CapturePending => (10, "capture/"),
                     Mode::SeededCleanup => (18, "remove_machine/"),
                     Mode::InspectorStopPending => (70, "stop/"),
                     Mode::InspectorRemovalPending => (72, "remove_machine/"),
@@ -672,9 +717,17 @@ impl Native {
         let action = row["action"].as_str().ok_or(ERROR)?.to_owned();
         let stage = row["stage"].as_str().ok_or(ERROR)?.to_owned();
         let seq = self.next;
-        if self.needs_retirement_receipt {
+        if self.needs_recovered_receipt {
             let d = &row["details"];
             let mut exact = match seq {
+                11 => {
+                    let parent = identity(d, "parent")?;
+                    let point = identity(d, "point")?;
+                    if parent == point {
+                        return Err(ERROR.into());
+                    }
+                    json!({"parent":parent,"point":point,"recovered":true,"inventory_reads":2})
+                }
                 71 => json!({"machine": d["machine"], "recovered": true, "stopped_reads": 2}),
                 73 => json!({"machine": d["machine"], "recovered": true, "absent_reads": 2}),
                 75 | 77 | 79 => json!({"id": d["id"], "recovered": true, "absent_reads": 2}),
@@ -752,7 +805,7 @@ impl Native {
                 }
             })?;
         self.next += 1;
-        self.needs_retirement_receipt = false;
+        self.needs_recovered_receipt = false;
         self.poisoned = false;
         Ok(row)
     }
@@ -776,6 +829,136 @@ mod tests {
     fn event(stage: &str, action: &str, role: &str) -> Value {
         json!({"stage":stage,"action":action,"details":{"role":role}})
     }
+    fn held_prefix() -> Vec<Value> {
+        let bundle: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/branch-grade/unfinished.json"
+        ))
+        .unwrap();
+        let mut rows = bundle["positive"].as_array().unwrap()[1..8].to_vec();
+        rows.push(json!({"stage":"observed","action":"checkpoint_held",
+            "details":{"generation":1,"machine":"r02","boot":"r01","capture":10}}));
+        rows.push(json!({"stage":"intent","action":"capture","details":{"parent":"r02"}}));
+        rows
+    }
+
+    #[test]
+    fn pending_capture_closes_the_original_dispatch_after_empty_fences() {
+        with_ledger(|mut n, f, db, log, id| {
+            for row in held_prefix() {
+                n.record(f, row).unwrap();
+            }
+            drop(n);
+            let raw = fs::read_to_string(log).unwrap();
+            assert!(Native::at(db, id, "endpoint", Some(&raw)).is_err());
+            let open = || {
+                Native::load(db, id, "endpoint", Some(&raw), Mode::CapturePending).map(|(n, _)| n)
+            };
+            let receipt = json!({"stage":"receipt","action":"capture",
+                "details":{"parent":"r02","point":"r03","recovered":true,"inventory_reads":2}});
+            let first = open().unwrap();
+            assert!(first.pending_target("capture", "r02"));
+            assert!(!first.pending_target("capture", "r01"));
+            assert!(open().is_err()); // The first writer still owns the lock.
+            drop(first);
+            drop(open().unwrap());
+            for (field, value) in [
+                ("operation", json!(9)),
+                ("parent", json!("other")),
+                ("point", json!("r02")),
+                ("point", json!("")),
+                ("recovered", json!(1)),
+                ("inventory_reads", json!(1)),
+                ("unexpected", json!(true)),
+            ] {
+                let mut invalid = receipt.clone();
+                invalid["details"][field] = value;
+                let mut retry = open().unwrap();
+                assert!(retry.record(f, invalid).is_err());
+                assert!(retry.record(f, receipt.clone()).is_err());
+            }
+            assert!(
+                open()
+                    .unwrap()
+                    .record(f, held_prefix().pop().unwrap())
+                    .is_err()
+            );
+            assert_eq!(fs::read_to_string(log).unwrap(), raw);
+            let mut retry = open().unwrap();
+            let complete = retry.record(f, receipt).unwrap();
+            assert_eq!(complete["details"]["operation"], 10);
+            assert!(retry.settled());
+            let history = retry.db.events_after(&retry.run, 0).unwrap();
+            let capture: Vec<_> = history
+                .iter()
+                .filter(|e| e.request == "native/10/capture")
+                .collect();
+            assert_eq!(
+                capture
+                    .iter()
+                    .map(|e| (e.generation, e.kind.as_str()))
+                    .collect::<Vec<_>>(),
+                [
+                    (1, "intent"),
+                    (1, "dispatch"),
+                    (retry.generation(), "completed")
+                ]
+            );
+            assert!(capture.iter().all(|e| e.operation == capture[0].operation));
+            drop(retry);
+            assert!(open().is_err());
+            let closed = fs::read_to_string(log).unwrap();
+            assert!(closed.starts_with(&raw));
+            assert!(Native::load(db, id, "endpoint", Some(&closed), Mode::CapturePending).is_err());
+        });
+    }
+
+    #[test]
+    fn pending_capture_refuses_wrong_hold_parent_cut_and_projection() {
+        for case in [
+            "parent",
+            "generation",
+            "missing",
+            "hold",
+            "cut",
+            "projection",
+            "endpoint",
+        ] {
+            with_ledger(|mut n, f, db, log, id| {
+                let mut rows = held_prefix();
+                match case {
+                    "parent" => rows[8]["details"]["parent"] = json!("other"),
+                    "generation" => rows[7]["details"]["generation"] = json!(2),
+                    "missing" => {
+                        rows.pop();
+                    }
+                    "hold" => rows[7]["action"] = json!("prepared"),
+                    "cut" => rows[7]["details"]["capture"] = json!(9),
+                    _ => {}
+                }
+                for row in rows {
+                    n.record(f, row).unwrap();
+                }
+                drop(n);
+                let original = fs::read_to_string(log).unwrap();
+                let raw = if case == "projection" {
+                    original.replace("r02", "other")
+                } else {
+                    original.clone()
+                };
+                let endpoint = if case == "endpoint" {
+                    "other"
+                } else {
+                    "endpoint"
+                };
+                assert!(
+                    Native::load(db, id, endpoint, Some(&raw), Mode::CapturePending).is_err(),
+                    "{case}"
+                );
+                assert_eq!(fs::read_to_string(log).unwrap(), original);
+            });
+        }
+    }
+
     #[test]
     fn refused_branch_admission_advances_only_the_fence() {
         let bundle: Value = serde_json::from_str(include_str!(

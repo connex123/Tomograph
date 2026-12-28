@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{fs::File, io::Read, time::Duration};
 use tokio::time::timeout;
 
-fn random() -> Result<[u8; 32]> {
+pub(super) fn random() -> Result<[u8; 32]> {
     let mut value = [0; 32];
     File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut value))
@@ -17,7 +17,7 @@ fn random() -> Result<[u8; 32]> {
     Ok(value)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut s = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -48,6 +48,7 @@ async fn query(lab: &mut Lab, cp: Option<&Checkpoint>, id: &str, nonce: &str) ->
 pub(super) enum Mode {
     Control,
     Checkpoint,
+    Disconnect,
     Reset,
     Branch,
 }
@@ -60,12 +61,17 @@ pub(super) async fn exercise(
     secret: [u8; 32],
 ) -> Result<(Value, [String; 2])> {
     let parent = lab.parent(worker::START).await?;
-    let pin = (mode == Mode::Checkpoint).then(|| hex(&Sha256::digest(&bytes)));
+    let pin =
+        matches!(mode, Mode::Checkpoint | Mode::Disconnect).then(|| hex(&Sha256::digest(&bytes)));
     worker::install(lab, &parent, bytes).await?;
     if mode == Mode::Branch {
         super::file_probe::write(lab, &parent, "left", false).await?;
     }
-    let marker = hex(&random()?[..16]);
+    let marker = if mode == Mode::Disconnect {
+        checkpoint::recovery_marker(&lab.token, &secret)
+    } else {
+        hex(&random()?[..16])
+    };
     worker::call(
         lab,
         &parent,
@@ -78,12 +84,24 @@ pub(super) async fn exercise(
         "prepared",
         json!({"machine":parent,"n":n,"marker":marker}),
     )?;
-    let mut checkpoint = if let Some(pin) = pin {
-        Some(Checkpoint::capture(lab, &parent, n, &marker, &pin).await?)
+    let checkpoint = if let Some(pin) = pin {
+        Some(Checkpoint::capture(lab, &parent, n, &marker, &pin, mode == Mode::Disconnect).await?)
     } else {
         lab.capture(&parent).await?;
         None
     };
+    finish(lab, n, parent, marker, checkpoint, mode, secret).await
+}
+
+async fn finish(
+    lab: &mut Lab,
+    n: u32,
+    parent: String,
+    marker: String,
+    mut checkpoint: Option<Checkpoint>,
+    mode: Mode,
+    secret: [u8; 32],
+) -> Result<(Value, [String; 2])> {
     let first = random()?;
     let a = checkpoint::restore(lab, &mut checkpoint, "A").await?;
     let b = checkpoint::restore(lab, &mut checkpoint, "B").await?;
@@ -279,43 +297,52 @@ pub(super) fn challenge(mut input: impl Read) -> Result<[u8; 32]> {
     Ok(value)
 }
 
-pub async fn run(
-    n: u32,
-    path: &str,
-    digest: &str,
-    reset: bool,
-    review: bool,
-    checkpoint: bool,
-) -> Result<Value> {
-    if checkpoint && (!cfg!(feature = "virtax-021") || !review || reset) {
+pub async fn run(n: u32, path: &str, digest: &str, flag: &str) -> Result<Value> {
+    let reset = flag.ends_with("-reset-control");
+    let resume = flag == "--resume-checkpoint";
+    let mode = match flag {
+        "--disconnect-checkpoint" if !cfg!(feature = "fault-drills") => {
+            return Err("capture interruption requires fault-drills".into());
+        }
+        "--disconnect-checkpoint" => Mode::Disconnect,
+        "--review-checkpoint" | "--resume-checkpoint" => Mode::Checkpoint,
+        _ if reset => Mode::Reset,
+        _ => Mode::Control,
+    };
+    if matches!(mode, Mode::Checkpoint | Mode::Disconnect) && !cfg!(feature = "virtax-021") {
         return Err("requires Virtax 0.1.21 checkpoint review".into());
     }
-    let secret = if review {
-        challenge(std::io::stdin().lock())?
-    } else {
+    let secret = if flag.starts_with("--live-") {
         random()?
+    } else {
+        challenge(std::io::stdin().lock())?
     };
     let bytes = worker::load(path, digest)?;
-    let mut lab = timeout(Duration::from_secs(30), Lab::connect())
+    let mut lab;
+    let result = if resume {
+        let pin = hex(&Sha256::digest(&bytes));
+        let (recovered, parent, marker, cp) = timeout(
+            Duration::from_secs(120),
+            Lab::resume_checkpoint(n, &pin, &secret),
+        )
         .await
-        .map_err(|_| "connection deadline")??;
-    let result = timeout(
-        Duration::from_secs(420),
-        exercise(
-            &mut lab,
-            n,
-            bytes,
-            if checkpoint {
-                Mode::Checkpoint
-            } else if reset {
-                Mode::Reset
-            } else {
-                Mode::Control
-            },
-            secret,
-        ),
-    )
-    .await;
+        .map_err(|_| "checkpoint reconciliation deadline")??;
+        lab = recovered;
+        timeout(
+            Duration::from_secs(420),
+            finish(&mut lab, n, parent, marker, Some(cp), mode, secret),
+        )
+        .await
+    } else {
+        lab = timeout(Duration::from_secs(30), Lab::connect())
+            .await
+            .map_err(|_| "connection deadline")??;
+        timeout(
+            Duration::from_secs(420),
+            exercise(&mut lab, n, bytes, mode, secret),
+        )
+        .await
+    };
     timeout(Duration::from_secs(240), lab.cleanup())
         .await
         .map_err(|_| "cleanup deadline, reconcile private journal")??;

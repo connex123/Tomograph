@@ -414,7 +414,7 @@ fn grade_copy_ready(
             .is_some_and(|r| r.0 == role)
 }
 
-fn single_boot_vm_matches(vm: &virtax::Machine, role: &str, token: &str) -> bool {
+pub(super) fn single_boot_vm_matches(vm: &virtax::Machine, role: &str, token: &str) -> bool {
     vm.from.is_none()
         && vm.name == format!("tomo-{role}")
         && vm.labels.len() == 2
@@ -429,7 +429,7 @@ fn single_boot_vm_matches(vm: &virtax::Machine, role: &str, token: &str) -> bool
         && vm.labels.get("tomo").map(String::as_str) == Some(role)
 }
 
-fn check_owned_disk(disk: &virtax::Disk, role: &str, token: &str) -> R<()> {
+pub(super) fn check_owned_disk(disk: &virtax::Disk, role: &str, token: &str) -> R<()> {
     if disk.name != format!("tomo-{role}")
         || disk.labels.len() != 2
         || disk.labels.get("tomo-run").map(String::as_str) != Some(token)
@@ -1481,6 +1481,7 @@ impl Lab {
         &mut self,
         parent: &str,
         barrier: &str,
+        disconnect: bool,
     ) -> R<(String, String)> {
         if self.trace.len() != 9
             || self.trace[8]["action"] != "checkpoint_held"
@@ -1515,6 +1516,17 @@ impl Lab {
             return Err("held disk changed".into());
         }
         check_owned_disk(&disk, "parent", &self.token)?;
+        if disconnect {
+            #[cfg(feature = "fault-drills")]
+            {
+                self.record("intent", "capture", json!({"parent":parent}))?;
+                super::transport_fault::disconnect_capture(parent, &self.token, barrier).await?;
+                if self.trace.len() == 10 && self.native.pending_target("capture", parent) {
+                    return super::unsealed::kill();
+                }
+            }
+            return Err("capture interruption not verified".into());
+        }
         self.capture_owned(parent, Some(barrier)).await?;
         let pair = (
             self.point.clone().ok_or("missing Point")?,
@@ -1536,6 +1548,83 @@ impl Lab {
         }
         self.closed = false;
         Ok(pair)
+    }
+
+    pub(super) async fn resume_checkpoint(
+        n: u32,
+        pin: &str,
+        secret: &[u8; 32],
+    ) -> R<(Self, String, String, super::checkpoint::Checkpoint)> {
+        use super::{checkpoint::Checkpoint, proof};
+        let mut receipts = super::receipts::Receipts::open(16384)?;
+        let trace = super::branch_recovery::held_prefix(&receipts.text, n, pin, secret)?;
+        let field = |i: usize, k: &str| {
+            trace[i]["details"][k]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or("missing held identity")
+        };
+        let token = field(0, "run_token")?;
+        let parent = field(6, "machine")?;
+        let boot = field(6, "disk")?;
+        let marker = field(7, "marker")?;
+        let barrier = field(8, "barrier")?;
+        receipts.sync_verified_prefix()?;
+        let native = super::native::Native::open_pending_capture(&token, &receipts.text)?;
+        if !native.pending_target("capture", &parent) || native.restore_dispatches()? != 0 {
+            return Err("wrong pending checkpoint".into());
+        }
+        let (client, _) = Self::session().await?;
+        let (point, frozen) =
+            super::checkpoint_inspect::discover(&client, &token, &parent, &boot, &barrier).await?;
+        let mut lab = Self {
+            client,
+            journal: receipts.into_journal()?,
+            native,
+            trace,
+            started: Instant::now(),
+            machines: vec![OwnedMachine::new(&parent, &boot)],
+            disks: vec![boot],
+            point: Some(point.clone()),
+            earlier_points: vec![],
+            inspector_sizes: None,
+            frozen: Some(frozen.clone()),
+            closed: true,
+            drop_boot_receipt: false,
+            token,
+        };
+        // A held worker answers a fresh challenge without accepting mutations.
+        let nonce = proof::random()?;
+        let ack = super::worker::call(
+            &lab,
+            &parent,
+            &["confirm", &barrier, &proof::hex(&nonce)],
+            vec![],
+        )
+        .await?;
+        let mut expected = lab.trace[8]["details"]["ack"].clone();
+        expected["digest"] = json!(proof::answer(
+            secret,
+            &nonce,
+            u64::from(n) * (u64::from(n) + 1) / 2
+        ));
+        if ack != expected {
+            return Err("worker no longer holds this checkpoint".into());
+        }
+        lab.record(
+            "receipt",
+            "capture",
+            json!({"parent":parent,"point":point,"recovered":true,"inventory_reads":2}),
+        )?;
+        lab.record(
+            "observed",
+            "point_ready",
+            json!({"point":point,"frozen_boot":frozen}),
+        )?;
+        let checkpoint =
+            Checkpoint::release(&mut lab, &parent, &marker, barrier, point, frozen).await?;
+        lab.closed = false;
+        Ok((lab, parent, marker, checkpoint))
     }
 
     async fn capture_owned(&mut self, parent_id: &str, barrier: Option<&str>) -> R<()> {

@@ -31,9 +31,9 @@ The lab compiled the worker with Rust 1.100.0 for x86_64-unknown-linux-musl. The
 | 20, 27, 47 | A, B and the late restore D opened separate sessions inherited from the same hold |
 | 33, 37, 52 | C booted from a copy without restoring memory and reported empty volatile state twice |
 
-The barrier ID covers the marker, batch size, parent and boot aliases, writer generation, capture operation and worker digest. The driver sets a Point label with this ID and checks it at readiness and in a separate inventory listing. A second Point, an uncertain capture or a changed parent blocks the fork. Leave an unresolved job intact for manual reconciliation. The driver cannot automatically resume a lost capture acknowledgment.
+The barrier ID covers the marker, batch size, parent and boot aliases, writer generation, capture operation and worker digest. The driver sets a Point label with this ID and checks it at readiness and in a separate inventory listing. A second Point, an uncertain capture or a changed parent blocks the fork. Leave an unresolved job intact for manual reconciliation. Only the explicit interruption drill below supports a lost capture reply.
 
-The worker blocks mutations and queries while held. Binding requires the same barrier and unchanged batch bytes. Once bound, the worker accepts batch operations only in its session. Each session ID includes the barrier, Point, frozen disk, role and machine aliases. These public identifiers detect accidental cross-run or cross-child reuse. They are unsuitable for authentication.
+The current worker blocks mutations and ordinary queries while held. A read-only confirm command accepts a fresh nonce for the active barrier. Binding requires the same barrier and unchanged batch bytes. Once bound, the worker accepts batch operations only in its session. Each session ID includes the barrier, Point, frozen disk, role and machine aliases. These public identifiers detect accidental cross-run or cross-child reuse. They are unsuitable for authentication.
 
 ## Live reproduction
 
@@ -60,3 +60,13 @@ python3 scripts/checkpoint_review.py --replay proof.json --worker-sha256 "$PIN" 
 ```
 
 Private review compares the SQLite journal, JSONL records and continuity export. Replay with your original challenge checks the transcript with the Rust verifier, recomputes the eight nonempty challenge replies, tests both cold observations and derives the expected barrier and sessions. A public file alone cannot prove that the host actually flushed a disk, observed the labels or performed cleanup.
+
+## Lose the capture reply
+
+Build the adapter with `--features virtax-021,fault-drills`. Use a fresh private challenge and the same live arguments as above. Keep the lab exclusive between invocations.
+
+1. Add `--disconnect-capture`. The driver drops the capture reply and dies by SIGKILL. Save the pending job name from the wrapper. The transcript must be empty and the journal must end at dispatch of operation 10. The parent stays held.
+2. Replace that flag with `--resume-capture JOB --check-only`. This checks private inputs, the original dispatch and stable CLI inventory without taking a new writer generation. It does not confirm the worker.
+3. Remove `--check-only` to resume. The driver fences the old writer, compares two provider inventories including labels and frozen storage, and verifies a fresh challenge response before recording receipt 11. It never sends another capture. Replay the resulting v2 file as above.
+
+The recovery fields describe what the private journal reported. Only the private journal can establish the actual writer transition. If inspection fails, preserve the job for investigation. This path cannot resume from a partial receipt, a released hold or a later branch operation.

@@ -181,6 +181,7 @@ fn allowed(args: &[&str], bytes: usize) -> bool {
         }
         ["ping"] => bytes == 0,
         ["seal", barrier] => bytes == 0 && hex(barrier),
+        ["confirm", barrier, nonce] => bytes == 0 && hex(barrier) && hex(nonce),
         ["bind", barrier, session] => {
             bytes == 0 && hex(barrier) && hex(session) && barrier != session
         }
@@ -211,17 +212,21 @@ fn response(bytes: &[u8], args: &[&str]) -> Result<Value> {
         return Err(INVALID.into());
     }
     match args {
-        ["seal", barrier] => {
+        ["seal", barrier] | ["confirm", barrier, _] => {
             let n = v["n"]
                 .as_u64()
                 .filter(|n| (1..=10000).contains(n))
                 .ok_or(INVALID)?;
             let label = v["marker"].as_str().filter(|s| marker(s)).ok_or(INVALID)?;
             // Sealing is restricted to an unmodified, prepared batch.
-            let expected = serde_json::json!({
+            let mut expected = serde_json::json!({
                 "status":"held", "barrier":barrier, "n":n, "marker":label,
                 "sum":n*(n+1)/2, "flushed":true
             });
+            if args[0] == "confirm" {
+                let digest = v["digest"].as_str().filter(|s| hex(s)).ok_or(INVALID)?;
+                expected["digest"] = serde_json::json!(digest);
+            }
             return (v == expected).then_some(v).ok_or_else(|| INVALID.into());
         }
         ["bind", barrier, session] => {
@@ -368,6 +373,7 @@ mod tests {
         let nonce = "cc".repeat(32);
         for args in [
             &["seal", &barrier][..],
+            &["confirm", &barrier, &nonce],
             &["bind", &barrier, &session],
             &["session", &session, "query", &nonce],
             &["session", &session, "mark", "base"],
@@ -379,6 +385,11 @@ mod tests {
         }
         for args in [
             &["seal", &"A".repeat(64)][..],
+            &["confirm", &barrier],
+            &["confirm", "short", &nonce],
+            &["confirm", &barrier, &nonce.to_uppercase()],
+            &["confirm", &barrier, &nonce, "extra"],
+            &["session", &session, "confirm", &barrier, &nonce],
             &["bind", &barrier, &barrier],
             &["bind", &barrier, "short"],
             &["session", "short", "increment"],
@@ -406,6 +417,24 @@ mod tests {
         let seal = ["seal", barrier.as_str()];
         let bind = ["bind", barrier.as_str(), session.as_str()];
         let check = |v: &Value, args: &[&str]| response(format!("{v}\n").as_bytes(), args);
+        let nonce = "cc".repeat(32);
+        let confirm = ["confirm", &barrier, &nonce];
+        let mut confirmed = held.clone();
+        confirmed["digest"] = json!("dd".repeat(32));
+        assert_eq!(check(&confirmed, &confirm).unwrap(), confirmed);
+        assert!(check(&confirmed, &seal).is_err());
+        assert!(check(&held, &confirm).is_err());
+        assert!(check(&confirmed, &["confirm", &session, &nonce]).is_err());
+        for digest in [
+            json!(null),
+            json!("short"),
+            json!("AB".repeat(32)),
+            json!("zz".repeat(32)),
+        ] {
+            let mut changed = confirmed.clone();
+            changed["digest"] = digest;
+            assert!(check(&changed, &confirm).is_err());
+        }
         assert_eq!(check(&held, &seal).unwrap(), held);
         assert_eq!(check(&bound, &bind).unwrap(), bound);
         assert!(check(&held, &bind).is_err());
@@ -426,6 +455,8 @@ mod tests {
             let mut changed = held.clone();
             changed[key] = bad;
             assert!(check(&changed, &seal).is_err());
+            changed["digest"] = confirmed["digest"].clone();
+            assert!(check(&changed, &confirm).is_err());
         }
         let mut changed = bound;
         changed["extra"] = json!(false);

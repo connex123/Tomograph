@@ -172,8 +172,8 @@ def cross_check(db, lines, events, token, *, open_prefix=False, pending_operatio
             outbox.append((run, len(outbox) + 1, cid, gen, kind))
     if pending_operation is not None:
         # Lifecycle binds each pending operation to the original boot receipt.
-        require(open_prefix and pending_operation == len(events) and pending_operation in (18, *INSPECTOR_RETIREMENT))
-        action = "remove_machine" if pending_operation == 18 else INSPECTOR_RETIREMENT[pending_operation]
+        require(open_prefix and pending_operation == len(events) and pending_operation in (10, 18, *INSPECTOR_RETIREMENT))
+        action = {10: "capture", 18: "remove_machine", **INSPECTOR_RETIREMENT}[pending_operation]
         require(pending == {pending_operation: (len(commands), action, None)})
         commands[-1][-2] = "dispatching"
     else:
@@ -318,10 +318,11 @@ class Lifecycle:
         for role in ("a", "b"):
             self.running(role)
 
-    def capture(self, role="parent"):
+    def capture(self, role="parent", *, recovered=False):
         parent = self.machines[role]
         self.exact("intent", "capture", parent=parent)
-        point = self.create("capture", "point", parent=parent)
+        extra = dict(recovered=True, inventory_reads=2) if recovered else {}
+        point = self.create("capture", "point", parent=parent, **extra)
         self.points.append(point)
         result = self.take("observed", "point_ready", point=point)
         require(set(result) == {"frozen_boot"})
@@ -345,7 +346,7 @@ class Lifecycle:
     def checkpoint_hold(self, marker, n, alias):
         inventory = self.events[0]["details"]
         require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
-        require(self.index == 8 and self.restart is None)
+        require(self.index == 8 and self.restart in (None, 11) and self.again is None)
         machine, boot = self.machines["parent"], self.disks["parent"]
         held = self.take("observed", "checkpoint_held", machine=machine, boot=boot,
                          generation=1, capture=10)
@@ -357,7 +358,7 @@ class Lifecycle:
         require(held["barrier"] == barrier and _canonical(held["ack"]) == _canonical(ack))
         return barrier
 
-    def proof(self):
+    def preparation(self):
         setup = self.take("observed", "prepared", machine=self.machines["parent"])
         require(set(setup) == {"n", "marker"})
         marker, n = hex_value(setup["marker"]), setup["n"]
@@ -367,6 +368,12 @@ class Lifecycle:
             return hashlib.sha256(f"{marker}/{identity}".encode()).hexdigest()
 
         barrier = self.checkpoint_hold(marker, n, alias) if self.next_is("checkpoint_held") else None
+        return marker, n, alias, barrier
+
+    def proof(self):
+        marker, n, alias, barrier = self.preparation()
+        if self.restart == 11:
+            require(barrier is not None and len(self.events) == 85)
         sessions = set()
 
         def bind(role):
@@ -379,7 +386,7 @@ class Lifecycle:
                        frozen_boot=self.frozen, barrier=barrier, session=session)
             sessions.add(session)
 
-        self.capture()
+        self.capture(recovered=self.restart == 11)
         bind("parent")
         for role in ("a", "b", "cold"):
             self.launch(role)
@@ -659,6 +666,11 @@ class Lifecycle:
             # Event 69 starts abandonment. Events 57 and 70 start imports.
             require(self.again is None or self.restart == 69)
             self.branch_inspection(*self.branch_prefix())
+        elif self.restart == 11 and self.events[7]["action"] == "prepared":
+            # Legacy cut 10 has an ordinary Point and no prepared worker.
+            # Only a held worker can continue execution on a recovered Point.
+            self.launch("parent")
+            self.proof()
         elif self.restart:
             self.recovery()
         else:
@@ -784,7 +796,7 @@ def private(path, directory=False):
         require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_size <= 16 << 20)
 
 
-def _verify(path, *, branch_prefix=False, seeded_endpoint=None, branch_endpoint=None):
+def _verify(path, *, branch_prefix=False, seeded_endpoint=None, branch_endpoint=None, checkpoint_endpoint=None):
     private(path, directory=True)
     ledger, log = path / "native.sqlite", path / "lab.jsonl"
     private(ledger)
@@ -792,12 +804,12 @@ def _verify(path, *, branch_prefix=False, seeded_endpoint=None, branch_endpoint=
     with ledger.open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
         return _snapshot(path, log.read_bytes(), branch_prefix, seeded_endpoint=seeded_endpoint,
-                         branch_endpoint=branch_endpoint)[:3]
+                         branch_endpoint=branch_endpoint, checkpoint_endpoint=checkpoint_endpoint)[:3]
 
 
-def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, branch_endpoint=None):
+def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, branch_endpoint=None, checkpoint_endpoint=None):
     ledger = path / "native.sqlite"
-    open_prefix = branch_prefix or seeded_endpoint is not None
+    open_prefix = branch_prefix or seeded_endpoint is not None or checkpoint_endpoint is not None
     # Closed evidence must have been checkpointed. A killed writer may
     # still have committed events in the WAL, so its reader must use the
     # SQLite snapshot and validate the sidecars before opening it.
@@ -819,7 +831,10 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, 
         require(len(lines) <= 1024 and all(0 < len(line) <= 16384 for line in lines))
         events = [parse(line) for line in lines]
         pending_operation = None
-        if seeded_endpoint is not None:
+        if checkpoint_endpoint is not None:
+            require(len(lines) == 10)
+            pending_operation = 10
+        elif seeded_endpoint is not None:
             require(len(lines) in (15, 18))
             if len(lines) == 18:
                 pending_operation = 18
@@ -827,7 +842,7 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, 
             require(type(branch_endpoint) is str and branch_endpoint)
             pending_operation = len(lines)
         if seeded_endpoint is not None or pending_operation is not None:
-            policy_endpoint = seeded_endpoint or branch_endpoint
+            policy_endpoint = checkpoint_endpoint or seeded_endpoint or branch_endpoint
             require(len(raw) <= 32768)
             require(all(_canonical(event) == line for event, line in zip(events, lines, strict=True)))
             require(db.execute("SELECT policy FROM runs").fetchall()
@@ -844,7 +859,15 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, 
             db, lines, protocol, token, open_prefix=open_prefix,
             pending_operation=pending_operation)
     lifecycle = Lifecycle(protocol, restart, again, tuple(seq for seq, _ in writers[3:]))
-    if seeded_endpoint is not None:
+    if checkpoint_endpoint is not None:
+        require(writers == [(1, 1)] and operations == 3)
+        lifecycle.exact("observed", "inventory", **inventory)
+        lifecycle.launch("parent")
+        _, _, _, barrier = lifecycle.preparation()
+        require(barrier is not None)
+        lifecycle.exact("intent", "capture", parent=lifecycle.machines["parent"])
+        require(lifecycle.index == len(protocol) and all(rid.isascii() and " " not in rid for rid in lifecycle.used))
+    elif seeded_endpoint is not None:
         require([seq for seq, _ in writers] == ([1] if len(protocol) == 15 else [1, 16]))
         lifecycle.exact("observed", "inventory", **inventory)
         lifecycle.grade(inventory, template=False, seeded_cleanup=True)
@@ -971,6 +994,17 @@ def inspection_projection(path, endpoint, validate, observe, *, repair, interrup
             return len(missing)
         except sqlite3.Error:
             raise ValueError("invalid inspection ledger") from None
+
+
+def checkpoint_snapshot(path: Path, endpoint: str) -> tuple[list, int]:
+    """Read one held, dispatched capture and its writer fence under the exclusive lab lock."""
+    try:
+        require(type(endpoint) is str and endpoint)
+        counts, rows, _ = _verify(Path(path), checkpoint_endpoint=endpoint)
+        require(counts["generations"] < 2**63 - 1)
+        return rows, counts["generations"]
+    except (OSError, sqlite3.Error, LookupError, ValueError, TypeError, RecursionError, OverflowError):
+        raise ValueError("checkpoint prefix verification failed") from None
 
 
 def seeded_cleanup_snapshot(path: Path, endpoint: str) -> tuple[list, int, list[tuple[int, int]]]:

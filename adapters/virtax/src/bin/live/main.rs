@@ -6,6 +6,7 @@ mod branch_inspect;
 mod branch_recovery;
 mod candidates;
 mod checkpoint;
+mod checkpoint_inspect;
 mod file_probe;
 mod fork;
 mod fork_inspect;
@@ -261,7 +262,9 @@ async fn main() -> ExitCode {
     } else if let [flag, value, path, digest] = args.as_slice()
         && matches!(
             flag.as_str(),
-            "--review-checkpoint"
+            "--disconnect-checkpoint"
+                | "--resume-checkpoint"
+                | "--review-checkpoint"
                 | "--live-proof"
                 | "--live-reset-control"
                 | "--review-proof"
@@ -271,15 +274,7 @@ async fn main() -> ExitCode {
         let Some(n) = batch(&["--live-disposable".into(), value.clone()]) else {
             return ExitCode::FAILURE;
         };
-        proof::run(
-            n,
-            path,
-            digest,
-            flag.ends_with("-reset-control"),
-            flag.starts_with("--review-"),
-            flag == "--review-checkpoint",
-        )
-        .await
+        proof::run(n, path, digest, flag).await
     } else if let [flag, value, path] = args.as_slice()
         && flag == "--live-submit"
     {

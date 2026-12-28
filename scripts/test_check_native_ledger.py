@@ -14,12 +14,12 @@ from unittest.mock import patch
 
 if __package__:
     from .check_native_ledger import (GRADE_IMAGE, IMAGE, branch_snapshot, branch_snapshot_with_writers,
-                                      seeded_cases, verify,
+                                      checkpoint_snapshot, seeded_cases, verify,
                                       verify_branch_prefix, verify_records, verify_writers)
     from .test_control_room import journal
 else:
     from check_native_ledger import (GRADE_IMAGE, IMAGE, branch_snapshot, branch_snapshot_with_writers,
-                                     seeded_cases, verify,
+                                     checkpoint_snapshot, seeded_cases, verify,
                                      verify_branch_prefix, verify_records, verify_writers)
     from test_control_room import journal
 
@@ -473,6 +473,87 @@ class Ledger(unittest.TestCase):
         self.assertEqual(verified[9]["details"]["operation"], 10)
         self.assertEqual([r["details"]["role"] for r in verified if r["action"] == "checkpoint_bound"],
                          ["parent", "a", "b", "d"])
+
+    def test_pending_checkpoint_retains_original_dispatch_and_allows_empty_fences(self):
+        endpoint = "http://lab:7400"
+        rows = checkpoint_proof()
+        write_fixture(self.path, rows[:10], endpoint=endpoint)
+        raw = self.log.read_bytes()
+        self.assertEqual(checkpoint_snapshot(self.path, endpoint), (rows[:10], 1))
+        self.reject()
+        with self.assertRaises(ValueError):
+            branch_snapshot(self.path)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE runs SET generation=3")
+            db.commit()
+        prefix, fence = checkpoint_snapshot(self.path, endpoint)
+        self.assertEqual((prefix, fence), (rows[:10], 3))
+        self.assertEqual(self.log.read_bytes(), raw)
+
+        rows[10]["details"].update(recovered=True, inventory_reads=2)
+        write_fixture(self.path, rows, restart=11, endpoint=endpoint)
+        with closing(sqlite3.connect(self.db)) as db:
+            for table in ("runs", "native_events", "outbox"):
+                db.execute(f"UPDATE {table} SET generation=4 WHERE generation=2")
+            db.commit()
+        counts, verified, writers = verify_writers(self.path)
+        self.assertEqual(verified[:10], prefix)
+        self.assertEqual(writers, [(1, 1), (11, fence+1)])
+        self.assertEqual((counts["points"], counts["generations"]), (1, 4))
+        self.assertEqual(verified[10]["details"], dict(parent="private-m-parent", operation=10,
+                         point="private-p", recovered=True, inventory_reads=2))
+        with self.assertRaises(ValueError):
+            checkpoint_snapshot(self.path, endpoint)
+
+    def test_pending_checkpoint_requires_exact_held_prefix_and_original_endpoint(self):
+        endpoint = "http://lab:7400"
+        for case in ("before", "after", "wrong_endpoint", "unflushed", "foreign_parent",
+                     "early_restart", "missing_dispatch", "not_dispatching", "wrong_writer",
+                     "wrong_hash", "extra_intent", "projection", "exhausted"):
+            with self.subTest(case=case):
+                rows = checkpoint_proof()[:{"before": 9, "after": 11}.get(case, 10)]
+                if case == "unflushed":
+                    rows[8]["details"]["ack"]["flushed"] = False
+                elif case == "foreign_parent":
+                    rows[9]["details"]["parent"] = "other"
+                elif case == "extra_intent":
+                    rows[8]["stage"] = "intent"
+                write_fixture(self.path, rows, restart=10 if case == "early_restart" else None,
+                              endpoint=endpoint)
+                if case == "projection":
+                    self.log.write_bytes(self.log.read_bytes()[:-1])
+                sql = {
+                    "missing_dispatch": "DELETE FROM outbox WHERE operation=3 AND kind='dispatch'",
+                    "not_dispatching": "UPDATE commands SET state='pending' WHERE id=3",
+                    "wrong_writer": "UPDATE outbox SET generation=2 WHERE operation=3",
+                    "wrong_hash": "UPDATE commands SET digest=zeroblob(32) WHERE id=3",
+                    "exhausted": "UPDATE runs SET generation=9223372036854775807",
+                }.get(case)
+                if sql:
+                    with closing(sqlite3.connect(self.db)) as db:
+                        db.execute(sql)
+                        db.commit()
+                with self.assertRaisesRegex(ValueError, "checkpoint prefix"):
+                    checkpoint_snapshot(self.path, "http://other:7400" if case == "wrong_endpoint" else endpoint)
+
+    def test_recovered_checkpoint_requires_receipt_at_exact_writer_change(self):
+        for change in (dict(recovered=1), dict(recovered=False), dict(inventory_reads=1),
+                       dict(inventory_reads=2.0), dict(parent="wrong"), dict(point="private-m-parent"),
+                       dict(extra=True)):
+            with self.subTest(change=change):
+                rows = checkpoint_proof()
+                rows[10]["details"].update(recovered=True, inventory_reads=2)
+                rows[10]["details"].update(change)
+                self.write(rows, restart=11)
+                self.reject()
+        for restart, again, marked in ((11, None, False), (None, None, True), (10, None, True),
+                                        (12, None, True), (11, 12, True), (11, 57, True)):
+            with self.subTest(restart=restart, again=again, marked=marked):
+                rows = checkpoint_proof()
+                if marked:
+                    rows[10]["details"].update(recovered=True, inventory_reads=2)
+                self.write(rows, restart=restart, again=again)
+                self.reject()
 
     def test_checkpoint_rejects_stale_or_unflushed_preparation(self):
         for field, value in (

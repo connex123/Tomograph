@@ -174,6 +174,14 @@ fn request(
             };
             return Ok(reply);
         }
+        (Gate::Held { barrier, marker }, ["confirm", supplied, nonce])
+            if barrier == supplied && token(nonce) =>
+        {
+            let batch = state.as_ref().ok_or_else(invalid)?;
+            confirm_batch(root, batch, marker)?;
+            return Ok(json!({"status":"held", "barrier":barrier, "n":batch.n,
+                "marker":marker, "sum":batch.sum, "flushed":true, "digest":digest(batch, nonce)?}));
+        }
         (Gate::Held { barrier, marker }, ["bind", supplied, session])
             if barrier == supplied && token(session) && session != supplied =>
         {
@@ -320,7 +328,7 @@ fn client(socket: &Path, args: &[String]) -> io::Result<()> {
     };
     if !matches!(
         (command, reply["status"].as_str()),
-        ("seal", Some("held"))
+        ("seal" | "confirm", Some("held"))
             | ("bind", Some("bound"))
             | ("query", Some("ready" | "empty"))
             | (

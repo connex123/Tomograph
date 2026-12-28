@@ -400,23 +400,7 @@ pub(super) fn parse_inspected(
     parse_prefix(raw, worker_pin, scan_pin, tamper, secret, 69)
 }
 
-fn parse_prefix(
-    raw: &str,
-    worker_pin: &str,
-    scan_pin: &str,
-    tamper: bool,
-    secret: &[u8; 32],
-    count: usize,
-) -> Result<(Vec<Value>, Value)> {
-    if raw.len() > 32768
-        || !raw.ends_with('\n')
-        || raw.lines().count() != count
-        || worker_pin == scan_pin
-    {
-        return Err(INVALID.into());
-    }
-    decode::<32>(worker_pin)?;
-    decode::<32>(scan_pin)?;
+fn decode_rows(raw: &str, count: usize) -> Result<Vec<Value>> {
     let mut rows = Vec::with_capacity(count);
     let mut elapsed = 0;
     for line in raw.split_terminator('\n') {
@@ -442,6 +426,61 @@ fn parse_prefix(
         elapsed = time;
         rows.push(row);
     }
+    Ok(rows)
+}
+
+pub(super) fn held_prefix(raw: &str, n: u32, pin: &str, secret: &[u8; 32]) -> Result<Vec<Value>> {
+    if raw.len() > 16384 || !raw.ends_with('\n') || raw.lines().count() != 10 {
+        return Err(INVALID.into());
+    }
+    decode::<32>(pin)?;
+    let rows = decode_rows(raw, 10)?;
+    let mut prefix = Prefix {
+        rows: &rows,
+        next: 0,
+        used: BTreeSet::new(),
+    };
+    let token = prefix.field(0, "run_token")?;
+    decode::<16>(token)?;
+    prefix.take(
+        "observed",
+        "inventory",
+        json!({"build":"8c7846ee18fee6db","rules":10,"empty_reads":2,"run_token":token}),
+    )?;
+    let parent = prefix.launch("parent", None)?;
+    let boot = rows[6]["details"]["disk"].as_str().ok_or(INVALID)?;
+    let marker = super::checkpoint::recovery_marker(token, secret);
+    prefix.take(
+        "observed",
+        "prepared",
+        json!({"machine":parent,"marker":marker,"n":n}),
+    )?;
+    let barrier = super::checkpoint::barrier_id(&marker, n, parent, boot, pin);
+    let sum = u64::from(n) * (u64::from(n) + 1) / 2;
+    prefix.take("observed","checkpoint_held",json!({"machine":parent,"boot":boot,"generation":1,"capture":10,"worker":pin,"barrier":barrier,
+        "ack":{"status":"held","barrier":barrier,"n":n,"marker":marker,"sum":sum,"flushed":true}}))?;
+    prefix.take("intent", "capture", json!({"parent":parent,"operation":10}))?;
+    Ok(rows)
+}
+
+fn parse_prefix(
+    raw: &str,
+    worker_pin: &str,
+    scan_pin: &str,
+    tamper: bool,
+    secret: &[u8; 32],
+    count: usize,
+) -> Result<(Vec<Value>, Value)> {
+    if raw.len() > 32768
+        || !raw.ends_with('\n')
+        || raw.lines().count() != count
+        || worker_pin == scan_pin
+    {
+        return Err(INVALID.into());
+    }
+    decode::<32>(worker_pin)?;
+    decode::<32>(scan_pin)?;
+    let rows = decode_rows(raw, count)?;
     let mut prefix = Prefix {
         rows: &rows,
         next: 0,

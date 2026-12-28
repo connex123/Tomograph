@@ -1,4 +1,4 @@
-//! One generated Machine.Create, Machine.Stop, Machine.Remove or Disk.Remove call. Disconnect the pinned socket on the
+//! One generated Machine.Create, Machine.Capture, Machine.Stop, Machine.Remove or Disk.Remove call. Disconnect the pinned socket on the
 //! first reply DATA frame without a listener or changes to host routing.
 use super::{Result, platform};
 use hyper_util::rt::TokioIo;
@@ -11,7 +11,9 @@ use tokio::{
 use tonic::transport::Endpoint;
 use virtax_control_api::{
     disk::{self, disk_client::DiskClient},
-    machine::{CreateRequest, RemoveRequest, StopRequest, machine_client::MachineClient},
+    machine::{
+        CaptureRequest, CreateRequest, RemoveRequest, StopRequest, machine_client::MachineClient,
+    },
     proof::Proof,
 };
 use virtax_machine::proto::{Described, FromPoint, Labels, Start, start};
@@ -20,6 +22,7 @@ const INVALID: &str = "connection did not reach response data";
 
 enum Request {
     Create(Box<CreateRequest>),
+    Capture(CaptureRequest),
     Stop(StopRequest),
     Remove(RemoveRequest),
     RemoveDisk(disk::RemoveRequest),
@@ -29,6 +32,7 @@ impl Request {
     fn action(&self) -> &'static str {
         match self {
             Self::Create(_) => "restore",
+            Self::Capture(_) => "capture",
             Self::Stop(_) => "stop",
             Self::Remove(_) | Self::RemoveDisk(_) => "remove",
         }
@@ -102,6 +106,29 @@ fn validate_target(id: &str) -> Result<()> {
         return Err("invalid removal target".into());
     }
     Ok(())
+}
+
+fn capture(parent: &str, token: &str, barrier: &str) -> Request {
+    Request::Capture(CaptureRequest {
+        machine: parent.into(),
+        described: Some(Described {
+            name: Some("tomo-origin-0".into()),
+            labels: Some(Labels {
+                labels: [
+                    ("tomo".into(), "origin".into()),
+                    ("tomo-run".into(), token.into()),
+                    ("tomo-barrier".into(), barrier.into()),
+                ]
+                .into(),
+            }),
+            tags: None,
+        }),
+    })
+}
+
+pub(super) async fn disconnect_capture(parent: &str, token: &str, barrier: &str) -> Result<()> {
+    validate_target(parent)?;
+    pinned(capture(parent, token, barrier)).await
 }
 
 fn force_stop(id: &str) -> Request {
@@ -179,6 +206,10 @@ async fn call(
                 .create(*req)
                 .await
                 .err(),
+            Request::Capture(req) => MachineClient::with_interceptor(channel, proof)
+                .capture(req)
+                .await
+                .err(),
             Request::Stop(req) => MachineClient::with_interceptor(channel, proof)
                 .stop(req)
                 .await
@@ -248,7 +279,7 @@ mod tests {
     async fn simulate_call(request: Request, reply: &[u8]) -> Result<()> {
         let expected: Option<&[u8]> = match request {
             Request::Stop(_) => Some(b"\0\0\0\0\x09\x0a\x05vm-42\x10\x01"),
-            Request::Create(_) => None,
+            Request::Create(_) | Request::Capture(_) => None,
             Request::Remove(_) => Some(b"\0\0\0\0\x07\x0a\x05vm-42"),
             Request::RemoveDisk(_) => Some(b"\0\0\0\0\x07\x0a\x05right"),
         };
@@ -301,6 +332,23 @@ mod tests {
             status.unwrap_err(),
             "restore response transport disconnected"
         );
+    }
+
+    #[tokio::test]
+    async fn capture_drops_a_response_with_ownership_labels() {
+        let build = || capture("vm-42", "token", "barrier");
+        let Request::Capture(req) = build() else {
+            unreachable!()
+        };
+        let description = req.described.unwrap();
+        assert_eq!(description.name.as_deref(), Some("tomo-origin-0"));
+        let labels = description.labels.unwrap().labels;
+        assert_eq!(labels["tomo-run"], "token");
+        assert_eq!(labels["tomo-barrier"], "barrier");
+        simulate_call(build(), &[HEADERS, DATA].concat())
+            .await
+            .unwrap();
+        assert!(simulate_call(build(), HEADERS).await.is_err());
     }
 
     #[tokio::test]

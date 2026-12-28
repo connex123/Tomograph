@@ -215,9 +215,12 @@ fn held_worker_only_accepts_a_single_fresh_binding() {
     let bind = ["bind", &barrier, &session];
     let query = ["query", &nonce];
     let scoped = ["session", &session, "query", &nonce];
+    let confirm = ["confirm", &barrier, &nonce];
+    assert!(g.call(&confirm, &[]).is_none());
     assert!(g.call(&seal, &[]).is_none());
     g.call(&["prepare", "4", "origin"], &[9; 32]).unwrap();
     let before = g.call(&query, &[]).unwrap();
+    assert!(g.call(&confirm, &[]).is_none());
     assert!(g.call(&bind, &[]).is_none());
     for invalid in [
         "a".repeat(63),
@@ -236,6 +239,9 @@ fn held_worker_only_accepts_a_single_fresh_binding() {
     assert!(g.call(&["ping"], &[]).is_some());
     for command in [
         seal.as_slice(),
+        &["confirm", &stale, &nonce],
+        &["confirm", &barrier, "short"],
+        &["confirm", &barrier, &stale.to_uppercase()],
         &["reset"],
         &["increment"],
         &["mark", "drift"],
@@ -248,6 +254,19 @@ fn held_worker_only_accepts_a_single_fresh_binding() {
     ] {
         assert!(g.call(command, &[]).is_none());
     }
+    let held = g.call(&confirm, &[]).unwrap();
+    assert_eq!(
+        held,
+        serde_json::json!({
+            "status":"held", "barrier":barrier, "n":4, "sum":10, "marker":"origin",
+            "flushed":true, "digest":before["digest"]
+        })
+    );
+    assert_ne!(
+        g.call(&["confirm", &barrier, &stale], &[]).unwrap()["digest"],
+        held["digest"]
+    );
+    assert_eq!(g.call(&confirm, &[]).unwrap(), held);
     assert_eq!(
         g.call(&bind, &[]).unwrap(),
         serde_json::json!({
@@ -257,6 +276,8 @@ fn held_worker_only_accepts_a_single_fresh_binding() {
     assert!(g.call(&["ping"], &[]).is_some());
     for command in [
         bind.as_slice(),
+        &confirm,
+        &["session", &session, "confirm", &barrier, &nonce],
         &["bind", &barrier, &stale],
         &seal,
         &query,
@@ -291,7 +312,7 @@ fn held_worker_only_accepts_a_single_fresh_binding() {
 }
 
 #[test]
-fn seal_and_bind_require_the_exact_durable_preparation() {
+fn seal_confirm_and_bind_require_the_exact_durable_preparation() {
     let g = running_guest("drift");
     let barrier = "11".repeat(32);
     let session = "22".repeat(32);
@@ -302,7 +323,8 @@ fn seal_and_bind_require_the_exact_durable_preparation() {
     let batch = directory.join("batch.json");
     let pending = directory.join("pending");
     let original = fs::read(&batch).unwrap();
-    for command in [seal.as_slice(), bind.as_slice()] {
+    let confirm = ["confirm", &barrier, &"33".repeat(32)];
+    for command in [seal.as_slice(), confirm.as_slice(), bind.as_slice()] {
         fs::write(&pending, b"uncommitted").unwrap();
         assert!(g.call(command, &[]).is_none());
         fs::remove_file(&pending).unwrap();

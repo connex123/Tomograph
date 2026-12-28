@@ -29,6 +29,7 @@ class CheckpointReview(unittest.TestCase):
         write_fixture(work, rows)
         doc = cp.reconstruct(rows, 10, False, {})
         (work/"transcript.json").write_bytes(cp.canonical(doc))
+        self.work, self.rows = work, rows
         self.bundle = cp.evidence(work, 10, PIN)
 
     def test_replay_requires_challenge_and_pin(self):
@@ -51,3 +52,54 @@ class CheckpointReview(unittest.TestCase):
             changed["bindings"][i]["session"] = changed["bindings"][i-1]["session"]
             with self.assertRaises(ValueError):
                 cp.verify(changed, SECRET, PIN, TOMO)
+
+    def test_recovered_receipt_matches_original_dispatch(self):
+        prefix = deepcopy(self.rows[:10])
+        self.rows[10]["details"].update(recovered=True, inventory_reads=2)
+        write_fixture(self.work, self.rows, restart=11)
+        bundle = cp.evidence(self.work, 10, PIN, (prefix, 1))
+        self.assertEqual(cp.verify(bundle, SECRET, PIN, TOMO)["challenge_replies"], 8)
+        for field, value in (("generation", True), ("point", "0"*64), ("parent", "0"*64),
+                             ("inventory_reads", 1), ("operation", 11), ("first_event", 10)):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                cp.verify(dict(bundle, recovery=dict(bundle["recovery"], **{field:value})), SECRET, PIN, TOMO)
+        for pending in ((prefix, 2), (prefix[:-1], 1), None):
+            with self.assertRaises(ValueError):
+                cp.evidence(self.work, 10, PIN, pending)
+
+    def test_manifest_requires_same_job_and_inputs(self):
+        identity = dict(job="checkpoint-12345678", challenge="abc", worker=PIN, driver="def",
+                        batch=10, endpoint="http://lab:7400")
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)/"identity.json"
+            cp.manifest(Path(temp), identity, True)
+            cp.manifest(Path(temp), identity, False)
+            for key in identity:
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    cp.manifest(Path(temp), dict(identity, **{key: "changed"}), False)
+
+    def test_pending_inspection_refuses_changed_state(self):
+        from unittest.mock import patch
+        from infra.test_live_crash import Inventory
+        rows = self.rows[:10]
+        held = rows[8]["details"]
+        token = rows[0]["details"]["run_token"].encode()
+        held["ack"]["marker"] = hashlib.sha256(b"tomo-held-recovery-v1/" + token + SECRET).hexdigest()[:32]
+        view = Inventory()
+        view.update(machine=[held["machine"]], disk=[held["boot"]], point=["p"], network=[])
+        extra = deepcopy(view)
+        extra["point"].append("q")
+        with patch.object(cp.ledger, "checkpoint_snapshot", return_value=(rows, 1)) as journal, \
+                patch.object(cp, "cli_env"), patch.object(cp, "retained", return_value=view) as inventory:
+            self.assertEqual(cp.inspect(self.work, "lab", 10, PIN, SECRET), (rows, 1))
+            for n, pin, key in ((11, PIN, SECRET), (10, "aa"*32, SECRET), (10, PIN, SECRET[::-1])):
+                with self.assertRaises(ValueError):
+                    cp.inspect(self.work, "lab", n, pin, key)
+            for views in ((view, extra), (extra, extra)):
+                inventory.side_effect = views
+                with self.assertRaises(ValueError):
+                    cp.inspect(self.work, "lab", 10, PIN, SECRET)
+            inventory.side_effect = None
+            journal.side_effect = [(rows, 1), (rows, 2)]
+            with self.assertRaises(ValueError):
+                cp.inspect(self.work, "lab", 10, PIN, SECRET)
