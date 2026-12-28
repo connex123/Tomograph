@@ -10,19 +10,19 @@ from audit_recordings import ROOT, audit, branch, check_freshness, verify
 
 
 class RecordingAudit(unittest.TestCase):
-    def test_cli_replays_all_nine_drills(self):
+    def test_cli_replays_all_ten_drills(self):
         output = subprocess.check_output([sys.executable, ROOT/"scripts/audit_recordings.py", "--json"])
         report = json.loads(output)
-        self.assertEqual((report["events"], report["replies"]), (2846, 144))
+        self.assertEqual((report["events"], report["replies"]), (3152, 160))
         rows = {row["name"]: row for row in report["recordings"]}
-        self.assertEqual(set(rows), {"review", "active", "removal", "capture", "inspection", "refusal", "unfinished", "retirement", "projection"})
+        self.assertEqual(set(rows), {"review", "active", "removal", "capture", "inspection", "refusal", "unfinished", "retirement", "projection", "retry"})
         self.assertEqual(rows["review"]["restarts"], {})
         self.assertEqual(rows["active"]["restarts"], {"grade": [16]})
         self.assertEqual(rows["removal"]["restarts"], {"grade": [16, 19]})
-        for name, n in (("capture", 57), ("inspection", 70), ("projection", 70), ("refusal", 70), ("unfinished", 69)):
+        for name, n in (("capture", 57), ("inspection", 70), ("projection", 70), ("retry", 70), ("refusal", 70), ("unfinished", 69)):
             self.assertEqual(rows[name]["restarts"], {"positive": [n], "negative": [n]})
         self.assertEqual(rows["removal"]["writer_generations"], {"grade": [2, 3]})
-        for name, gen in (("inspection", 2), ("projection", 2), ("refusal", 3), ("unfinished", 2)):
+        for name, gen in (("inspection", 2), ("projection", 2), ("retry", 2), ("refusal", 3), ("unfinished", 2)):
             self.assertEqual(rows[name]["writer_generations"], {"positive": [gen], "negative": [gen]})
         for key in ("positive", "negative"):
             self.assertEqual(rows["retirement"]["restarts"][key], [69, 74])
@@ -32,16 +32,17 @@ class RecordingAudit(unittest.TestCase):
             self.assertEqual(row["test_edit"], "forbidden_change")
 
     def test_projection_replay_binds_the_recovered_first_scan(self):
-        for arm in ("positive", "negative"):
-            with self.subTest(arm=arm):
-                bundle, _, _ = verify("projection")
-                rows = bundle[arm]
-                self.assertEqual([i for i, row in enumerate(rows, 1) if row["action"] == "file_check"], [69, 82])
-                self.assertEqual(rows[68]["details"]["files"], rows[81]["details"]["files"])
-                self.assertEqual(rows[69]["details"]["role"], "inspector2")
-                del rows[68]
-                with self.assertRaises(RuntimeError):
-                    branch.replay(bundle, ROOT/"target/debug/tomo")
+        for name in ("projection", "retry"):
+            for arm in ("positive", "negative"):
+                with self.subTest(name=name, arm=arm):
+                    bundle, _, _ = verify(name)
+                    rows = bundle[arm]
+                    self.assertEqual([i for i, row in enumerate(rows, 1) if row["action"] == "file_check"], [69, 82])
+                    self.assertEqual(rows[68]["details"]["files"], rows[81]["details"]["files"])
+                    self.assertEqual(rows[69]["details"]["role"], "inspector2")
+                    del rows[68]
+                    with self.assertRaises(RuntimeError):
+                        branch.replay(bundle, ROOT/"target/debug/tomo")
 
     def test_retirement_requires_both_writer_transitions(self):
         for arm in ("positive", "negative"):

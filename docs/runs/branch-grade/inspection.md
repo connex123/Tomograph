@@ -178,3 +178,16 @@ capture_job --resume-capture "$JOB" > recovered.json
 ```
 
 Each partial write appends half the remaining bytes, rounded down. The drill requires at least two missing bytes. The other cuts append all remaining bytes and kill the process just before or after sync. A successful repair reports four inventory reads. Each repeated repair must append zero bytes and leave generation 1 intact. The next inspection must resume at event 70 in generation 2.
+
+### Live repair retries
+
+On the dedicated Virtax 0.1.21 lab at `38f66ba`, each fork experienced one controller kill during first-scan publication and two repair-process kills. The table shows bytes still missing from the JSONL file after each interruption.
+
+| Fork | Initial gap | First partial append | Second interruption | Successful repair appended | Retry appended |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Positive | 1,475 | 738 | 369 after another partial append | 369 | 0 |
+| Negative | 742 | 371 | 0 before sync | 0 | 0 |
+
+After each kill the operator compared the file against the exact prefix of all 69 committed SQLite records. Their bytes and generation 1 stayed unchanged. Read-only checks rejected every incomplete prefix. No repair reserved grading. Both forks kept their repaired history when generation 2 started the second inspection at event 70. Post-completion repair was refused. Recovery with provider credentials unset reproduced the published bytes. The final inventory held no machines, disks, Points or networks and EC2 confirmed shutdown.
+
+The [recording](retry.json) and [public test challenges](retry.hex) replay as `retry` in `python3 scripts/audit_recordings.py`. They verify 306 completed events and 16 challenge replies. The table reports private observations during the drill. The replay cannot establish the original gaps or the timing of process kills. The [local tests](../../../scripts/test_grade_capture.py) also kill the process after sync. Host power loss remains untested.
