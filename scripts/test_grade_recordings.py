@@ -6,16 +6,16 @@ import sys
 import tempfile
 import unittest
 
-from audit_recordings import ROOT, audit, check_freshness, verify
+from audit_recordings import ROOT, audit, branch, check_freshness, verify
 
 
 class RecordingAudit(unittest.TestCase):
-    def test_cli_replays_all_seven_drills(self):
+    def test_cli_replays_all_eight_drills(self):
         output = subprocess.check_output([sys.executable, ROOT/"scripts/audit_recordings.py", "--json"])
         report = json.loads(output)
-        self.assertEqual((report["events"], report["replies"]), (2188, 112))
+        self.assertEqual((report["events"], report["replies"]), (2540, 128))
         rows = {row["name"]: row for row in report["recordings"]}
-        self.assertEqual(set(rows), {"review", "active", "removal", "capture", "inspection", "refusal", "unfinished"})
+        self.assertEqual(set(rows), {"review", "active", "removal", "capture", "inspection", "refusal", "unfinished", "retirement"})
         self.assertEqual(rows["review"]["restarts"], {})
         self.assertEqual(rows["active"]["restarts"], {"grade": [16]})
         self.assertEqual(rows["removal"]["restarts"], {"grade": [16, 19]})
@@ -24,9 +24,25 @@ class RecordingAudit(unittest.TestCase):
         self.assertEqual(rows["removal"]["writer_generations"], {"grade": [2, 3]})
         for name, gen in (("inspection", 2), ("refusal", 3), ("unfinished", 2)):
             self.assertEqual(rows[name]["writer_generations"], {"positive": [gen], "negative": [gen]})
+        for key in ("positive", "negative"):
+            self.assertEqual(rows["retirement"]["restarts"][key], [69, 74])
+            self.assertEqual(rows["retirement"]["writer_generations"][key], [2, 3])
         for row in rows.values():
             self.assertEqual(row["scores"], {"left": 1, "right": 9})
             self.assertEqual(row["test_edit"], "forbidden_change")
+
+    def test_retirement_requires_both_writer_transitions(self):
+        for arm in ("positive", "negative"):
+            with self.subTest(arm=arm):
+                bundle, _, _ = verify("retirement")
+                rows = bundle[arm]
+                self.assertEqual([row["action"] for row in rows[72:75]],
+                                 ["remove_machine", "remove_disk", "remove_disk"])
+                self.assertEqual(rows[72]["stage"], "receipt")
+                self.assertEqual(rows[73]["stage"], "intent")
+                del rows[73]["writer_generation"]
+                with self.assertRaises(RuntimeError):
+                    branch.replay(bundle, ROOT/"target/debug/tomo")
 
     def test_refusal_resumes_only_the_second_inspector(self):
         bundle, _, _ = verify("refusal")

@@ -38,7 +38,7 @@ Expect 16 verified challenge replies. To compare with [recovery after a complete
 
 The [driver](../../../adapters/virtax/src/bin/live/platform.rs) checks the complete graph twice before retirement. It requires the precise inspector identity, labels, serial attachments, source Points and disk sizes. A stop must confirm the stopped machine before removal. The replacement path opens only after two more inventory reads confirm the original five machines and three Points with no extra resources. It rejects reuse of retired identities.
 
-The [ledger](../../../scripts/check_native_ledger.py) validates the retirement sequence and both new inspections. The [operator](../../../infra/test_branch_grade.py) includes the entire history in the grade digest. Only the replacement copies supply grading inputs. If verification fails, retain evidence and reconcile the provider state. A partially completed retirement cannot be resumed automatically.
+The [ledger](../../../scripts/check_native_ledger.py) validates the retirement sequence and both new inspections. The [operator](../../../infra/test_branch_grade.py) includes the entire history in the grade digest. Only the replacement copies supply grading inputs. If verification fails, retain evidence and reconcile the provider state. The only supported restart during retirement requires explicit authorization after event 73.
 
 ## Reproduce on an exclusive disposable lab
 
@@ -62,4 +62,29 @@ Each check must identify the expected fork (positive then negative), exactly 68 
 
 The [drill scanner](../../../crates/inspector/src/bin/tomo-scan.rs) signals after reading and validating ext4 superblock geometry on the left copy. It then pauses for up to 60 seconds and returns an error if still running. The controller kills itself upon receiving the signal. A disconnect may end the guest process early. Recovery relies on stopping and removing its VM, regardless of whether that process survives the disconnect. The flag is unnecessary for ordinary scans.
 
-A committed SQLite event 69 missing from JSONL is a different failure. Quarantine conflicting records. Further crashes during retirement, lost capture receipts and untrusted workloads remain outside this procedure.
+A committed SQLite event 69 missing from JSONL is a different failure. Quarantine conflicting records. Other interruptions during retirement, lost capture receipts and untrusted workloads remain outside this procedure.
+
+## Two crashes per fork
+
+At `a1eed49` on Virtax 0.1.21, the first crash interrupted the scanner at event 68. The second killed the controller after event 73 confirmed removal of the inspector VM. Each fork still had all three disposable inspector disks. Ordinary resume failed, and two read-only inventory observations agreed before the next writer took over. Neither interruption published a grading request.
+
+Generation 3 started with the right disk removal intent at event 74. It skipped the completed VM operations. Both the 68-line and 73-line prefixes survived byte for byte. Each completed fork still had 162 events. The extra crash changes the writer recorded on an existing intent.
+
+The original passed 1/9 cases, the repair passed 9/9 and the protected test edit was rejected before execution. Repeating retirement after completion failed. Recovery without provider credentials reproduced the published bundle byte for byte. The final inventory had zero machines, disks, Points and networks. EC2 confirmed the host stopped.
+
+Replay the [v7 recording](retirement.json) with [its public test challenges](retirement.hex) using the command above with both `unfinished` filenames changed to `retirement`. The scanner and worker pins are unchanged. The `retirement` row of `python3 scripts/audit_recordings.py` should show events 69 and 74 under generations 2 and 3 for each fork.
+
+### Repeat the second interruption
+
+Use the exclusive lab setup above with a fresh challenge pair. Start a new job with `capture_job --interrupt-scan` and set `JOB` from stderr. For this drill use the following sequence after that first interruption.
+
+```sh
+capture_job --resume-capture "$JOB" --retire-inspector --interrupt-retirement
+capture_job --resume-capture "$JOB" --check-only
+capture_job --resume-capture "$JOB" --retire-inspector --interrupt-scan
+capture_job --resume-capture "$JOB" --retire-inspector --interrupt-retirement
+capture_job --resume-capture "$JOB" --check-only
+capture_job --resume-capture "$JOB" --retire-inspector > recovered.json
+```
+
+Each check should report 73 events, generation 2, next generation 3, two inventory reads and no publication. Check the positive fork first and the negative fork second. Stop on any mismatch. A missing removal receipt, an unexpected disk or a disk deletion already in progress requires separate reconciliation.
