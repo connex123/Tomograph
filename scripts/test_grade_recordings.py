@@ -10,18 +10,19 @@ from audit_recordings import ROOT, audit, branch, check_freshness, verify
 
 
 class RecordingAudit(unittest.TestCase):
-    def test_cli_replays_all_ten_drills(self):
+    def test_cli_replays_all_eleven_drills(self):
         output = subprocess.check_output([sys.executable, ROOT/"scripts/audit_recordings.py", "--json"])
         report = json.loads(output)
-        self.assertEqual((report["events"], report["replies"]), (3152, 160))
+        self.assertEqual((report["events"], report["replies"]), (3458, 176))
         rows = {row["name"]: row for row in report["recordings"]}
-        self.assertEqual(set(rows), {"review", "active", "removal", "capture", "inspection", "refusal", "unfinished", "retirement", "projection", "retry"})
+        self.assertEqual(set(rows), {"review", "active", "removal", "capture", "inspection", "refusal", "unfinished", "retirement", "projection", "retry", "preflight"})
         self.assertEqual(rows["review"]["restarts"], {})
         self.assertEqual(rows["active"]["restarts"], {"grade": [16]})
-        self.assertEqual(rows["removal"]["restarts"], {"grade": [16, 19]})
+        for name in ("removal", "preflight"):
+            self.assertEqual(rows[name]["restarts"], {"grade": [16, 19]})
+            self.assertEqual(rows[name]["writer_generations"], {"grade": [2, 3]})
         for name, n in (("capture", 57), ("inspection", 70), ("projection", 70), ("retry", 70), ("refusal", 70), ("unfinished", 69)):
             self.assertEqual(rows[name]["restarts"], {"positive": [n], "negative": [n]})
-        self.assertEqual(rows["removal"]["writer_generations"], {"grade": [2, 3]})
         for name, gen in (("inspection", 2), ("projection", 2), ("retry", 2), ("refusal", 3), ("unfinished", 2)):
             self.assertEqual(rows[name]["writer_generations"], {"positive": [gen], "negative": [gen]})
         for key in ("positive", "negative"):
@@ -30,6 +31,21 @@ class RecordingAudit(unittest.TestCase):
         for row in rows.values():
             self.assertEqual(row["scores"], {"left": 1, "right": 9})
             self.assertEqual(row["test_edit"], "forbidden_change")
+
+    def test_removal_replay_requires_the_original_target_and_absence(self):
+        for name in ("removal", "preflight"):
+            with self.subTest(name=name):
+                bundle, _, _ = verify(name)
+                rows = bundle["grade"]
+                target = rows[12]["details"]["machine"]
+                intents = [r["details"] for r in rows if r["stage"] == "intent"
+                           and r["action"] == "remove_machine" and r["details"]["machine"] == target]
+                self.assertEqual(intents, [dict(machine=target, operation=18)])
+                self.assertEqual(rows[18]["details"], dict(machine=target, operation=18,
+                                                          recovered=True, absent_reads=2))
+                rows[18]["details"]["absent_reads"] = 1
+                with self.assertRaises(ValueError):
+                    branch.replay(bundle, ROOT/"target/debug/tomo")
 
     def test_projection_replay_binds_the_recovered_first_scan(self):
         for name in ("projection", "retry"):

@@ -8,9 +8,9 @@ The review at `379beae` found 6 local deliverables, 3 scoped live demonstrations
 
 ## Recording audit
 
-[The offline audit](../../scripts/audit_recordings.py) checks the ten challenge-backed recordings from publication recovery through interrupted repair. The earlier `run.json` lacks public challenges and stays outside this count. Each replay checks the pinned recording, worker and scanner hashes, the challenge responses, the journal order and the Rust grading decisions. The audit rejects repeated run tokens, markers, reviewer inputs and cross-fork nonce reuse. The protocol deliberately repeats a question across machines within a fork.
+[The offline audit](../../scripts/audit_recordings.py) checks the eleven challenge-backed recordings from publication recovery through grader cleanup checks. The earlier `run.json` lacks public challenges and stays outside this count. Each replay checks the pinned recording, worker and scanner hashes, the challenge responses, the journal order and the Rust grading decisions. The audit rejects repeated run tokens, markers, reviewer inputs and cross-fork nonce reuse. The protocol deliberately repeats a question across machines within a fork.
 
-Restart numbers identify the first event in each new writer generation. The publication drill has no writer transition in its journals. Two recordings restart grading at event 16, one with another restart at 19. Seven restart both forks. Capture restarts at 57, four inspection drills restart at 70 and two retirement drills restart at 69. One retirement drill also restarts at 74. These are repeated trials of one trusted fixture. The recordings cannot establish independent host identity, real-time inventory or behavior on new workloads.
+Restart numbers identify the first event in each new writer generation. The publication drill has no writer transition in its journals. Three recordings restart grading at event 16, two with another restart at 19. Seven restart both forks. Capture restarts at 57, four inspection drills restart at 70 and two retirement drills restart at 69. One retirement drill also restarts at 74. These are repeated trials of one trusted fixture. The recordings cannot establish independent host identity, real-time inventory or behavior on new workloads.
 
 ### Recovery review after `c047345`
 
@@ -45,6 +45,8 @@ At `a1eed49`, the [second interruption](../runs/branch-grade/unfinished.md#two-c
 At `2ec104d`, [two interrupted writes](../runs/branch-grade/inspection.md#live-projection-result) recovered the first scan from the committed native event. The second writer continued at event 70. This covers controller death during one observation. Power loss, missing SQLite rows and lost provider receipts require separate evidence.
 
 At `38f66ba`, [four repair-process kills](../runs/branch-grade/inspection.md#live-repair-retries) left exact prefixes of the committed histories. Repair now checks inventory twice before and twice after the append and sync. When the CLI exposes machine phases they must be consistently running. The native adapter verifies and syncs event 69 before acquiring the next generation. A local process test covers death immediately after sync. The live trial covered partial writes and death immediately before sync.
+
+At `1148aec`, [read-only cleanup checks](../runs/branch-grade/removal.md#live-cleanup-checks) preserved the 15- and 18-event prefixes. The private dispatch history showed exactly one dispatch for the right grader removal. The remaining grader and both disks had to match the saved inventory. Tests cover conflicting inventory, missing dispatch records and unexpected writer changes. Live testing used a stable lab and a deliberately dropped reply.
 
 ## Engineering evidence by revision
 

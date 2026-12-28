@@ -1,4 +1,4 @@
-"""Verify ten recorded reviewer drills together without a live lab."""
+"""Verify eleven recorded reviewer drills together without a live lab."""
 import argparse
 import hashlib
 import json
@@ -21,6 +21,7 @@ RECORDINGS = {
     "retirement": "29be53aacfa6c01822d8284ede3ba1516f1a9e33951ff7795c20c8a608202f79",
     "projection": "3b027e20add7ba3b6045863ac311ef5a1255826f2a0d4f5cd53566e72d9882ca",
     "retry": "62d7a3ee0bca45fc1acceda44b798e631418b0d81cee6dca954cb999d10c64ec",
+    "preflight": "233048a91e9afba528df711d7633ddfacec4e17f64cf26f91d4f07ac41f69409",
 }
 PINS = ("21607ea668593fed464d241f083b74b2d8289337707aadf30c9fdf839d7f9e38",
         "cf79cebd9d0f8cf9f60b15d0a31d3d9c9321c352cc3c78bd58512a911498c744")
@@ -35,7 +36,7 @@ def verify(name, root=ROOT):
     inputs = base/("challenges.hex" if name == "review" else name+".hex")
     pair = bytes.fromhex(inputs.read_text())
     challenges = branch.checked_challenges((pair[:32], pair[32:]))
-    pins = DRILL_PINS if name in ("unfinished", "retirement", "projection", "retry") else PINS
+    pins = DRILL_PINS if name in ("unfinished", "retirement", "projection", "retry", "preflight") else PINS
     summary = branch.replay(bundle, root/"target/debug/tomo", challenges, pins)
     return bundle, challenges, summary
 

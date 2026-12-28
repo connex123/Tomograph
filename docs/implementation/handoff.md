@@ -1,6 +1,6 @@
 # Tomograph engineering handoff
 
-**Verified code baseline** [38f66ba](https://github.com/connex123/Tomograph/commit/38f66ba415f8d69570b890574b58d96ca4a4d6db) on [connex123/Tomograph](https://github.com/connex123/Tomograph). [Main CI](https://github.com/connex123/Tomograph/actions/runs/52285655723) passed for this adapter revision. Check for newer commits before using this snapshot. The previous cloud executor returned HTTP 502 before shell startup. Treat GitHub as the source for committed code. Local-only changes, cached tools, lab journals and credentials are outside this handoff.
+**Verified code baseline** [1148aec](https://github.com/connex123/Tomograph/commit/1148aecf2350e81001dda800f782e7d761ec6f97) on [connex123/Tomograph](https://github.com/connex123/Tomograph). [Main CI](https://github.com/connex123/Tomograph/actions/runs/52287586072) passed for this adapter revision. Check for newer commits before using this snapshot. The previous cloud executor returned HTTP 502 before shell startup. Treat GitHub as the source for committed code. Local-only changes, cached tools, lab journals and credentials are outside this handoff.
 
 ## Mission and design
 
@@ -19,7 +19,7 @@ git remote get-url origin  # Inspect locally and redact credentials before shari
 git status --short --branch
 git fetch origin main
 git log -3 --oneline origin/main
-git merge-base --is-ancestor 38f66ba415f8d69570b890574b58d96ca4a4d6db origin/main
+git merge-base --is-ancestor 1148aecf2350e81001dda800f782e7d761ec6f97 origin/main
 ```
 
 After syncing, run from the repository root. These checks need no AWS access.
@@ -60,7 +60,7 @@ The [CI workflow](../../.github/workflows/ci.yml) defines the full matrix, inclu
 | Recovery | Publication reconstruction, retained graders, lost removal reply, both captures ready and first scan complete. Each scenario has a defined boundary. | [Review](../runs/branch-grade/review.md), [active](../runs/branch-grade/active.md), [removal](../runs/branch-grade/removal.md), [capture](../runs/branch-grade/capture.md), [inspection](../runs/branch-grade/inspection.md) |
 | Operator and performance | Local controller, read-only viewers, resource admission pilots and scoped timing studies. | [Demo](../demo/), [operator](../runs/operator/), [admission](../runs/admission/), [native timing](../runs/native/) |
 
-**Fastest review.** Run `python3 scripts/audit_recordings.py --json` after building. Expect ten challenge-backed recordings, 3,152 events and 160 verified replies. These repeat the same nine cases. Open [inspection.html](../demo/inspection.html) locally, compare events 69 and 70, then switch between repair and test edit at Grade. The page displays recorded results. Offline replay verifies consistency and grading. It cannot prove the original host, process kills or real-time inventory.
+**Fastest review.** Run `python3 scripts/audit_recordings.py --json` after building. Expect eleven challenge-backed recordings, 3,458 events and 176 verified replies. These repeat the same nine cases. Open [inspection.html](../demo/inspection.html) locally, compare events 69 and 70, then switch between repair and test edit at Grade. The page displays recorded results. Offline replay verifies consistency and grading. It cannot prove the original host, process kills or real-time inventory.
 
 **Release remains blocked.** At the historical 379beae review the 35 tickets were 6 local, 3 scoped live, 21 partial and 5 open. Reassess before reporting current counts. No production or arbitrary untrusted-workload claim. Outstanding areas include the prepared checkpoint barrier, guest containment, host accounting and isolation, broader fault coverage, matched performance trials and second-host reproduction.
 
@@ -76,8 +76,8 @@ The [CI workflow](../../.github/workflows/ci.yml) defines the full matrix, inclu
 **First establish the baseline.** Report the checkout SHA, audit totals, toolchain and test results. Inspect the current implementation before editing. Use parallel agents with separate file ownership and an independent reviewer as requested by the owner.
 
 1. **Driver and failure injection.** Read [platform.rs](../../adapters/virtax/src/bin/live/platform.rs), [file_probe.rs](../../adapters/virtax/src/bin/live/file_probe.rs), branch_recovery.rs, branch_inspect.rs and native.rs in the same directory. Use the completed refusal drill as a control. Design a separate test for loss of the guest probe before cleanup admission. Check that an uncertain outcome preserves evidence and blocks grading.
-2. **Evidence and operator.** Review [branch_capture.py](../../infra/branch_capture.py), [test_branch_grade.py](../../infra/test_branch_grade.py), [check_native_ledger.py](../../scripts/check_native_ledger.py) and [test_grade_capture.py](../../scripts/test_grade_capture.py). Add negative cases for drift, stale evidence and unknown effects. Preserve compatibility with all ten pinned recordings.
-3. **Repeated interruption.** The [two-crash drill](../runs/branch-grade/unfinished.md#two-crashes-per-fork) at `a1eed49` covers interruptions after events 68 and 73 on each fork. The [projection drill](../runs/branch-grade/inspection.md#live-projection-result) at `2ec104d` covers a missing or torn first scan after SQLite commit. The [repair retry drill](../runs/branch-grade/inspection.md#live-repair-retries) at `38f66ba` covers two more interruptions per fork. Next test interruption after sync in the lab and reconciliation of an uncertain provider removal with conflicting inventory. Keep automated retries disabled on incomplete receipts or conflicting evidence.
+2. **Evidence and operator.** Review [branch_capture.py](../../infra/branch_capture.py), [test_branch_grade.py](../../infra/test_branch_grade.py), [check_native_ledger.py](../../scripts/check_native_ledger.py) and [test_grade_capture.py](../../scripts/test_grade_capture.py). Add negative cases for drift, stale evidence and unknown effects. Preserve compatibility with all eleven pinned recordings.
+3. **Repeated interruption.** The [two-crash drill](../runs/branch-grade/unfinished.md#two-crashes-per-fork) at `a1eed49` covers interruptions after events 68 and 73 on each fork. The [projection drill](../runs/branch-grade/inspection.md#live-projection-result) at `2ec104d` covers a missing or torn first scan after SQLite commit. The [repair retry drill](../runs/branch-grade/inspection.md#live-repair-retries) at `38f66ba` covers two more interruptions per fork. The [cleanup checks](../runs/branch-grade/removal.md#live-cleanup-checks) at `1148aec` cover a lost right grader deletion reply with stable live inventory. Tests simulate conflicting observations. Next exercise a controlled inventory conflict on the disposable lab and a repair interruption immediately after sync. Keep automated retries disabled on incomplete receipts or conflicting evidence.
 4. **Integration.** Verify the complete matrix and a bounded dedicated-host drill before publishing new live claims. Then tackle lost checkpoint acknowledgements and repeated interruptions within one fork. Keep the longer-term goal of one reviewer-controlled, resource-accounted demonstration with an independently verifiable bundle.
 
 ## AWS and repository rules
