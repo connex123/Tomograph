@@ -173,3 +173,11 @@ The drill disconnects on the first response DATA frame of one forced Machine.Sto
 On resume, two matching SDK reads must confirm the same stopped VM, desired stopped state, no assigned host, original attachments and exact surviving graph. The CLI check alone cannot establish these conditions. Absence of the VM blocks this path. The next writer closes operation 70 at event 71 with `recovered=true` and `stopped_reads=2`. A fresh identity and phase check precedes deletion. No second stop is issued.
 
 To exercise all five lost replies, continue with the four rows above. Increase each expected generation by one. The replacement inspections then run under generation 7. To exercise the stop loss alone, omit all four rows. Never combine this path with the separate confirmed-removal interruption at 73.
+
+### Live stop result
+
+At `1afa402` on Virtax 0.1.21 both forks lost the inspector stop response and all four removal responses. Each of the ten interrupted commands had one dispatch in the private ledger and one completion by the next writer. At event 70 the inspector and all three disks remained. Recovery required two SDK observations of the same stopped inspector before the receipt at 71. At each interruption, repeating the cut and resuming without retirement authorization failed. Read-only checks preserved inventory, private command history and journal bytes. No grading request existed at those boundaries.
+
+The replacement file checks agreed on each fork. Closed recovery without provider credentials reproduced the published bytes. Final inventories showed no machines, disks, Points or networks. EC2 confirmed shutdown.
+
+Run `python3 scripts/audit_recordings.py` after building the Rust grader. The [v11 recording](stop.json) and [challenges](stop.hex) add 352 events and 16 replies. The stop row covers writer changes at events 69, 71, 73, 75, 77 and 79 on each fork. Replay rejects substituting evidence of absence for a stopped observation. The public recording cannot independently prove the transport faults, host inventory or dispatch counts.

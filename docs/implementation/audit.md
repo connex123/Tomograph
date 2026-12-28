@@ -1,6 +1,6 @@
 # Engineering audit · release blocked
 
-**Current decision.** Keep the live lab limited to trusted fixtures. The [integrated recording](../runs/branch-grade/) now connects the restored siblings to the inspected bytes and grades. Reviewers can supply both challenges. Recovery covers the transition from completed captures to inspection, the interval between completed file checks, two retained graders after both answers are durable, and one lost removal reply. Other uncertain outcomes remain open.
+**Current decision.** Keep the live lab limited to trusted fixtures. The [integrated recording](../runs/branch-grade/) now connects the restored siblings to the inspected bytes and grades. Reviewers can supply both challenges. Recovery covers the transition from completed captures to inspection, the interval between completed file checks, two retained graders after both answers are durable, and five consecutive lost replies during inspector retirement. Lost checkpoint acknowledgments remain open.
 
 [Original and revised plan review](plan-review.md) · [Ticket-by-ticket findings](ticket-review.md) · [Release gates](roadmap.md)
 
@@ -8,9 +8,9 @@ The review at `379beae` found 6 local deliverables, 3 scoped live demonstrations
 
 ## Recording audit
 
-[The offline audit](../../scripts/audit_recordings.py) checks the fifteen challenge-backed recordings from publication recovery through lost VM and disk removal replies. The earlier `run.json` lacks public challenges and stays outside this count. Each replay checks the pinned recording, worker and scanner hashes, the challenge responses, the journal order and the Rust grading decisions. The audit rejects repeated run tokens, markers, reviewer inputs and cross-fork nonce reuse. The protocol deliberately repeats a question across machines within a fork.
+[The offline audit](../../scripts/audit_recordings.py) checks the sixteen challenge-backed recordings from publication recovery through the lost inspector stop and removal replies. The earlier `run.json` lacks public challenges and stays outside this count. Each replay checks the pinned recording, worker and scanner hashes, the challenge responses, the journal order and the Rust grading decisions. The audit rejects repeated run tokens, markers, reviewer inputs and cross-fork nonce reuse. The protocol deliberately repeats a question across machines within a fork.
 
-Restart numbers identify the first event in each new writer generation. The publication drill has no writer transition in its journals. Three recordings restart only grading at event 16, two with another restart at 19. Eight restart only the forks. Capture restarts at 57, four inspection drills restart at 70 and three retirement drills restart at 69. The combined recording restarts both forks at 70 and grading at 16 and 19. Two retirement drills have a second restart, at 73 for a missing reply and at 74 for a confirmed removal. These are repeated trials of one trusted fixture. The recordings cannot establish independent host identity, real-time inventory or behavior on new workloads.
+Restart numbers identify the first event in each new writer generation. One recording reconstructs publication, three restart only grading, eleven restart only the forks and one restarts both. The fork-only recordings cover one capture, four inspection and six retirement scenarios. In the [stop drill](../runs/branch-grade/unfinished.md#live-stop-result) generation 3 records the stopped inspector before generations 4 through 7 reconcile four deletions. These are repeated trials of one trusted fixture. The recordings cannot establish independent host identity, real-time inventory or behavior on new workloads.
 
 ### Recovery review after `c047345`
 
@@ -52,7 +52,7 @@ At `393b863`, [the combined live drill](../runs/branch-grade/removal.md#combined
 
 At `e28d6a6`, [both inspector deletions](../runs/branch-grade/unfinished.md#live-inspector-removal-result) lost their replies. The driver recovered operation 72 only after two full inventory checks. Each private outbox showed one dispatch under generation 2 and one completion under generation 3. The two replacement inspectors agreed on each fork. This path requires all three inspector disks to survive.
 
-At `f47aa5e`, [the right disk drill](../runs/branch-grade/unfinished.md#live-right-disk-result) interrupted each fork after the VM removal receipt. The original dispatch for operation 74 was completed by the next writer after two matching SDK inventories. The [consecutive removal drill](../runs/branch-grade/unfinished.md#live-consecutive-removal-result) at `8de199c` subsequently covered the VM, right copy, left copy and boot disk on each fork. The initial stop still requires its normal receipt.
+At `f47aa5e`, [the right disk drill](../runs/branch-grade/unfinished.md#live-right-disk-result) interrupted each fork after the VM removal receipt. The original dispatch for operation 74 was completed by the next writer after two matching SDK inventories. The [consecutive removal drill](../runs/branch-grade/unfinished.md#live-consecutive-removal-result) at `8de199c` subsequently covered the VM, right copy, left copy and boot disk on each fork. A separate [five-reply drill](../runs/branch-grade/unfinished.md#live-stop-result) at `1afa402` also dropped the initial stop response on both forks.
 
 ## Engineering evidence by revision
 

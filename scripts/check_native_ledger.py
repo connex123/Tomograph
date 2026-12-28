@@ -244,7 +244,7 @@ class Lifecycle:
         require((event["stage"], event["action"]) == (stage, action))
         d = event["details"]
         # Python considers False == 0 and True == 1.
-        require(all(type(d[k]) is type(v) and d[k] == v for k, v in fields.items()))
+        require(all(k in d and type(d[k]) is type(v) and d[k] == v for k, v in fields.items()))
         return {k: v for k, v in d.items() if k not in fields}
 
     def exact(self, stage, action, **fields):

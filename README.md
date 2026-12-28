@@ -2,7 +2,7 @@
 
 Tomograph records what changes when you fork a running Virtax machine. Follow a retry bug from memory through two independent disk inspections to a clean grading VM.
 
-## Verify fifteen recorded recovery drills
+## Verify sixteen recorded recovery drills
 
 On Linux with Rust and Python 3.10+, run these commands from the repository root. Replay uses the public test challenges and needs no cloud credentials.
 
@@ -11,7 +11,7 @@ cargo build --locked -p tomo
 python3 scripts/audit_recordings.py
 ```
 
-Expect 4,820 events and 240 verified replies. Each drill uses the same nine cases. The original passes one and the repair passes all nine. A protected test edit is rejected before execution. Add `--json` for scores, recording hashes, restart events and writer generations. [See the combined live drill](docs/runs/branch-grade/removal.md#combined-live-result) · [Replay four consecutive lost deletion replies](docs/runs/branch-grade/unfinished.md#live-consecutive-removal-result) · [Recover a lost disk deletion reply](docs/runs/branch-grade/unfinished.md#live-right-disk-result) · [Recover a lost inspector deletion reply](docs/runs/branch-grade/unfinished.md#live-inspector-removal-result) · [Recover after repair itself crashes](docs/runs/branch-grade/inspection.md#live-repair-retries). [What this verifies](docs/implementation/audit.md#recording-audit)
+Expect 5,172 events and 256 verified replies. Each drill uses the same nine cases. The original passes one and the repair passes all nine. A protected test edit is rejected before execution. Add `--json` for scores, recording hashes, restart events and writer generations. [See the combined live drill](docs/runs/branch-grade/removal.md#combined-live-result) · [Replay a lost stop and four lost deletion replies](docs/runs/branch-grade/unfinished.md#live-stop-result) · [Recover a lost disk deletion reply](docs/runs/branch-grade/unfinished.md#live-right-disk-result) · [Recover a lost inspector deletion reply](docs/runs/branch-grade/unfinished.md#live-inspector-removal-result) · [Recover after repair itself crashes](docs/runs/branch-grade/inspection.md#live-repair-retries). [What this verifies](docs/implementation/audit.md#recording-audit)
 
 ## Explore the evidence
 

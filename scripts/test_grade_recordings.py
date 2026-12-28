@@ -10,14 +10,14 @@ from audit_recordings import ROOT, audit, branch, check_freshness, verify
 
 
 class RecordingAudit(unittest.TestCase):
-    def test_cli_replays_all_fifteen_drills(self):
+    def test_cli_replays_all_sixteen_drills(self):
         output = subprocess.check_output([sys.executable, ROOT/"scripts/audit_recordings.py", "--json"])
         report = json.loads(output)
-        self.assertEqual((report["events"], report["replies"]), (4820, 240))
+        self.assertEqual((report["events"], report["replies"]), (5172, 256))
         rows = {row["name"]: row for row in report["recordings"]}
         self.assertEqual(set(rows), {
             "review", "active", "removal", "capture", "inspection", "refusal",
-            "unfinished", "retirement", "projection", "retry", "preflight", "combined", "lost", "disk", "chain",
+            "unfinished", "retirement", "projection", "retry", "preflight", "combined", "lost", "disk", "chain", "stop",
         })
         self.assertEqual(rows["combined"]["restarts"], {"positive": [70], "negative": [70], "grade": [16, 19]})
         self.assertEqual(rows["combined"]["writer_generations"], {"positive": [2], "negative": [2], "grade": [2, 3]})
@@ -37,6 +37,8 @@ class RecordingAudit(unittest.TestCase):
             self.assertEqual(rows["disk"]["writer_generations"][key], [2, 3])
             self.assertEqual(rows["chain"]["restarts"][key], [69, 73, 75, 77, 79])
             self.assertEqual(rows["chain"]["writer_generations"][key], [2, 3, 4, 5, 6])
+            self.assertEqual(rows["stop"]["restarts"][key], [69, 71, 73, 75, 77, 79])
+            self.assertEqual(rows["stop"]["writer_generations"][key], [2, 3, 4, 5, 6, 7])
             self.assertEqual(rows["retirement"]["restarts"][key], [69, 74])
             self.assertEqual(rows["retirement"]["writer_generations"][key], [2, 3])
         for row in rows.values():
@@ -120,6 +122,17 @@ class RecordingAudit(unittest.TestCase):
                     rows[op]["writer_generation"] = rows[previous]["writer_generation"]
                     with self.assertRaises(RuntimeError):
                         branch.replay(bundle, ROOT/"target/debug/tomo")
+
+    def test_stop_needs_two_stopped_observations_before_deletion(self):
+        for arm in ("positive", "negative"):
+            with self.subTest(arm=arm):
+                bundle, _, _ = verify("stop")
+                rows = bundle[arm]
+                self.assertEqual(rows[70]["details"], dict(rows[69]["details"], recovered=True, stopped_reads=2))
+                self.assertEqual(rows[71]["details"]["machine"], rows[70]["details"]["machine"])
+                rows[70]["details"] = dict(rows[69]["details"], recovered=True, absent_reads=2)
+                with self.assertRaises(ValueError):
+                    branch.replay(bundle, ROOT/"target/debug/tomo")
 
     def test_retirement_requires_both_writer_transitions(self):
         for arm in ("positive", "negative"):
