@@ -1,6 +1,6 @@
 # Tomograph engineering handoff
 
-**Verified code baseline** [5c27a01](https://github.com/connex123/Tomograph/commit/5c27a01c60ff7b8662aef6fa94a11080545f6ad3) on [connex123/Tomograph](https://github.com/connex123/Tomograph). [Main CI](https://github.com/connex123/Tomograph/actions/runs/52387986630) passed for this adapter revision. Check for newer commits before using this snapshot. The previous cloud executor returned HTTP 502 before shell startup. Treat GitHub as the source for committed code. Local-only changes, cached tools, lab journals and credentials are outside this handoff.
+**Verified code baseline** [1635700](https://github.com/connex123/Tomograph/commit/163570035080cd54a728960eac2b7892f723d53b) on [connex123/Tomograph](https://github.com/connex123/Tomograph). [Main CI](https://github.com/connex123/Tomograph/actions/runs/52395824718) passed for this adapter revision. Check for newer commits before using this snapshot. The previous cloud executor returned HTTP 502 before shell startup. Treat GitHub as the source for committed code. Local-only changes, cached tools, lab journals and credentials are outside this handoff.
 
 ## Mission and design
 
@@ -73,7 +73,7 @@ The [CI workflow](../../.github/workflows/ci.yml) defines the full matrix, inclu
 
 ## Active priorities
 
-Follow the [flagship plan](flagship.md). The [held grading run](../runs/branch-grade/held.md) recovered both parent captures through inspection and grading. Preserve the earlier 16 recordings with public challenges independently. The next live objective is a pinned repository regression on two restored machines with clean grading and a matched native comparison. Run `python3 scripts/review.py --case 3 --batch 17` after the local build. The [SQLite regression](../../fixtures/repo-case/) is a local workload with independent cases. The [E1 manifest](performance.md#e1-comparison-manifest) checks trial coverage. The repository workload still needs a live guest runner and matched trials.
+Follow the [flagship plan](flagship.md). The [held grading run](../runs/branch-grade/held.md) recovered both parent captures through inspection and grading. Preserve the earlier 16 recordings with public challenges independently. Run `python3 scripts/review.py --case 3 --batch 17` after the local build. The [four-VM repository experiment](../runs/repository/) at `1635700` reproduced the historical SQLite failures on A and the parent after the repair on B. The next objective is to verify candidate bytes from independent frozen copies and rerun the cases in clean graders. Use the [E1 manifest](performance.md#e1-comparison-manifest) for matched pilot trials once all three strategies produce equivalent results.
 
 ## Supporting recovery work
 

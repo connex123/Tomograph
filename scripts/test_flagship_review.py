@@ -27,6 +27,10 @@ class FlagshipReview(unittest.TestCase):
         self.assertEqual(recorded["held"]["challenge_replies_verified"], 0)
         self.assertEqual(len(recorded["checkpoints"]), 3)
         self.assertEqual(recorded["recovery"]["replies"], 256)
+        fork = recorded["repository"]
+        self.assertEqual((fork["events"], fork["operations"], fork["tamper"]), (60, 22, "rejected"))
+        self.assertEqual(fork["original"], local["repository"]["before"]["passed"])
+        self.assertEqual(fork["repair"], local["repository"]["after"]["passed"])
         self.assertEqual(local["repository"]["checkout"]["passed"], 8)
         self.assertEqual(local["batch"]["batch_size"], 17)
         self.assertEqual(local["batch"]["jobs"][2]["answers"][1], "153")
@@ -49,7 +53,7 @@ class FlagshipReview(unittest.TestCase):
 
     def test_no_partial_report_when_last_check_fails(self):
         with patch.object(sys, "argv", ["review", "--json"]), patch("builtins.print") as output, \
-                patch.object(review.repo_case, "run", side_effect=ValueError("changed fixture")), \
+                patch.object(review.review_repo_fork.repo_case, "run", side_effect=ValueError("changed fixture")), \
                 patch.object(sys, "stderr"):
             with self.assertRaises(SystemExit) as error:
                 review.main()

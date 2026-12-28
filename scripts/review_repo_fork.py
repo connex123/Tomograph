@@ -5,6 +5,7 @@ does not independently authenticate the host or the reported guest execution.
 """
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,7 @@ else:
 
 ledger, live = branch.ledger, branch.live
 compact, require = branch.bench.compact, branch.require
+PIN = "3daaca401c9dd70a96cc044f070487239b989155b66ace80cffd2c408954d86d"
 SCHEMA = "tomo.repo-fork.recording.v1"
 COUNTS = dict(events=60, operations=22, generations=1, machines=4, disks=4, points=1)
 
@@ -49,7 +51,7 @@ def summarize(rows):
                     "guest results differ from local regression")
     return dict(**COUNTS, cases=local["cases"], original=observed[0]["passed"],
                 repair=observed[1]["passed"], tamper="rejected",
-                before_revision=local["before"]["revision"], after_revision=local["after"]["revision"])
+                before_revision=local["before"]["revision"], after_revision=local["after"]["revision"]), local
 
 
 def collect(work):
@@ -61,15 +63,24 @@ def collect(work):
     expected = dict(schema="tomo.repo-fork.v1", inventory_empty=True, trials=trials(rows))
     require(compact(actual) == compact(expected), "driver report and journal disagree")
     public = branch.public_rows(rows)
-    return dict(schema=SCHEMA, rows=public, summary=summarize(public))
+    summary, _ = summarize(public)
+    return dict(schema=SCHEMA, rows=public, summary=summary)
 
 
-def replay(path):
-    bundle = json.loads(read_file(path, 2 << 20), object_pairs_hook=ledger.unique)
+def compare(path, *, digest=None):
+    raw = read_file(path, 2 << 20)
+    if digest is not None:
+        require(hashlib.sha256(raw).hexdigest() == digest, "repository recording digest mismatch")
+    bundle = json.loads(raw, object_pairs_hook=ledger.unique)
     require(type(bundle) is dict and set(bundle) == {"schema", "rows", "summary"}
             and bundle["schema"] == SCHEMA and type(bundle["rows"]) is list, "invalid recording")
-    summary = summarize(bundle["rows"])
+    summary, local = summarize(bundle["rows"])
     require(compact(bundle["summary"]) == compact(summary), "invalid recording summary")
+    return summary, local
+
+
+def replay(path, *, digest=None):
+    summary, _ = compare(path, digest=digest)
     return summary
 
 

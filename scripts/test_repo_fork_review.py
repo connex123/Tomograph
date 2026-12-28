@@ -101,3 +101,10 @@ class RepositoryFork(unittest.TestCase):
             driver.assert_called_once()
         [published] = self.work.glob("repo-fork-*/bundle.json")
         self.assertEqual(operator.replay(published), result["summary"])
+
+    def test_recorded_run_requires_exact_reviewed_bytes(self):
+        source = Path(__file__).resolve().parents[1]/"docs/runs/repository/sqlite.json"
+        self.assertEqual(operator.replay(source, digest=operator.PIN)["repair"], 8)
+        self.recording.write_bytes(source.read_bytes() + b" ")
+        with self.assertRaisesRegex(RuntimeError, "digest mismatch"):
+            operator.replay(self.recording, digest=operator.PIN)

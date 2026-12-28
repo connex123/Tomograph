@@ -8,7 +8,7 @@ import tempfile
 import audit_recordings
 import check_checkpoints
 import held_review
-import repo_case
+import review_repo_fork
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -38,9 +38,10 @@ def review(case, batch):
     held = held_review.review(ROOT, CLI, case)
     checkpoints = check_checkpoints.audit()
     history = audit_recordings.audit()
-    repo = repo_case.run()
+    fork, repo = review_repo_fork.compare(ROOT/"docs/runs/repository/sqlite.json",
+                                          digest=review_repo_fork.PIN)
     return dict(schema="tomo.review.v1", live_run=False,
-                recorded=dict(held=held, checkpoints=checkpoints, recovery=history),
+                recorded=dict(held=held, checkpoints=checkpoints, recovery=history, repository=fork),
                 local=dict(repository=repo, batch=None if batch is None else local_batch(batch)))
 
 
@@ -70,6 +71,13 @@ def render(report):
         f"Separate recordings   {len(recorded['checkpoints'])} checkpoint runs and "
         f"{len(history['recordings'])} recovery drills",
         f"  The drills verified {history['events']:,} events and {history['replies']} public challenge replies.",
+    ])
+    fork = recorded["repository"]
+    lines.extend([
+        "",
+        f"Recorded SQLite repository fork   {fork['machines']} VMs   |   {fork['events']} events",
+        f"  Parent and A passed {fork['original']}/{fork['cases']}   |   "
+        f"B passed {fork['repair']}/{fork['cases']} after repair   |   unapproved file {fork['tamper']}",
     ])
     repo = report["local"]["repository"]
     lines.extend(["", f"Fresh local checks   {repo['path']}"])

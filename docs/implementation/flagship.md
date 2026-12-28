@@ -2,6 +2,8 @@
 
 The next milestone is one experiment a reviewer can challenge and reproduce. The [master design](../master-plan.md) defines the engineering gates. This sequence updates their priority after the [316-event grading run](../runs/branch-grade/held.md). Keep the original ticket IDs and their acceptance tests. Expand fault coverage when it protects an end-to-end experiment or closes a known correctness gap.
 
+**Verified milestone.** The [SQLite repository experiment](../runs/repository/) now runs on restored machines and is included in the offline reviewer. Independent disk verification, clean grading and live comparative measurements remain open for this workload.
+
 ## P0 · Give the reviewer control
 
 1. **Single entry point (G1, G4, G5, G8).** Start with an offline review of the pinned held grading run, three checkpoint recordings and sixteen public-challenge drills. Let the reviewer select a seeded case and run a fresh local batch. Label the origin of each result. A corrupt recording, changed grade or failed local check must fail the command. Keep the private challenges off GitHub.
