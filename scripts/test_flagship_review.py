@@ -27,6 +27,9 @@ class FlagshipReview(unittest.TestCase):
         self.assertEqual(recorded["held"]["challenge_replies_verified"], 0)
         self.assertEqual(len(recorded["checkpoints"]), 3)
         self.assertEqual(recorded["recovery"]["replies"], 256)
+        controls = recorded["repository_controls"]
+        self.assertEqual((controls["events"], controls["masked"], controls["test_edit"]), (60, 7, "rejected"))
+        self.assertEqual(local["repository"]["mask"]["failed"], {"partial_index": "accepted"})
         inspected = recorded["inspected_repository"]
         self.assertEqual((inspected["events"], inspected["operations"], inspected["inspections"]), (144, 54, 2))
         self.assertEqual((inspected["clean_original"], inspected["clean_repair"]), (6, 8))

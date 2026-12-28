@@ -2,7 +2,7 @@
 
 The next milestone is one experiment a reviewer can challenge and reproduce. The [master design](../master-plan.md) defines the engineering gates. This sequence updates their priority after the [316-event grading run](../runs/branch-grade/held.md). Keep the original ticket IDs and their acceptance tests. Expand fault coverage when it protects an end-to-end experiment or closes a known correctness gap.
 
-**Verified milestone.** The [SQLite repository experiment](../runs/repository/) now runs on restored machines and is included in the offline reviewer. Two independent disk reads and clean grading now cover one allowlisted source file. The clean graders reproduced both original failures and all eight repair passes. The next repository controls are a patch that masks only the exception and a protected test edit. The current replacement check on D only proves refusal of an unknown source. Matched live performance measurements remain open.
+**Verified milestone.** The [SQLite repository experiment](../runs/repository/) now runs on restored machines and is included in the offline reviewer. Two independent disk reads and clean grading now cover one allowlisted source file. The clean graders reproduced both original failures and all eight repair passes. The [separate controls](../runs/repository/#can-a-misleading-patch-pass) caught a patch that only masked the exception and refused a changed assertion before execution. These controls used a trusted driver and fixed changes. Next establish outcome equivalence across the three E1 strategies before collecting timings.
 
 ## P0 · Give the reviewer control
 

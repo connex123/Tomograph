@@ -43,11 +43,14 @@ def review(case, batch):
     inspected, fresh = review_repo_fork.compare(
         ROOT/"docs/runs/repository/inspected.json", digest=review_repo_fork.INSPECTED_PIN,
         scanner_pin=review_repo_fork.SCANNER_PIN)
-    if fresh != repo:
+    controls, checked = review_repo_fork.compare(
+        ROOT/"docs/runs/repository/controls.json", digest=review_repo_fork.CONTROLS_PIN)
+    if fresh != repo or checked != repo:
         raise ValueError("local SQLite results changed between recordings")
     return dict(schema="tomo.review.v1", live_run=False,
                 recorded=dict(held=held, checkpoints=checkpoints, recovery=history,
-                              repository=fork, inspected_repository=inspected),
+                              repository=fork, inspected_repository=inspected,
+                              repository_controls=controls),
                 local=dict(repository=repo, batch=None if batch is None else local_batch(batch)))
 
 
@@ -93,11 +96,18 @@ def render(report):
         f"fresh graders confirmed original {inspected['clean_original']}/{inspected['cases']} "
         f"and repair {inspected['clean_repair']}/{inspected['cases']}",
     ])
+    controls = recorded["repository_controls"]
+    lines.extend([
+        "",
+        f"Recorded SQLite controls   {controls['machines']} VMs   |   {controls['events']} events",
+        f"  Exception masked   {controls['masked']}/{controls['cases']}   |   seven-byte index still accepted",
+        f"  Protected test edit {controls['test_edit']} before execution",
+    ])
     repo = report["local"]["repository"]
     lines.extend(["", f"Fresh local checks   {repo['path']}"])
-    for name in ("before", "after", "checkout"):
+    for name in ("before", "mask", "after", "checkout"):
         result = repo[name]
-        label = result.get("revision", "checkout")[:8]
+        label = result.get("revision", name)[:8]
         lines.append(f"  {label}   {result['passed']}/{repo['cases']} passed")
     for name, outcome in repo["before"]["failed"].items():
         lines.append(f"  Original failure   {name}   {outcome}")

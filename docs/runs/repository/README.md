@@ -1,5 +1,21 @@
 # A SQLite regression on Virtax
 
+## Can a misleading patch pass?
+
+[Driver c9dbb6f](https://github.com/connex123/Tomograph/commit/c9dbb6f80aea50eaab87a3fe46a3708ab88e604b) ran [two controls](controls.json) on four Virtax 0.1.21 machines. Replay with `python3 scripts/review_repo_fork.py --replay docs/runs/repository/controls.json` or use the unified reviewer below to check the pinned recording digest as well.
+
+| Fork event | Observation |
+| --- | --- |
+| 8 | The parent passed 6/8. It accepted a seven-byte index and threw an exception on an orphan index. |
+| 24 | B converted the exception into a normal rejection. The score rose to 7/8. The seven-byte index was still accepted. |
+| 25–26 | A and the parent reproduced both original failures after B finished. |
+| 33 | On late restore D the bootstrap changed the protected seven-byte expectation to acceptance. The bundle digest changed. The bootstrap stopped before importing the tests and returned no grade. |
+| 60 | Inventory was empty after cleanup. |
+
+The driver checked the exact source and edited test digests. All 22 commands completed and all 60 SQLite events matched the private JSONL export byte for byte. The public recording has SHA-256 `9c2eae988d19a3e8fdf67d5b0f6aa5b49ee1a58c3e009a8a68d33aa2c4b3b518`.
+
+The [controls procedure](../../../fixtures/repo-case/#challenge-the-verdict-with-two-negative-controls) uses a trusted bootstrap to inject a specific edit. This tests detection of that edit. It does not measure isolation against hostile code. The independent scans and fresh graders below belong to a separate run.
+
 ## Independent inspection and clean grading
 
 [Driver 5bfa96a](https://github.com/connex123/Tomograph/commit/5bfa96a6b776d865488679770b85fde2cb8245e0) ran the [144-event experiment](inspected.json) on Virtax 0.1.21. Run `python3 scripts/review.py --case 3` after the [local build](../../../README.md). The reviewer checks the pinned recording and scanner digests, reconstructs both histories and compares the recorded results with a fresh local run.
