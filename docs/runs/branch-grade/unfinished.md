@@ -38,7 +38,7 @@ Expect 16 verified challenge replies. To compare with [recovery after a complete
 
 The [driver](../../../adapters/virtax/src/bin/live/platform.rs) checks the complete graph twice before retirement. It requires the precise inspector identity, labels, serial attachments, source Points and disk sizes. A stop must confirm the stopped machine before removal. The replacement path opens only after two more inventory reads confirm the original five machines and three Points with no extra resources. It rejects reuse of retired identities.
 
-The [ledger](../../../scripts/check_native_ledger.py) validates the retirement sequence and both new inspections. The [operator](../../../infra/test_branch_grade.py) includes the entire history in the grade digest. Only the replacement copies supply grading inputs. If verification fails, retain evidence and reconcile the provider state. The only supported restart during retirement requires explicit authorization after event 73.
+The [ledger](../../../scripts/check_native_ledger.py) validates the retirement sequence and both new inspections. The [operator](../../../infra/test_branch_grade.py) includes the entire history in the grade digest. Only the replacement copies supply grading inputs. If verification fails, retain evidence and reconcile the provider state. A restart during retirement requires explicit authorization after event 72 or 73. The two boundaries have distinct admission checks.
 
 ## Reproduce on an exclusive disposable lab
 
@@ -87,4 +87,27 @@ capture_job --resume-capture "$JOB" --check-only
 capture_job --resume-capture "$JOB" --retire-inspector > recovered.json
 ```
 
-Each check should report 73 events, generation 2, next generation 3, two inventory reads and no publication. Check the positive fork first and the negative fork second. Stop on any mismatch. A missing removal receipt, an unexpected disk or a disk deletion already in progress requires separate reconciliation.
+Each check should report 73 events, generation 2, next generation 3, two inventory reads and no publication. Check the positive fork first and the negative fork second. Stop on any mismatch. For a missing removal receipt, see the [pending removal procedure](#lost-inspector-removal-reply). An unexpected disk or a disk deletion already in progress requires separate reconciliation.
+
+## Lost inspector removal reply
+
+Event 72 records the intent to remove the first inspector. A matching dispatch in SQLite proves that the driver reached the dispatch boundary. Neither record proves that the provider deleted the VM. The operator requires a confirmed stop of that same VM, the exact pending command and an intact journal. It checks the endpoint policy, both challenge bindings and two matching inventory observations before admitting the recovery driver.
+
+The driver checks the full graph twice through the SDK. The inspector must be absent. All five original machines, three Points, their frozen disks, original boot disks and the three inspector disks must remain. An unexpected resource, a still-present VM or a missing disk blocks recovery. Keep the job and reconcile the discrepancy. Never repeat the deletion to test whether it worked.
+
+After admission, the new writer closes operation 72 at event 73 with `recovered=true` and `absent_reads=2`. The original dispatch remains in the outbox. Only then can the driver retire the right copy, left copy and boot disk in order. A normal receipt already present at event 73 instead follows the [confirmed removal procedure](#two-crashes-per-fork), where the new writer starts at 74.
+
+### Reproduce the dropped reply
+
+Use the [exclusive disposable lab setup](#reproduce-on-an-exclusive-disposable-lab) with fresh challenges. Start with `capture_job --interrupt-scan` and save the private directory name as `JOB`. Run each step separately and stop on any discrepancy. Both disconnects intentionally leave resources running.
+
+```sh
+capture_job --resume-capture "$JOB" --retire-inspector --disconnect-inspector
+capture_job --resume-capture "$JOB" --check-only
+capture_job --resume-capture "$JOB" --retire-inspector --interrupt-scan
+capture_job --resume-capture "$JOB" --retire-inspector --disconnect-inspector
+capture_job --resume-capture "$JOB" --check-only
+capture_job --resume-capture "$JOB" --retire-inspector > recovered.json
+```
+
+Expect 72 events with generation 2 and next generation 3 on each fresh fork. The read-only checks leave the pending dispatch open. A repeated disconnect and ordinary resume without retirement authorization must both fail. Verify that the private journal retains its entire prefix and the outbox has exactly one dispatch and one completion for the same command. The two independent file checks must agree before grading.

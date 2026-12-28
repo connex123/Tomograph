@@ -1,4 +1,4 @@
-//! Validate a settled branch journal before starting the next inspector.
+//! Validate a branch journal before the next inspection or reconciliation.
 //! No cleanup or provider access is authorized by these records alone.
 use super::{Result, file_probe, platform::IMAGE, proof::answer};
 use serde_json::{Value, json};
@@ -237,6 +237,18 @@ pub(super) fn parse_unfinished(
     parse_prefix(raw, worker_pin, scan_pin, tamper, secret, 68)
 }
 
+/// The stop is confirmed but the removal has no recorded outcome. Only
+/// reconciliation of the original dispatch is legal at this boundary.
+pub(super) fn parse_pending_retirement(
+    raw: &str,
+    worker_pin: &str,
+    scan_pin: &str,
+    tamper: bool,
+    secret: &[u8; 32],
+) -> Result<(Vec<Value>, Value)> {
+    parse_prefix(raw, worker_pin, scan_pin, tamper, secret, 72)
+}
+
 /// The second writer stopped and removed only the first inspector. Its
 /// three disks are still owned, and no disk removal has been dispatched.
 pub(super) fn parse_retirement(
@@ -249,13 +261,24 @@ pub(super) fn parse_retirement(
     parse_prefix(raw, worker_pin, scan_pin, tamper, secret, 73)
 }
 
-/// Check the exact two command pairs and the identity of the retired VM.
-/// The preceding proof, disk bindings and writer generations have their
-/// own checks. An outcome without a matching receipt cannot pass here.
+/// The journal alone cannot establish that the removal succeeded.
+pub(super) fn validate_pending_retirement_tail(trace: &[Value]) -> Result<()> {
+    if trace.len() != 72 {
+        return Err(INVALID.into());
+    }
+    retirement_intent(trace).map(|_| ())
+}
+
+/// The ordinary 73-event path always requires the original receipt.
 pub(super) fn validate_retirement_tail(trace: &[Value]) -> Result<()> {
     if trace.len() != 73 {
         return Err(INVALID.into());
     }
+    let mut tail = retirement_intent(trace)?;
+    tail.take("receipt", "remove_machine", trace[71]["details"].clone())
+}
+
+fn retirement_intent(trace: &[Value]) -> Result<Prefix<'_>> {
     let running = &trace[67];
     let id = running["details"]["machine"].as_str().ok_or(INVALID)?;
     if id.is_empty()
@@ -275,11 +298,14 @@ pub(super) fn validate_retirement_tail(trace: &[Value]) -> Result<()> {
         "scan_abandoned",
         json!({"machine":id,"round":1}),
     )?;
-    for action in ["stop", "remove_machine"] {
-        let target = json!({"machine":id});
-        tail.operation(action, target.clone(), target)?;
-    }
-    Ok(())
+    let target = json!({"machine":id});
+    tail.operation("stop", target.clone(), target)?;
+    tail.take(
+        "intent",
+        "remove_machine",
+        json!({"machine":id,"operation":72}),
+    )?;
+    Ok(tail)
 }
 
 pub(super) fn parse_inspected(
@@ -313,7 +339,7 @@ fn parse_prefix(
     let mut elapsed = 0;
     for line in raw.split_terminator('\n') {
         // Only the retirement prefix spans two writer-local clocks.
-        if count == 73 && rows.len() == 68 {
+        if matches!(count, 72 | 73) && rows.len() == 68 {
             elapsed = 0;
         }
         let row: Value = serde_json::from_str(line).map_err(|_| INVALID)?;
@@ -368,10 +394,11 @@ fn parse_prefix(
     if count == 69 {
         prefix.file_check(scan_pin, tamper)?;
     }
-    if count == 73 && prefix.next == 68 {
-        validate_retirement_tail(&rows)?;
-    } else if prefix.next != rows.len() {
-        return Err(INVALID.into());
+    match (count, prefix.next) {
+        (72, 68) => validate_pending_retirement_tail(&rows)?,
+        (73, 68) => validate_retirement_tail(&rows)?,
+        (_, consumed) if consumed == rows.len() => {}
+        _ => return Err(INVALID.into()),
     }
     Ok((rows, header))
 }
@@ -450,6 +477,68 @@ mod tests {
             assert!(parse_unfinished(&raw, WORKER, SCANNER, tamper, &[0; 32]).is_err());
             assert!(parse_unfinished(&raw, WORKER, SCANNER, !tamper, &secret).is_err());
             assert!(parse_unfinished(&raw, SCANNER, WORKER, tamper, &secret).is_err());
+        }
+    }
+
+    #[test]
+    fn pending_retirement_requires_a_confirmed_stop_and_only_the_removal_intent() {
+        let bundle: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/branch-grade/unfinished.json"
+        ))
+        .unwrap();
+        let pair = include_str!("../../../../../docs/runs/branch-grade/unfinished.hex").trim();
+        for (arm, tamper, input) in [
+            ("positive", false, &pair[..64]),
+            ("negative", true, &pair[64..]),
+        ] {
+            let secret = decode(input).unwrap();
+            let trace = bundle[arm].as_array().unwrap();
+            let scanner = trace[47]["details"]["scanner_sha256"].as_str().unwrap();
+            let parse = |raw: &str| parse_pending_retirement(raw, WORKER, scanner, tamper, &secret);
+            let mut rows = trace[..73].to_vec();
+            assert!(parse(&log(&rows[..72])).is_err());
+            rows[68]
+                .as_object_mut()
+                .unwrap()
+                .remove("writer_generation");
+            for n in [68, 69, 70, 71, 73] {
+                assert!(parse(&log(&rows[..n])).is_err());
+                assert!(validate_pending_retirement_tail(&rows[..n]).is_err());
+            }
+            rows.truncate(72);
+            let raw = log(&rows);
+            let (parsed, header) = parse(&raw).unwrap();
+            assert_eq!(parsed, rows);
+            super::super::proof::verify_branch(header, trace).unwrap();
+            assert!(parse(raw.trim_end()).is_err());
+            assert!(parse_pending_retirement(&raw, WORKER, scanner, !tamper, &secret).is_err());
+            assert!(parse_pending_retirement(&raw, WORKER, scanner, tamper, &[0; 32]).is_err());
+            for index in 68..72 {
+                let mut wrong = rows.clone();
+                wrong[index]["details"]["machine"] = rows[6]["details"]["machine"].clone();
+                assert!(parse(&log(&wrong)).is_err());
+            }
+            for (index, key, bad) in [
+                (68, "round", json!(2)),
+                (69, "operation", json!(72)),
+                (70, "operation", json!(71)),
+                (71, "operation", json!(70)),
+                (71, "recovered", json!(true)),
+            ] {
+                let mut wrong = rows.clone();
+                wrong[index]["details"][key] = bad;
+                assert!(parse(&log(&wrong)).is_err());
+            }
+            for (index, key, bad) in [
+                (70, "stage", json!("intent")),
+                (71, "stage", json!("receipt")),
+                (71, "action", json!("remove_disk")),
+                (71, "elapsed_us", json!(0)),
+            ] {
+                let mut wrong = rows.clone();
+                wrong[index][key] = bad;
+                assert!(parse(&log(&wrong)).is_err());
+            }
         }
     }
 

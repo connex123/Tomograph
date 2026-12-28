@@ -76,7 +76,7 @@ def parse(line):
     return event
 
 
-def cross_check(db, lines, events, token, *, open_prefix=False, pending_removal=False):
+def cross_check(db, lines, events, token, *, open_prefix=False, pending_removal=None):
     require(db.execute("PRAGMA user_version").fetchone() == (3,))
     require(db.execute("PRAGMA integrity_check").fetchone() == ("ok",))
     require(db.execute("PRAGMA foreign_key_check").fetchone() is None)
@@ -101,9 +101,11 @@ def cross_check(db, lines, events, token, *, open_prefix=False, pending_removal=
                 # Refused recoveries may acquire a generation without writing.
                 restart = seq
             elif restart == 69 and events[1]["details"].get("role") == "parent":
-                # Only the confirmed machine removal may split retirement.
-                # The next operation removes the abandoned right disk.
-                require(again is None and seq == 74 and not pending)
+                # A new writer may close the exact pending removal, or
+                # begin disk cleanup after a confirmed removal.
+                require(again is None and seq in (73, 74))
+                require(pending == ({72: (len(commands), "remove_machine", None)}
+                                    if seq == 73 else {}))
                 again = seq
             elif events[1]["details"].get("role") == "gradeleft":
                 # Two seeded trials, then one stop and an outstanding VM
@@ -149,10 +151,11 @@ def cross_check(db, lines, events, token, *, open_prefix=False, pending_removal=
             kinds = ("completed",)
         for kind in kinds:
             outbox.append((run, len(outbox) + 1, cid, gen, kind))
-    if pending_removal:
-        # Exactly the right grader removal at event 18 has been dispatched
-        # without a reply. Lifecycle binds the target to its boot receipt.
-        require(pending == {18: (len(commands), "remove_machine", None)})
+    if pending_removal is not None:
+        # Only the final right grader or abandoned inspector removal may
+        # remain dispatched. Lifecycle binds the target to its boot receipt.
+        require(open_prefix and pending_removal == len(events) and pending_removal in (18, 72))
+        require(pending == {pending_removal: (len(commands), "remove_machine", None)})
         commands[-1][-2] = "dispatching"
     else:
         require(not pending)
@@ -411,7 +414,7 @@ class Lifecycle:
         require(self.index == (92 if self.restart == 69 else 69))
         return first
 
-    def abandon_machine(self, first_frozen):
+    def abandon_machine(self, first_frozen, *, pending=False):
         # A running observation cannot establish whether a scanner is still
         # active. Require the entire retirement before the next image import.
         self.inspector(first_frozen, "")
@@ -419,6 +422,10 @@ class Lifecycle:
         machine = self.machines["inspector"]
         self.exact("observed", "scan_abandoned", machine=machine, round=1)
         self.remove("stop", machine=machine)
+        if pending:
+            self.exact("intent", "remove_machine", machine=machine)
+            require(self.index == 72)
+            return
         self.remove("remove_machine", machine=machine)
         # Keep the original IDs in the lifetime counts and freshness set,
         # freeing only their role names for the replacement inspector.
@@ -582,7 +589,7 @@ class Lifecycle:
             self.grade(inventory, template=role == "gradetemplate")
         elif self.restart in (57, 69, 70):
             # Event 69 starts abandonment. Events 57 and 70 start imports.
-            require(self.again is None or (self.restart, self.again) == (69, 74))
+            require(self.again is None or (self.restart == 69 and self.again in (73, 74)))
             self.branch_inspection(*self.branch_prefix())
         elif self.restart:
             self.recovery()
@@ -709,17 +716,18 @@ def private(path, directory=False):
         require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_size <= 16 << 20)
 
 
-def _verify(path, *, branch_prefix=False, seeded_endpoint=None):
+def _verify(path, *, branch_prefix=False, seeded_endpoint=None, branch_endpoint=None):
     private(path, directory=True)
     ledger, log = path / "native.sqlite", path / "lab.jsonl"
     private(ledger)
     private(log)
     with ledger.open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        return _snapshot(path, log.read_bytes(), branch_prefix, seeded_endpoint=seeded_endpoint)[:3]
+        return _snapshot(path, log.read_bytes(), branch_prefix, seeded_endpoint=seeded_endpoint,
+                         branch_endpoint=branch_endpoint)[:3]
 
 
-def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None):
+def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, branch_endpoint=None):
     ledger = path / "native.sqlite"
     open_prefix = branch_prefix or seeded_endpoint is not None
     # Closed evidence must have been checkpointed. A killed writer may
@@ -742,11 +750,20 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None):
         lines = raw[:-1].split(b"\n")
         require(len(lines) <= 1024 and all(0 < len(line) <= 16384 for line in lines))
         events = [parse(line) for line in lines]
+        pending_removal = None
         if seeded_endpoint is not None:
-            require(len(raw) <= 32768 and len(lines) in (15, 18))
+            require(len(lines) in (15, 18))
+            if len(lines) == 18:
+                pending_removal = 18
+        elif branch_prefix and len(lines) == 72:
+            require(type(branch_endpoint) is str and branch_endpoint)
+            pending_removal = 72
+        if seeded_endpoint is not None or pending_removal == 72:
+            policy_endpoint = seeded_endpoint or branch_endpoint
+            require(len(raw) <= 32768)
             require(all(_canonical(event) == line for event, line in zip(events, lines, strict=True)))
             require(db.execute("SELECT policy FROM runs").fetchall()
-                    == [(_native_policy(seeded_endpoint, events[0]["details"]),)])
+                    == [(_native_policy(policy_endpoint, events[0]["details"]),)])
         # cross_check consumes operation numbers before lifecycle validation.
         # Preserve the original private records from this exact read.
         protocol = [dict(event, details=event["details"].copy()) for event in events]
@@ -757,7 +774,7 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None):
                 and type(inventory["rules"]) is int and RULES[inventory["build"]] == inventory["rules"])
         restart, again, operations, generations, writers = cross_check(
             db, lines, protocol, token, open_prefix=open_prefix,
-            pending_removal=seeded_endpoint is not None and len(lines) == 18)
+            pending_removal=pending_removal)
     lifecycle = Lifecycle(protocol, restart, again)
     if seeded_endpoint is not None:
         require([seq for seq, _ in writers] == ([1] if len(protocol) == 15 else [1, 16]))
@@ -770,7 +787,7 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None):
             lifecycle.exact("intent", "remove_machine", machine=right)
         require(lifecycle.index == len(protocol))
     elif branch_prefix:
-        if len(protocol) == 73:
+        if len(protocol) in (72, 73):
             require([seq for seq, _ in writers] == [1, 69])
         else:
             require(len(protocol) in (56, 68, 69) and writers == [(1, 1)])
@@ -780,8 +797,8 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None):
             lifecycle.inspector(points[0], "")
         elif len(protocol) == 69:
             lifecycle.first_branch_scan(*points)
-        elif len(protocol) == 73:
-            lifecycle.abandon_machine(points[0])
+        elif len(protocol) in (72, 73):
+            lifecycle.abandon_machine(points[0], pending=len(protocol) == 72)
         require(lifecycle.index == len(protocol))
     else:
         lifecycle.check(inventory)
@@ -906,10 +923,10 @@ def branch_snapshot(path: Path) -> tuple[list, int]:
     return rows, fence
 
 
-def branch_snapshot_with_writers(path: Path) -> tuple[list, int, list[tuple[int, int]]]:
-    """Keep the first retirement writer distinct from later no-event fences."""
+def branch_snapshot_with_writers(path: Path, *, endpoint=None) -> tuple[list, int, list[tuple[int, int]]]:
+    """A pending removal at 72 also requires the original SDK endpoint."""
     try:
-        counts, rows, writers = _verify(Path(path), branch_prefix=True)
+        counts, rows, writers = _verify(Path(path), branch_prefix=True, branch_endpoint=endpoint)
         return rows, counts["generations"], writers
     except (OSError, sqlite3.Error, LookupError, ValueError, TypeError, RecursionError, OverflowError):
         raise ValueError("branch prefix verification failed") from None

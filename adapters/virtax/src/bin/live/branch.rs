@@ -60,6 +60,8 @@ pub(super) enum Mode {
     RefuseInspection,
     InterruptScan,
     ResumeScan,
+    DisconnectRetirement,
+    ResumePendingRetirement,
     InterruptRetirement,
     ResumeRetirement,
 }
@@ -67,6 +69,8 @@ pub(super) enum Mode {
 pub(super) fn mode(flag: &str) -> Option<(Mode, bool)> {
     let (prefix, side) = flag.rsplit_once('-')?;
     let mode = match prefix {
+        "--disconnect-retirement" => Mode::DisconnectRetirement,
+        "--resume-pending-retirement" => Mode::ResumePendingRetirement,
         "--interrupt-retirement" => Mode::InterruptRetirement,
         "--resume-retirement" => Mode::ResumeRetirement,
         "--interrupt-scan" => Mode::InterruptScan,
@@ -102,6 +106,7 @@ pub(super) async fn run(
         mode,
         Mode::Interrupt
             | Mode::InterruptScan
+            | Mode::DisconnectRetirement
             | Mode::InterruptRetirement
             | Mode::InterruptProjection
             | Mode::InterruptInspection
@@ -116,12 +121,18 @@ pub(super) async fn run(
     let refuse = mode == Mode::RefuseInspection;
     let retire = matches!(
         mode,
-        Mode::ResumeScan | Mode::InterruptRetirement | Mode::ResumeRetirement
+        Mode::ResumeScan
+            | Mode::InterruptRetirement
+            | Mode::ResumeRetirement
+            | Mode::DisconnectRetirement
+            | Mode::ResumePendingRetirement
     );
     let (mut lab, prior) =
         if retire || mode == Mode::Resume || mode == Mode::ResumeInspection || refuse {
             let receipts = super::receipts::Receipts::open(32768)?;
-            let parse = if mode == Mode::ResumeRetirement {
+            let parse = if mode == Mode::ResumePendingRetirement {
+                super::branch_recovery::parse_pending_retirement
+            } else if mode == Mode::ResumeRetirement {
                 super::branch_recovery::parse_retirement
             } else if retire {
                 super::branch_recovery::parse_unfinished
@@ -206,6 +217,14 @@ mod tests {
                 mode(&format!("--interrupt-projection-{side}"))
                     == Some((Mode::InterruptProjection, tamper))
             );
+            assert!(
+                mode(&format!("--disconnect-retirement-{side}"))
+                    == Some((Mode::DisconnectRetirement, tamper))
+            );
+            assert!(
+                mode(&format!("--resume-pending-retirement-{side}"))
+                    == Some((Mode::ResumePendingRetirement, tamper))
+            );
             assert!(mode(&format!("--resume-scan-{side}")) == Some((Mode::ResumeScan, tamper)));
         }
         assert!(mode("--resume-retirement").is_none());
@@ -219,6 +238,11 @@ mod tests {
         for (side, tamper) in [("grade", false), ("tamper", true)] {
             if cfg!(feature = "virtax-021") && !cfg!(feature = "fault-drills") {
                 let result = run("", "a", "", "b", tamper, Mode::InterruptProjection).await;
+                assert_eq!(
+                    result.unwrap_err(),
+                    "branch interruption requires fault-drills"
+                );
+                let result = run("", "a", "", "b", tamper, Mode::DisconnectRetirement).await;
                 assert_eq!(
                     result.unwrap_err(),
                     "branch interruption requires fault-drills"

@@ -65,8 +65,9 @@ class CaptureRecovery(unittest.TestCase):
             if retirement:
                 self.assertEqual(self.stage, "scan")
                 self.assertEqual(kwargs["timeout"], 1300)
-                if flag.startswith("--interrupt-"):
-                    fixtures.write_fixture(cwd, rows[:73], restart=69)
+                if flag.startswith(("--interrupt-", "--disconnect-")):
+                    count = 72 if flag.startswith("--disconnect-") else 73
+                    fixtures.write_fixture(cwd, rows[:count], restart=69, endpoint="http://lab:7400")
                     self.inventory["machine"].remove(rows[72]["details"]["machine"])
                     return Namespace(returncode=-signal.SIGKILL)
             elif flag.startswith("--interrupt-projection-"):
@@ -104,7 +105,12 @@ class CaptureRecovery(unittest.TestCase):
                 branch.details(rows, "file_check")[1]["files"]["right"]["bytes_read"] += 1
             start = self.cut + 1
             again = start if getattr(self, "retry", False) else None
-            fixtures.write_fixture(cwd, rows, restart=start, again=74 if retirement else again)
+            if retirement:
+                pending = flag.startswith("--resume-pending-")
+                again = 73 if pending else 74
+                if pending:
+                    rows[72]["details"].update(recovered=True, absent_reads=2)
+            fixtures.write_fixture(cwd, rows, restart=start, again=again)
             if retirement and getattr(self, "skip_fence", False):
                 with closing(sqlite3.connect(cwd/"native.sqlite")) as db:
                     for table in ("runs", "native_events", "outbox"):
@@ -297,7 +303,7 @@ class InspectionRecovery(CaptureRecovery):
         self.args.interrupt_inspection = False
         self.args.interrupt_grade = True
         for name in ("interrupt_capture", "interrupt_scan", "interrupt_inspection", "interrupt_projection",
-                     "interrupt_retirement", "interrupt_repair", "check_only", "refuse_inspection",
+                     "interrupt_retirement", "disconnect_inspector", "interrupt_repair", "check_only", "refuse_inspection",
                      "retire_inspector", "repair_inspection_log", "disconnect_removal"):
             args = deepcopy(self.args)
             setattr(args, name, "after-sync" if name == "interrupt_repair" else True)
@@ -694,6 +700,67 @@ class UnfinishedScanRecovery(CaptureRecovery):
         with self.assertRaisesRegex(RuntimeError, "inventory mismatch"):
             branch.run(self.args, self.secrets)
         self.assertEqual(self.commands, ["--interrupt-scan-grade"])
+        self.assertFalse((self.job/"request.json").exists())
+
+    def disconnect(self):
+        args = deepcopy(self.args)
+        args.interrupt_scan = False
+        args.disconnect_inspector = True
+        return branch.run(args, self.secrets)
+
+    def test_lost_inspector_reply_closes_original_dispatch_on_each_fork(self):
+        for name in ("positive", "negative"):
+            path = self.job/name
+            log = path/"lab.jsonl"
+            start = log.read_bytes()
+            old = self.inventory["machine"].copy()
+            disks = self.inventory["disk"].copy()
+            result = self.disconnect()
+            self.assertEqual((result["arm"], result["events"], result["generation"]), (name, 72, 2))
+            pending = log.read_bytes()
+            self.assertTrue(pending.startswith(start))
+            self.assertEqual(self.inventory["disk"], disks)
+            self.assertEqual(len(set(old) - set(self.inventory["machine"])), 1)
+            self.assertEqual(self.check()["next_generation"], 3)
+            with self.assertRaisesRegex(RuntimeError, "requires an unfinished scan"):
+                self.disconnect()
+            self.assertEqual(log.read_bytes(), pending)
+            self.assertFalse((self.job/"request.json").exists())
+            self.args.interrupt_scan = name == "positive"
+            bundle = branch.run(self.args, self.secrets)
+            self.assertTrue(log.read_bytes().startswith(pending))
+        self.assertEqual(self.commands, ["--interrupt-scan-grade", "--disconnect-retirement-grade",
+                        "--resume-pending-retirement-grade", "--interrupt-scan-tamper",
+                        "--disconnect-retirement-tamper", "--resume-pending-retirement-tamper",
+                        "--live-seeded-grade"])
+        self.assertEqual(bundle["schema"], branch.RECONCILED_INSPECTOR)
+        self.assertEqual(branch.replay(bundle, CLI), bundle["summary"])
+        for name in ("positive", "negative"):
+            rows = bundle[name]
+            self.assertEqual(branch.restart_indices(rows), (68, 72))
+            self.assertEqual(rows[72]["details"], dict(machine=rows[67]["details"]["machine"],
+                             operation=72, recovered=True, absent_reads=2))
+            for field, value in (("absent_reads", 1), ("recovered", False), ("operation", 70)):
+                changed = deepcopy(bundle)
+                changed[name][72]["details"][field] = value
+                with self.assertRaises((RuntimeError, ValueError)):
+                    branch.replay(changed, CLI)
+        with self.assertRaisesRegex(RuntimeError, "invalid resumed capture"):
+            branch.replay(dict(bundle, schema=branch.RETIRED), CLI)
+
+    def test_pending_inspector_refuses_reappearance_and_disk_drift(self):
+        old = deepcopy(self.inventory)
+        self.disconnect()
+        current = self.inventory
+        for wrong in (old, dict(current, disk=current["disk"][:-1]),
+                      dict(current, disk=sorted(current["disk"]+["foreign"]))):
+            with patch.object(branch.live, "inventory", side_effect=[current, wrong]):
+                with self.assertRaisesRegex(RuntimeError, "inventory mismatch"):
+                    branch.run(self.args, self.secrets)
+        self.args.retire_inspector = False
+        with self.assertRaisesRegex(RuntimeError, "retire-inspector"):
+            branch.run(self.args, self.secrets)
+        self.assertEqual(len(self.commands), 2)
         self.assertFalse((self.job/"request.json").exists())
 
     def interrupt_retirement(self):

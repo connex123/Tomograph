@@ -592,6 +592,76 @@ class Ledger(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_branch_prefix(self.path)
 
+    def test_pending_inspector_dispatch_and_recovered_receipt(self):
+        endpoint = "http://lab:7400"
+        for tamper in (False, True):
+            rows = unfinished_branch(tamper)
+            write_fixture(self.path, rows[:72], restart=69, endpoint=endpoint)
+            with self.assertRaises(ValueError):
+                verify_branch_prefix(self.path)
+            self.reject()
+            with closing(sqlite3.connect(self.db)) as db:
+                # A refused admission can advance the fence without an event.
+                db.execute("UPDATE runs SET generation=4")
+                db.commit()
+            prefix, fence, writers = branch_snapshot_with_writers(self.path, endpoint=endpoint)
+            self.assertEqual((prefix, fence, writers), (rows[:72], 4, [(1, 1), (69, 2)]))
+            self.assertEqual(prefix[-1]["details"],
+                             dict(machine=prefix[67]["details"]["machine"], operation=72))
+            rows[72]["details"].update(recovered=True, absent_reads=2)
+            write_fixture(self.path, rows, restart=69, again=73, endpoint=endpoint)
+            with closing(sqlite3.connect(self.db)) as db:
+                for table in ("runs", "native_events", "outbox"):
+                    db.execute(f"UPDATE {table} SET generation=5 WHERE generation=3")
+                db.commit()
+            counts, verified, completed = verify_writers(self.path)
+            self.assertEqual(verified[:72], prefix)
+            self.assertEqual(completed, writers + [(73, fence + 1)])
+            self.assertEqual(verified[72]["details"], dict(prefix[-1]["details"], recovered=True,
+                                                           absent_reads=2))
+            self.assertEqual(counts["operations"], 58)
+            self.assertEqual(verified[73]["details"]["id"], prefix[67]["details"]["right"])
+
+    def test_pending_inspector_only_exact_dispatch_on_original_endpoint(self):
+        endpoint = "http://lab:7400"
+        write_fixture(self.path, unfinished_branch()[:72], restart=69, endpoint=endpoint)
+        with self.assertRaises(ValueError):
+            branch_snapshot_with_writers(self.path, endpoint="http://other:7400")
+        for sql in ("UPDATE runs SET generation=1",
+                    "UPDATE runs SET policy=zeroblob(32)",
+                    "DELETE FROM outbox WHERE seq=(SELECT MAX(seq) FROM outbox)",
+                    "UPDATE outbox SET generation=1 WHERE seq=(SELECT MAX(seq) FROM outbox)",
+                    "UPDATE native_events SET generation=3 WHERE seq=72",
+                    "UPDATE commands SET state='pending' WHERE request='native/72/remove_machine'",
+                    "UPDATE commands SET digest=zeroblob(32) WHERE request='native/72/remove_machine'"):
+            with self.subTest(sql=sql):
+                write_fixture(self.path, unfinished_branch()[:72], restart=69, endpoint=endpoint)
+                with closing(sqlite3.connect(self.db)) as db:
+                    self.assertEqual(db.execute(sql).rowcount, 1)
+                    db.commit()
+                with self.assertRaises(ValueError):
+                    branch_snapshot_with_writers(self.path, endpoint=endpoint)
+        for i in range(68, 72):
+            with self.subTest(index=i):
+                rows = unfinished_branch()[:72]
+                rows[i]["details"]["machine"] = rows[5]["details"]["machine"]
+                write_fixture(self.path, rows, restart=69, endpoint=endpoint)
+                with self.assertRaises(ValueError):
+                    branch_snapshot_with_writers(self.path, endpoint=endpoint)
+
+    def test_inspector_absence_is_bound_to_recovery_writer(self):
+        for again, fields in ((None, dict(recovered=True, absent_reads=2)),
+                              (74, dict(recovered=True, absent_reads=2)),
+                              (73, dict(recovered=1, absent_reads=2)),
+                              (73, dict(recovered=True, absent_reads=1)),
+                              (73, dict(recovered=True, absent_reads=2, extra=False)),
+                              (73, dict(recovered=True, absent_reads=2, machine="other"))):
+            with self.subTest(again=again, fields=fields):
+                rows = unfinished_branch()
+                rows[72]["details"].update(fields)
+                self.write(rows, restart=69, again=again)
+                self.reject()
+
     def test_second_crash_after_confirmed_inspector_removal(self):
         for tamper in (False, True):
             rows = unfinished_branch(tamper)

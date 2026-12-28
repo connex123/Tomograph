@@ -83,6 +83,7 @@ enum Mode {
     TemplateCleanup(usize),
     SeededCleanup,
     InspectorRemoved,
+    InspectorRemovalPending,
 }
 
 fn identity<'a>(d: &'a Value, key: &str) -> Result<&'a str> {
@@ -181,6 +182,19 @@ impl Native {
             &std::env::var("VIRTAX_API").map_err(failed)?,
             Some(log),
             Mode::InspectorRemoved,
+        )
+        .map(|(native, _)| native)
+    }
+
+    /// Validate the original dispatch only. The caller must confirm absence
+    /// and retained disk ownership before completing the outstanding command.
+    pub(super) fn open_pending_retirement(token: &str, log: &str) -> Result<Self> {
+        Self::load(
+            Path::new("native.sqlite"),
+            token,
+            &std::env::var("VIRTAX_API").map_err(failed)?,
+            Some(log),
+            Mode::InspectorRemovalPending,
         )
         .map(|(native, _)| native)
     }
@@ -300,6 +314,7 @@ impl Native {
                     | Mode::TemplateCleanup(_)
                     | Mode::SeededCleanup
                     | Mode::InspectorRemoved
+                    | Mode::InspectorRemovalPending
             ) {
                 if ledger.run.generation() < 3 || raw.len() > 32768 {
                     return Err(ERROR.into());
@@ -317,6 +332,7 @@ impl Native {
                 };
                 let (cut, generation) = match mode {
                     Mode::InspectorRemoved if count == 73 => (68, cleanup_generation()?),
+                    Mode::InspectorRemovalPending if count == 72 => (68, cleanup_generation()?),
                     Mode::SeededCleanup if count == 18 => (15, cleanup_generation()?),
                     Mode::Resolved if matches!(count, 15 | 16 | 20) => (14, 2),
                     Mode::TemplateCleanup(cut)
@@ -341,12 +357,16 @@ impl Native {
                     resolved_tail(&events)?;
                 } else if mode == Mode::SeededCleanup {
                     seeded_tail(&events)?;
-                } else if mode == Mode::InspectorRemoved {
+                } else if matches!(mode, Mode::InspectorRemoved | Mode::InspectorRemovalPending) {
                     let trace = events
                         .iter()
                         .map(|row| serde_json::from_slice(row).map_err(failed))
                         .collect::<Result<Vec<Value>>>()?;
-                    super::branch_recovery::validate_retirement_tail(&trace)?;
+                    if mode == Mode::InspectorRemovalPending {
+                        super::branch_recovery::validate_pending_retirement_tail(&trace)?;
+                    } else {
+                        super::branch_recovery::validate_retirement_tail(&trace)?;
+                    }
                 } else {
                     let marker: Value = serde_json::from_slice(&events[cut]).map_err(failed)?;
                     let elapsed = marker["elapsed_us"].as_u64().ok_or(ERROR)?;
@@ -473,8 +493,9 @@ impl Native {
                     _ => return Err(ERROR.into()),
                 }
             }
-            Mode::SeededCleanup => {
-                if !matches!(ledger.pending.first_key_value(), Some((action, (18, _))) if action.starts_with("remove_machine/"))
+            Mode::SeededCleanup | Mode::InspectorRemovalPending => {
+                let seq = if mode == Mode::SeededCleanup { 18 } else { 72 };
+                if !matches!(ledger.pending.first_key_value(), Some((action, (op, _))) if *op == seq && action.starts_with("remove_machine/"))
                 {
                     return Err(ERROR.into());
                 }
@@ -681,6 +702,82 @@ mod tests {
                     let events = retry.db.events_after(&retry.run, 0).unwrap();
                     assert_eq!(events.last().unwrap().generation, 3);
                     assert!(events.iter().all(|e| e.generation != 2));
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn pending_retirement_completes_only_dispatch_72_across_empty_fences() {
+        let bundle: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/branch-grade/unfinished.json"
+        ))
+        .unwrap();
+        for arm in ["positive", "negative"] {
+            for case in ["ok", "wrong_target", "wrong_cut", "missing", "receipt"] {
+                let mut rows = bundle[arm].as_array().unwrap()[..73].to_vec();
+                rows[68]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("writer_generation");
+                if case == "wrong_target" {
+                    rows[71]["details"]["machine"] = json!("other");
+                }
+                let cut = if case == "wrong_cut" { 69 } else { 68 };
+                let end = match case {
+                    "missing" => 71,
+                    "receipt" => 73,
+                    _ => 72,
+                };
+                with_ledger(|mut n, f, db, log, id| {
+                    for row in &rows[1..cut] {
+                        n.record(f, row.clone()).unwrap();
+                    }
+                    drop(n);
+                    let prefix = fs::read_to_string(log).unwrap();
+                    drop(Native::at(db, id, "endpoint", Some(&prefix)).unwrap());
+                    let mut writer = Native::at(db, id, "endpoint", Some(&prefix)).unwrap();
+                    for row in &rows[cut..end] {
+                        writer.record(f, row.clone()).unwrap();
+                    }
+                    drop(writer);
+                    let raw = fs::read_to_string(log).unwrap();
+                    let reopen = |log: &str| {
+                        Native::load(db, id, "endpoint", Some(log), Mode::InspectorRemovalPending)
+                    };
+                    if case != "ok" {
+                        assert!(reopen(&raw).is_err(), "{case}");
+                        return;
+                    }
+                    drop(reopen(&raw).unwrap());
+                    let (mut retry, _) = reopen(&raw).unwrap();
+                    let machine = rows[67]["details"]["machine"].as_str().unwrap();
+                    assert_eq!(retry.run.generation(), 5);
+                    assert_eq!(retry.next, 73);
+                    assert!(retry.pending_target("remove_machine", machine));
+                    assert_eq!(retry.restore_dispatches().unwrap(), 3);
+                    let mut receipt = rows[72].clone();
+                    receipt["details"]["recovered"] = json!(true);
+                    receipt["details"]["absent_reads"] = json!(2);
+                    let completed = retry.record(f, receipt).unwrap();
+                    assert_eq!(completed["details"]["operation"], 72);
+                    assert!(retry.settled());
+                    let outbox = retry.db.events_after(&retry.run, 0).unwrap();
+                    let history: Vec<_> = outbox
+                        .iter()
+                        .filter(|e| e.request == "native/72/remove_machine")
+                        .map(|e| (e.operation, e.generation, e.kind.as_str()))
+                        .collect();
+                    let op = history[0].0;
+                    assert_eq!(
+                        history,
+                        [(op, 3, "intent"), (op, 3, "dispatch"), (op, 5, "completed")]
+                    );
+                    drop(retry);
+                    let closed = fs::read_to_string(log).unwrap();
+                    assert!(closed.starts_with(&raw));
+                    assert!(reopen(&closed).is_err());
+                    assert!(reopen(&raw).is_err());
                 });
             }
         }

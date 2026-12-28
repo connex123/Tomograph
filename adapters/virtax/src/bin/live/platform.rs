@@ -643,14 +643,16 @@ impl Lab {
         let cut = match mode {
             Mode::Resume => 56,
             Mode::ResumeInspection | Mode::RefuseInspection => 69,
-            Mode::ResumeScan | Mode::InterruptRetirement => 68,
+            Mode::ResumeScan | Mode::InterruptRetirement | Mode::DisconnectRetirement => 68,
+            Mode::ResumePendingRetirement => 72,
             Mode::ResumeRetirement => 73,
             _ => return Err("invalid branch resume mode".into()),
         };
         if trace.len() != cut {
             return Err("wrong inspector recovery mode".into());
         }
-        let removed = mode == Mode::ResumeRetirement;
+        let pending = mode == Mode::ResumePendingRetirement;
+        let removed = pending || mode == Mode::ResumeRetirement;
         let retire = cut == 68 || removed;
         let expected = super::branch_inspect::Expected::from_trace(&trace)?;
         if !receipts.text.ends_with('\n')
@@ -677,18 +679,36 @@ impl Lab {
         if !proof_lineage(&machines, &disks, &trace, &expected.points) {
             return Err("wrong branch capture lineage".into());
         }
-        if cut == 69 {
-            // Repair can die after appending the final newline but before fsync.
+        if cut == 69 || removed {
+            // A prior writer can die after the final newline but before fsync.
             // Establish durability before Native::open advances the writer fence.
             receipts.sync_verified_prefix()?;
         }
         let token = expected.token.to_owned();
-        let native = if removed {
+        let pending_id = if pending {
+            Some(
+                expected
+                    .inspector
+                    .as_ref()
+                    .ok_or("missing inspector")?
+                    .id
+                    .to_owned(),
+            )
+        } else {
+            None
+        };
+        let native = if pending {
+            super::native::Native::open_pending_retirement(&token, &receipts.text)?
+        } else if removed {
             super::native::Native::open_retirement(&token, &receipts.text)?
         } else {
             super::native::Native::open(&token, Some(&receipts.text))?
         };
-        if !native.settled() || native.restore_dispatches()? != 3 {
+        let matches_prefix = match &pending_id {
+            Some(id) => native.pending_target("remove_machine", id),
+            None => native.settled(),
+        };
+        if !matches_prefix || native.restore_dispatches()? != 3 {
             return Err("unexpected branch ledger state".into());
         }
         let (client, _) = Self::session().await?;
@@ -734,8 +754,17 @@ impl Lab {
         // Keep normal cleanup disarmed until the old scanner and its private
         // disks are gone and two fresh reads confirm the original graph.
         if retire {
-            if !removed {
-                lab.retire_inspector().await?;
+            if let Some(id) = pending_id {
+                // The two SDK reads above excluded the old VM and verified
+                // the orphan disks. Complete operation 72 without another RPC.
+                lab.record(
+                    "receipt",
+                    "remove_machine",
+                    json!({"machine": id, "recovered": true, "absent_reads": 2}),
+                )?;
+            } else if !removed {
+                lab.retire_inspector(mode == Mode::DisconnectRetirement)
+                    .await?;
                 if mode == Mode::InterruptRetirement {
                     return super::unsealed::kill();
                 }
@@ -746,7 +775,7 @@ impl Lab {
         Ok(lab)
     }
 
-    async fn retire_inspector(&mut self) -> R<()> {
+    async fn retire_inspector(&mut self, disconnect: bool) -> R<()> {
         let machine = self.machines.last().cloned().ok_or("missing inspector")?;
         let Some((Inspector::First, [left, right])) = &machine.attachments else {
             return Err("wrong retirement target".into());
@@ -765,6 +794,19 @@ impl Lab {
             "scan_abandoned",
             json!({"machine":machine.id,"round":1}),
         )?;
+        if disconnect {
+            #[cfg(feature = "fault-drills")]
+            {
+                self.submit_removal(&machine, StopPolicy::Disconnect)
+                    .await?;
+                if self.trace.len() == 72
+                    && self.native.pending_target("remove_machine", &machine.id)
+                {
+                    return super::unsealed::kill();
+                }
+            }
+            return Err("unverified inspector removal disconnect".into());
+        }
         self.submit_removal(&machine, StopPolicy::RequireRunning)
             .await?;
         self.record("receipt", "remove_machine", json!({"machine":machine.id}))?;
@@ -772,7 +814,7 @@ impl Lab {
         Ok(())
     }
 
-    // Both paths require a complete removal receipt. A new writer has
+    // All paths require a complete removal receipt. A new writer has
     // already verified the surviving graph, including all three disks.
     async fn retire_inspector_disks(&mut self) -> R<()> {
         if !self.closed
@@ -2314,10 +2356,16 @@ impl Lab {
         {
             return Err("machine identity or boot receipt changed".into());
         }
-        if matches!(policy, StopPolicy::RequireRunning)
+        let require_running = match policy {
+            StopPolicy::RequireRunning => true,
+            #[cfg(feature = "fault-drills")]
+            StopPolicy::Disconnect => true,
+            _ => false,
+        };
+        if require_running
             && (now.phase != Phase::Running || now.wanted != Phase::Running || now.on.is_none())
         {
-            return Err("inspector no longer running".into());
+            return Err("removal target no longer running".into());
         }
         if now.phase != Phase::Stopped || now.wanted != Phase::Stopped {
             if matches!(policy, StopPolicy::AlreadyStopped) {
@@ -2329,6 +2377,7 @@ impl Lab {
                 if owned.confirms(m, &self.token)
                     && m.phase == Phase::Stopped
                     && m.wanted == Phase::Stopped
+                    && (!require_running || m.on.is_none())
                     && owned.seeded_phase(m.phase, m.wanted, m.on.is_some(), Phase::Stopped))
             {
                 return Err("stop unconfirmed".into());
