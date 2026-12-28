@@ -419,7 +419,17 @@ def inspection_log(path, lock, env, identity, secret, expected, *, repair, inter
                 appended_bytes=size, inventory_reads=4, challenge_replies_verified=8, published=False)
 
 
+def grade_interrupt_conflict(args):
+    # Grading may be interrupted only when this invocation completes both
+    # captures. A pending capture can finish with an ordinary resume.
+    return args.interrupt_grade and any(getattr(args, name, False) for name in (
+        "interrupt_capture", "interrupt_scan", "interrupt_inspection", "interrupt_projection",
+        "interrupt_retirement", "interrupt_repair", "check_only", "refuse_inspection",
+        "retire_inspector", "repair_inspection_log", "disconnect_removal"))
+
+
 def run(args, challenges):
+    require(not grade_interrupt_conflict(args), "grade interruption requires a plain capture")
     check_only = getattr(args, "check_only", False)
     refuse = getattr(args, "refuse_inspection", False)
     retire = getattr(args, "retire_inspector", False)
@@ -583,7 +593,7 @@ def main():
     parser.add_argument("--driver", type=Path, help="same live driver for --resume-grade")
     parser.add_argument("--disconnect-removal", action="store_true",
                         help="fault drill dropping the first grader removal reply and killing cleanup")
-    parser.add_argument("--interrupt-grade", action="store_true", help="fault drill leaving two live VMs")
+    parser.add_argument("--interrupt-grade", action="store_true", help="interrupt grading after a fresh capture or plain capture resume")
     parser.add_argument("--review-stdin", action="store_true",
                         help="read two distinct 32-byte challenges, positive then negative")
     for name in ("root", "scanner", "worker"):
@@ -607,9 +617,11 @@ def main():
     if args.check_only and (not (args.resume_capture or args.resume_grade)
                             or interrupt or args.disconnect_removal):
         parser.error("--check-only requires capture or grade resume without interruption flags")
+    if grade_interrupt_conflict(args):
+        parser.error("--interrupt-grade requires a fresh capture or plain capture resume")
     if args.resume_capture is not None or interrupt:
-        if not args.live_disposable or not args.review_stdin or args.interrupt_grade:
-            parser.error("capture recovery requires --live-disposable and --review-stdin without --interrupt-grade")
+        if not args.live_disposable or not args.review_stdin:
+            parser.error("capture recovery requires --live-disposable and --review-stdin")
     if args.disconnect_removal and args.resume_grade is None:
         parser.error("--disconnect-removal requires --resume-grade")
     if args.interrupt_grade and not (args.live_disposable and args.review_stdin):

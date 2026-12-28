@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from infra import test_branch_grade as branch
 from infra.test_live_crash import Inventory
+from infra.test_active_grade import InventoryConflict
 import test_check_native_ledger as fixtures
 from test_grade_flow import CLI, record
 
@@ -156,6 +157,26 @@ class BranchRecovery(unittest.TestCase):
                 self.assertIs(result["published"], False)
                 process.run.assert_not_called()
                 self.assertFalse(self.output.exists())
+                self.assertEqual({p: p.read_bytes() for p in self.work.iterdir()}, before)
+
+    def test_extra_disk_blocks_both_modes_until_exact_inventory_returns(self):
+        self.interrupted()
+        for count in (15, 18):
+            self.write_grade(count)
+            before = {p: p.read_bytes() for p in self.work.iterdir()}
+            wanted = self.retained if count == 15 else dict(self.retained, machine=["machine-left"])
+            extra = dict(wanted, disk=sorted(wanted["disk"] + ["sentinel"]))
+            with self.subTest(count=count), patch.object(branch.live, "cli_env", return_value=self.env), \
+                 patch.object(branch.live, "inventory", side_effect=[extra, extra, wanted, wanted]), \
+                 patch.object(branch.branch_cleanup, "subprocess") as process:
+                for check in (True, False):
+                    with self.assertRaises(InventoryConflict):
+                        branch.recover(self.args, self.challenges, CLI, check_only=check)
+                result = branch.recover(self.args, self.challenges, CLI, check_only=True)
+                self.assertEqual(result["events"], count)
+                self.assertFalse(result["published"])
+                self.assertFalse(self.output.exists())
+                process.run.assert_not_called()
                 self.assertEqual({p: p.read_bytes() for p in self.work.iterdir()}, before)
 
     def test_check_pending_removal_reads_fence_after_no_event_retry(self):

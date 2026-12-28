@@ -3,6 +3,7 @@ from argparse import Namespace
 from contextlib import closing
 from copy import deepcopy
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -291,6 +292,58 @@ class InspectionRecovery(CaptureRecovery):
         args.repair_inspection_log = True
         vars(args).update(flags)
         return branch.run(args, self.secrets)
+
+    def test_interrupt_grade_conflicts_before_dispatch(self):
+        self.args.interrupt_inspection = False
+        self.args.interrupt_grade = True
+        for name in ("interrupt_capture", "interrupt_scan", "interrupt_inspection", "interrupt_projection",
+                     "interrupt_retirement", "interrupt_repair", "check_only", "refuse_inspection",
+                     "retire_inspector", "repair_inspection_log", "disconnect_removal"):
+            args = deepcopy(self.args)
+            setattr(args, name, "after-sync" if name == "interrupt_repair" else True)
+            with self.subTest(flag=name), self.assertRaisesRegex(RuntimeError, "grade interruption"):
+                branch.run(args, self.secrets)
+        self.assertEqual(len(self.commands), 1)
+        self.assertFalse((self.job/"request.json").exists())
+
+    def test_plain_resume_cli_can_interrupt_grade_and_recover(self):
+        self.assertEqual(branch.run(self.args, self.secrets)["arm"], "negative")
+        argv = ["test_branch_grade.py", "--resume-capture", self.job.name, "--interrupt-grade",
+                "--review-stdin", "--root", str(self.root), "--grader", str(CLI),
+                "--live-disposable", str(CLI), "--worker", str(CLI), "--scanner", str(CLI),
+                "--worker-sha256", self.args.worker_sha256, "--scanner-sha256", self.args.scanner_sha256]
+        stream = Namespace(buffer=io.BytesIO(b"".join(self.secrets)))
+        previous = os.umask(0o077)
+        self.addCleanup(os.umask, previous)
+
+        def interrupt(work, binary, lock, env, payload):
+            self.assertEqual(self.commands[-1], "--resume-inspection-tamper")
+            self.assertEqual((self.job/"request.json").read_bytes(), payload)
+            rows = fixtures.grade_inspection(json.loads(payload)["handoff_sha256"], branch.SEED)
+            fixtures.write_fixture(work, rows[:15], endpoint="http://lab:7400")
+            (work/"report.json").touch(mode=0o600)
+
+        with patch.dict(os.environ, VIRTAX_API="http://lab:7400", VIRTAX_API_KEY="fixture"), \
+             patch.object(branch.sys, "stdin", stream), patch.object(branch.sys, "stderr", io.StringIO()), \
+             patch.object(branch.branch_cleanup, "interrupt", side_effect=interrupt) as drill:
+            for flag in ("--interrupt-projection", "--check-only", "--repair-inspection-log",
+                         "--retire-inspector", "--refuse-inspection"):
+                with self.subTest(flag=flag), patch.object(branch.sys, "argv", argv + [flag]), \
+                     self.assertRaises(SystemExit) as failed:
+                    branch.main()
+                self.assertEqual(failed.exception.code, 2)
+            drill.assert_not_called()
+            self.assertEqual(stream.buffer.tell(), 0)
+            with patch.object(branch.sys, "argv", argv), patch.object(branch.sys, "stdout", io.StringIO()) as out:
+                branch.main()
+            self.assertEqual(json.loads(out.getvalue()), dict(schema="tomo.branch-interrupted.v1", published=False))
+            drill.assert_called_once()
+        self.assertFalse((self.job/"bundle.json").exists())
+        self.args.recover = self.job.name
+        self.inventory = dict(machine=["machine-left", "machine-right"], disk=["disk-left", "disk-right"],
+                              point=[], network=[])
+        check = branch.recover(self.args, self.secrets, CLI, check_only=True)
+        self.assertEqual((check["events"], check["generation"]), (15, 1))
 
     def test_projection_drill_reports_exact_gap_before_either_repair(self):
         self.args.resume_capture = None

@@ -85,3 +85,24 @@ At `1148aec` the dedicated Virtax 0.1.21 lab ran the read-only check twice at ea
 The private outbox showed one intent and one dispatch under generation 2 for the original removal, followed by one completion under generation 3. The recovered receipt at event 19 referenced operation 18 and recorded two absence checks. Both grading prefixes survived unchanged. The closed job refused further checks. With provider credentials unset, offline recovery reproduced the published bytes. Final inventory had no machines, disks, Points or networks. EC2 confirmed shutdown.
 
 The [preflight recording](preflight.json) and [public test challenges](preflight.hex) replay as `preflight` in `python3 scripts/audit_recordings.py` after building the grader. Replay checks the recovered receipt, its target and its position among 306 events. It also verifies 16 challenge replies. The public file excludes the private outbox and cannot independently establish provider call counts. [Regression tests](../../../scripts/test_grade_branch_recovery.py) simulate a reappearing VM, a stopped survivor, missing dispatch evidence and changes to the writer generation.
+
+## Combine inspection and cleanup interruptions
+
+Use fresh inputs and the [exclusive lab setup](inspection.md#operator-drill). The following procedure needs the fault-drill driver and the same artifacts, challenges and job name throughout. Start with `capture_job --interrupt-projection` and save the private job name as `JOB`.
+
+```sh
+capture_job --resume-capture "$JOB" --repair-inspection-log --interrupt-repair after-sync
+capture_job --resume-capture "$JOB" --repair-inspection-log
+capture_job --resume-capture "$JOB" --check-only
+capture_job --resume-capture "$JOB" --interrupt-projection
+capture_job --resume-capture "$JOB" --repair-inspection-log --interrupt-repair after-sync
+capture_job --resume-capture "$JOB" --repair-inspection-log
+capture_job --resume-capture "$JOB" --check-only
+capture_job --resume-capture "$JOB" --interrupt-grade
+```
+
+Run each step independently. Each `after-sync` intentionally kills the operator after the file sync, before the operator can acknowledge success. Check that all 69 lines match the SQLite records including newlines. The explicit retry should append zero bytes and verify inventory again. A plain capture resume can now interrupt grading after both trials. Combining a grading interruption with another fault or a check in the same invocation is refused.
+
+At grade event 15, run [the read-only check](#check-before-cleanup). On the exclusive lab, create a single temporary, unattached 1G disk with a unique name using the Virtax CLI. Save its returned ID privately and verify that it is the only change from the previous inventory. With that disk present, try the read-only check and then ordinary grading recovery. Require both to exit with `InventoryConflict`, no standard output and no published bundle. Any other error is inconclusive.
+
+Compare the original journal, SQLite events, writer generation, commands, outbox, report, request and attempt receipt after each refusal. Confirm the inventory still includes exactly the additional disk. Remove only the new disk by its saved ID and confirm the original inventory twice. Recheck the pending grade, run the [lost-reply drill](#reproduce-on-an-exclusive-disposable-lab) and repeat the conflict test at event 18 with a new disk. Finish with ordinary grading recovery once the inventory is restored. Stop on any mismatch. This test requires exclusive control of the disposable lab.
