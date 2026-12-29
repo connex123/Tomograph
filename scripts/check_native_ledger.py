@@ -28,6 +28,19 @@ REPO_MASK = "db8692d0f0dd40671001ea0c071cd459ceae76ba8f10d37ac1d88482bb67d392"
 REPO_EDIT = "c84aaaa62efcccbb30818d7de413de1ee0416a638505cf6a9e5e06621061ff1f"
 REPO_FAILURES = {"partial_index": "accepted", "orphan_index": "UnboundLocalError"}
 REPO_GRADERS = ("repoleft", "reporight")
+# SHA-256 of ordered posting tuples, pinned independently of the guest report.
+PREFIX_DIGESTS = {
+    1000: {
+        "prepare": "1fb2e76a80e3fa51dc8470bb5aa5552deeef806ac49248318d6f7caeaf637cb1",
+        "A": "dad2041024d430688dd11149eb6e07b7c4d0626bd7e77ab0c0b719c5122ed0bc",
+        "B": "18adad90599a4b43fcbe8f4078a08c17f7342cb600a79030dd1cc1195d385a2a",
+    },
+    100000: {
+        "prepare": "5ca990250edb1496effa6a4eb46d2b7cb5af347c799ecb5e37c064c88ae2db89",
+        "A": "e8421fd90529f98a1ef9f138989b9f872501869ff25854c6105976dabdc26dec",
+        "B": "c95498660c97bc6a51b533403c9aff8698184ada41a4ce7a62e0d2a19c0880e2",
+    },
+}
 GRADE_ROLES = ("gradeleft", "graderight")
 TEMPLATE_ORDER = (("left", 1), ("right", 1), ("right", 2), ("left", 2))
 BOOT_ROLES = ("parent", "repo", "cold", *REPO_GRADERS, *GRADE_ROLES, *(f"grade{s}{n}" for s, n in TEMPLATE_ORDER))
@@ -279,9 +292,9 @@ class Lifecycle:
         require(set(result) == {field})
         return self.fresh(result[field])
 
-    def disk(self, role, source=None):
+    def disk(self, role, source=None, *, frozen_copy=False):
         imports = ("parent", "repo", "inspector", "inspector2", "gradetemplate", *REPO_GRADERS, *GRADE_ROLES)
-        action = "import_image" if role in imports else "copy_disk"
+        action = "import_image" if role in imports and not frozen_copy else "copy_disk"
         if source is None:
             source = IMAGE if action == "import_image" else self.frozen
         self.exact("intent", action, role=role, source=source)
@@ -778,10 +791,49 @@ class Lifecycle:
                            source_sha256=REPO_REPAIR, passed=8, failed={})
         require(result == {"action": "repair"})
 
+    def prefix(self, inventory):
+        """Match each SQLite posting digest to its own machine and preparation path."""
+        require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
+        require(self.restart is None and self.again is None)
+        start = self.take("observed", "prefix_start")
+        require(set(start) == {"strategy", "rows"})
+        strategy, rows = start["strategy"], start["rows"]
+        require(strategy in ("cold-replay", "disk-copy", "paired-restore"))
+        require(type(rows) is int and rows in PREFIX_DIGESTS)
+        pins = PREFIX_DIGESTS[rows]
+
+        def trial(role, action):
+            digest = pins["prepare" if action == "check" else action]
+            result = self.take("observed", "prefix_trial", role=role,
+                               machine=self.machines[role], sha256=digest)
+            require(result == {"action": action})
+
+        cold = strategy == "cold-replay"
+        for role in REPO_GRADERS if cold else ("repo",):
+            self.disk(role, GRADE_IMAGE)
+            self.start_machine(role)
+            trial(role, "prepare")
+        if not cold:
+            self.capture("repo")
+            if strategy == "paired-restore":
+                self.pair()
+            else:
+                # A disk-only boot uses the captured boot disk but no saved memory.
+                for role in REPO_GRADERS:
+                    self.disk(role, frozen_copy=True)
+                    self.start_machine(role)
+        left, right = ("a", "b") if strategy == "paired-restore" else REPO_GRADERS
+        trial(left, "A")
+        trial(right, "B")
+        if not cold:
+            trial("repo", "check")
+
     def check(self, inventory):
         self.exact("observed", "inventory", **inventory)
         role = self.events[self.index]["details"].get("role")
-        if self.next_is("e1_start"):
+        if self.next_is("prefix_start"):
+            self.prefix(inventory)
+        elif self.next_is("e1_start"):
             self.e1(inventory)
         elif role == "repo":
             self.repo_fork(inventory)

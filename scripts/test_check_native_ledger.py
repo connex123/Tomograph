@@ -13,12 +13,12 @@ from itertools import combinations
 from unittest.mock import patch
 
 if __package__:
-    from .check_native_ledger import (GRADE_IMAGE, IMAGE, branch_snapshot, branch_snapshot_with_writers,
+    from .check_native_ledger import (GRADE_IMAGE, IMAGE, PREFIX_DIGESTS, branch_snapshot, branch_snapshot_with_writers,
                                       checkpoint_snapshot, seeded_cases, verify,
                                       verify_branch_prefix, verify_records, verify_writers)
     from .test_control_room import journal
 else:
-    from check_native_ledger import (GRADE_IMAGE, IMAGE, branch_snapshot, branch_snapshot_with_writers,
+    from check_native_ledger import (GRADE_IMAGE, IMAGE, PREFIX_DIGESTS, branch_snapshot, branch_snapshot_with_writers,
                                      checkpoint_snapshot, seeded_cases, verify,
                                      verify_branch_prefix, verify_records, verify_writers)
     from test_control_room import journal
@@ -131,6 +131,31 @@ def e1(strategy, reverse=False):
     else:
         rows.extend(fork[37:45])
     return rows + fork[45:49] + fork[51:]
+
+
+def prefix(strategy, rows, reverse=False):
+    """Reuse the E1 operation sequences, replacing the guest observations."""
+    schedules = {"cold-replay": "cold-replay", "disk-copy": "direct-virtax", "paired-restore": "tomograph"}
+    events = e1(schedules[strategy], reverse)
+    events[1] = dict(stage="observed", action="prefix_start", details=dict(strategy=strategy, rows=rows))
+    pins = PREFIX_DIGESTS[rows]
+    for event in events:
+        d = event["details"]
+        if strategy == "disk-copy" and d.get("role") in ("a", "b"):
+            d["role"] = "repoleft" if d["role"] == "a" else "reporight"
+            if event["action"] == "restore":
+                event["action"] = "boot"
+                if event["stage"] == "intent":
+                    d["restore"] = False
+        if event["action"] == "repo_trial":
+            action = {"baseline": "A", "repair": "B", "prepare": "prepare"}[d["action"]]
+            event.update(action="prefix_trial", details=dict(role=d["role"], machine=d["machine"],
+                         action=action, sha256=pins[action]))
+    if strategy != "cold-replay":
+        cleanup = next(i for i, row in enumerate(events) if row["action"] == "stop")
+        events.insert(cleanup, dict(stage="observed", action="prefix_trial", details=dict(
+            role="repo", machine="vm-repo", action="check", sha256=pins["prepare"])))
+    return events
 
 
 def repo_inspected():
@@ -624,6 +649,52 @@ class Ledger(unittest.TestCase):
         self.log.write_bytes(raw[:-1])
         with self.assertRaises(ValueError):
             verify_records(self.path)
+
+    def test_prefix_accepts_both_sizes_and_reverse_paired_receipts(self):
+        for strategy, reverse in (("cold-replay", False), ("disk-copy", False),
+                                  ("paired-restore", False), ("paired-restore", True)):
+            for size in (1000, 100000):
+                with self.subTest(strategy=strategy, rows=size, reverse=reverse):
+                    rows = prefix(strategy, size, reverse)
+                    self.write(rows)
+                    counts, verified = verify_records(self.path)
+                    cold = strategy == "cold-replay"
+                    self.assertEqual(counts, dict(events=31 if cold else 48, operations=10 if cold else 17,
+                                                  generations=1, machines=2 if cold else 3,
+                                                  disks=2 if cold else 3, points=0 if cold else 1))
+                    self.assertEqual(verified, rows)
+
+    def test_prefix_rejects_changed_state_or_schedule(self):
+        strategies = ("cold-replay", "disk-copy", "paired-restore")
+        for strategy in strategies:
+            original = prefix(strategy, 1000)
+            for change in (dict(rows=1000.0), dict(rows=100000), dict(rows=1001), dict(extra=0),
+                           *(dict(strategy=other) for other in strategies if other != strategy)):
+                rows = deepcopy(original)
+                rows[1]["details"].update(change)
+                self.write(rows)
+                self.reject()
+            for i, event in enumerate(original):
+                if event["action"] == "prefix_trial":
+                    for key, value in (("machine", "unknown"), ("sha256", "ef"*32), ("action", "other")):
+                        rows = deepcopy(original)
+                        rows[i]["details"][key] = value
+                        self.write(rows)
+                        self.reject()
+            self.write(original, restart=9)
+            self.reject()
+
+    def test_prefix_rejects_import_in_place_of_copy_and_missing_parent_check(self):
+        for field, value in (("source", GRADE_IMAGE), ("source", "disk-repo"), ("restore", True), ("point", None)):
+            rows = prefix("disk-copy", 1000)
+            event = next(r for r in rows if r["details"].get("role") == "repoleft" and field in r["details"])
+            event["details"][field] = value
+            self.write(rows)
+            self.reject()
+        for strategy in ("disk-copy", "paired-restore"):
+            rows = prefix(strategy, 1000)
+            self.write([r for r in rows if r["details"].get("action") != "check"])
+            self.reject()
 
     def test_e1_binds_setup_and_cleanup_to_each_strategy(self):
         for strategy, reverse in (("cold-replay", False), ("direct-virtax", False),

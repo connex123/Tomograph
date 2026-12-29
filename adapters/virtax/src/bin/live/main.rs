@@ -20,6 +20,7 @@ mod native;
 mod pair_inspect;
 mod pair_recovery;
 mod platform;
+mod prefix;
 mod proof;
 mod receipts;
 mod recovery;
@@ -209,6 +210,10 @@ async fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let result = if let Some(n) = batch(&args) {
         run(n).await
+    } else if let [flag, strategy, size] = args.as_slice()
+        && flag == "--prefix-reuse"
+    {
+        prefix::run(strategy, size).await
     } else if let [flag, strategy] = args.as_slice()
         && flag == "--e1-repo"
     {

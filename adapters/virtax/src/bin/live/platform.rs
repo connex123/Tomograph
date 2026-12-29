@@ -1379,6 +1379,47 @@ impl Lab {
         self.launch(role, false, "exec sleep 1200").await
     }
 
+    // A disk-only branch boots a fresh kernel against a writable copy of
+    // this run's frozen parent. No external disk or Point ID is accepted.
+    pub(super) async fn prefix_boot(&mut self, role: &str) -> R<String> {
+        if self.closed
+            || !self.native.settled()
+            || self.trace.len() < 2
+            || self.trace[1]["action"] != "prefix_start"
+            || self.machines.len() != self.disks.len()
+            || !self.earlier_points.is_empty()
+        {
+            return Err("invalid prefix trial".into());
+        }
+        let strategy = self.trace[1]["details"]["strategy"]
+            .as_str()
+            .ok_or("missing prefix strategy")?;
+        let expected = match (strategy, role) {
+            ("cold-replay", "repoleft") | ("paired-restore" | "disk-copy", "repo") => (0, 2, false),
+            ("cold-replay", "reporight") => (1, 9, false),
+            ("disk-copy", "repoleft") => (1, 12, true),
+            ("disk-copy", "reporight") => (2, 18, true),
+            _ => return Err("invalid prefix branch".into()),
+        };
+        let (count, events, copy) = expected;
+        if self.machines.len() != count
+            || self.trace.len() != events
+            || self.point.is_some() != copy
+            || self.frozen.is_some() != copy
+            || (count > 0
+                && (self.trace[8]["action"] != "prefix_trial"
+                    || self.trace[8]["details"]["action"] != "prepare"
+                    || self.trace[8]["details"]["machine"] != self.machines[0].id))
+            || (copy
+                && (self.trace[11]["action"] != "point_ready"
+                    || self.trace[11]["details"]["point"].as_str() != self.point.as_deref()
+                    || self.trace[11]["details"]["frozen_boot"].as_str() != self.frozen.as_deref()))
+        {
+            return Err("unexpected prefix lineage".into());
+        }
+        self.launch(role, false, "exec sleep 1200").await
+    }
+
     pub(super) async fn e1_boot(&mut self, role: &str) -> R<String> {
         let valid = match role {
             "repo" | "repoleft" => {

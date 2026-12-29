@@ -87,3 +87,24 @@ python3 scripts/e1_repo.py replay "$OUT" "$PIN"
 The collector warms each strategy once, then runs one seeded cycle of 18 trials. Replaying the archive verifies every public journal, recomputes the ordered outcome and derives measurements from samples. Private dispatch intents and provider journals stay in the lab. An interrupted dispatch leaves the plan incomplete. Retain the attempt, reconcile the lab and report the interruption before starting another plan. Zero CPU or incremental memory produces a failed measurement even if both outputs matched.
 
 The outer clock includes CLI inventory reads, driver startup, VM work and cleanup. Setup spans the driver's initial inventory event through first running VM readiness. Cleanup spans the last guest verdict through final inventory. The Linux sampler measures aggregate busy CPU and incremental peaks in host memory use and allocated blocks on the lab filesystem at roughly 100 ms intervals. Page reclaim, filesystem preallocation and unrelated host activity can distort those values. They cannot measure per-VM consumption or thin-pool usage. This pilot does not isolate journal overhead, grade untrusted patches or establish a general speedup.
+
+## Prepared SQLite disk qualification
+
+This separate experiment measures a fixed six-trial sequence. The first three trials use 1,000 indexed postings and the last three use 100,000. Within the smaller workload the order is cold replay, disk copy and paired restore. The larger workload reverses the order. This is a correctness gate with individual timings. One observation per configuration cannot establish a speedup.
+
+- Cold replay imports two fresh images and constructs the database independently on each guest.
+- Disk copy prepares one parent, captures it and boots two new kernels on distinct writable copies of its frozen disk. The cold boots inherit no saved process state.
+- Paired restore prepares one parent, captures it and submits both restores from the same Point on separate disk copies.
+
+Each branch checks the schema, index integrity, ordered postings and expected starting digest before committing its adjustment. A adds 700 cents and B subtracts 300 cents at the same next sequence number. Each result must match a different pinned digest. Both reuse paths verify the unchanged parent after both writes. This checks logical state in controlled guests. The experiment creates a new parent per trial and keeps no cross-run disk cache.
+
+Use the [dedicated lab prerequisites](../../fixtures/repo-case/#run-the-same-cases-on-virtax). Build the 0.1.21 adapter with the private endpoint set. Use a fresh output directory and retain the printed series digest independently.
+
+```sh
+python3 scripts/e1_prefix.py
+python3 scripts/e1_series.py "$LAB/prefix-results" --root "$LAB" \
+  --live-disposable adapters/virtax/target/debug/live
+python3 scripts/e1_series.py "$LAB/prefix-results" --replay "$SERIES_SHA256"
+```
+
+The driver clock begins after the initial exclusive inventory checks and includes import, boot, preparation, branch work, cleanup and final inventory verification. It excludes the outer CLI checks and offline replay. Branch setup runs from the first completed preparation through the second preparation or both child readiness observations. These boundaries differ from the earlier E1 pilot. An interruption leaves a partial series. Preserve private journals and reconcile inventory before a new attempt. Never combine a partial series with another attempt.
