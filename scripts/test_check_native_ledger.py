@@ -135,6 +135,21 @@ def e1(strategy, reverse=False):
 
 def prefix(strategy, rows, reverse=False):
     """Reuse the E1 operation sequences, replacing the guest observations."""
+    if strategy == "repeat-restore":
+        # Vary receipt order between pairs while retaining the original capture.
+        def cycle(index, flipped):
+            events = prefix("paired-restore", rows, flipped)
+            for event in events:
+                d = event["details"]
+                for field in ("machine", "disk", "id"):
+                    if d.get(field) in ("vm-a", "vm-b", "disk-a", "disk-b"):
+                        d[field] += f"-{index}"
+            return events
+
+        first, second, last = cycle(1, reverse), cycle(2, not reverse), cycle(3, reverse)
+        first[1]["details"]["strategy"] = strategy
+        # Retire both children and disks before the next round. Skip parent teardown until the end.
+        return first[:35] + first[39:43] + second[12:35] + second[39:43] + last[12:]
     schedules = {"cold-replay": "cold-replay", "disk-copy": "direct-virtax", "paired-restore": "tomograph"}
     events = e1(schedules[strategy], reverse)
     events[1] = dict(stage="observed", action="prefix_start", details=dict(strategy=strategy, rows=rows))
@@ -663,6 +678,41 @@ class Ledger(unittest.TestCase):
                                                   generations=1, machines=2 if cold else 3,
                                                   disks=2 if cold else 3, points=0 if cold else 1))
                     self.assertEqual(verified, rows)
+
+    def test_repeat_restore_preserves_lineage_and_unique_counts(self):
+        for reverse in (False, True):
+            events = prefix("repeat-restore", 100000, reverse)
+            self.write(events)
+            counts, verified = verify_records(self.path)
+            self.assertEqual(counts, dict(events=102, operations=37, generations=1,
+                                          machines=7, disks=7, points=1))
+            self.assertEqual(verified, events)
+
+    def test_repeat_restore_rejects_wrong_size_restart_and_missing_events(self):
+        self.write(prefix("repeat-restore", 1000))
+        self.reject()
+        rows = prefix("repeat-restore", 100000)
+        self.write(deepcopy(rows), restart=40)
+        self.reject()
+        for start, end in ((26, 27), (27, 29), (39, 66), (53, 54), (58, 60), (80, 81)):
+            self.write(deepcopy(rows[:start] + rows[end:]))
+            self.reject()
+
+    def test_repeat_restore_rejects_reuse_and_substitution(self):
+        originals = prefix("repeat-restore", 100000)
+        for old, new in (("vm-b-2", "vm-b-1"), ("disk-a-3", "disk-a-1"),
+                         ("vm-b-3", "disk-b-2"), ("disk-b-2", "frozen")):
+            # Replace all occurrences to leave subsequent references internally consistent.
+            self.write(json.loads(json.dumps(originals).replace(old, new)))
+            self.reject()
+        for i, key, value in ((39, "source", "disk-a-1"), (45, "point", "other"),
+                              (51, "machine", "vm-a-1"), (53, "sha256", "ab"*32),
+                              (54, "machine", "vm-b-2"), (62, "id", "disk-a-2"),
+                              (78, "sha256", "ff"*32), (80, "machine", "vm-b-3")):
+            events = deepcopy(originals)
+            events[i]["details"][key] = value
+            self.write(events)
+            self.reject()
 
     def test_prefix_rejects_changed_state_or_schedule(self):
         strategies = ("cold-replay", "disk-copy", "paired-restore")

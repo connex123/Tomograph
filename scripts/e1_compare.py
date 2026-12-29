@@ -19,14 +19,18 @@ import review_repo_fork as repo
 branch, ledger, live = repo.branch, repo.ledger, repo.live
 compact, require = repo.compact, repo.require
 SCHEMA = "tomo.prefix.recording.v1"
-STRATEGIES = ("cold-replay", "disk-copy", "paired-restore")
+STRATEGIES = ("cold-replay", "disk-copy", "paired-restore", "repeat-restore")
 SIZES = (1000, 100000)
 COLD = dict(events=31, operations=10, generations=1, machines=2, disks=2, points=0)
 POINT = dict(events=48, operations=17, generations=1, machines=3, disks=3, points=1)
+REPEAT = dict(events=102, operations=37, generations=1, machines=7, disks=7, points=1)
 
 
 def schedule(strategy, rows):
     require(strategy in STRATEGIES and type(rows) is int and rows in SIZES, "invalid prefix request")
+    if strategy == "repeat-restore":
+        require(rows == 100000, "repeated restores require 100000 postings")
+        return REPEAT
     return COLD if strategy == "cold-replay" else POINT
 
 
@@ -39,13 +43,20 @@ def summarize(events):
     # Includes the branch digests, import/copy lineage, receipt order, and cleanup.
     branch.protocol(events, counts)
     trials = branch.details(events, "prefix_trial")
-    first_ready = next(e["elapsed_us"] for e in events if e["action"] == "running")
+    running = [e["elapsed_us"] for e in events if e["action"] == "running"]
     last_trial = next(e["elapsed_us"] for e in reversed(events) if e["action"] == "prefix_trial")
     elapsed = events[-1]["elapsed_us"]
-    return dict(strategy=strategy, rows=rows, events=len(events), operations=counts["operations"],
-                prefix_sha256=trials[0]["sha256"], branches_sha256={
-                    t["action"]: t["sha256"] for t in trials if t["action"] in ("A", "B")},
-                elapsed_us=elapsed, setup_us=first_ready, cleanup_us=elapsed-last_trial)
+    # The verified lifecycle requires the same two distinct digests every round.
+    summary = dict(strategy=strategy, rows=rows, events=len(events), operations=counts["operations"],
+                   prefix_sha256=trials[0]["sha256"], branches_sha256={
+                       t["action"]: t["sha256"] for t in trials if t["action"] in ("A", "B")},
+                   elapsed_us=elapsed, setup_us=running[0], cleanup_us=elapsed-last_trial)
+    if strategy == "repeat-restore":
+        # Cumulative driver times. The first running event belongs to the parent.
+        summary["pair_ready_us"] = running[2::2]
+        summary["parent_checks_us"] = [e["elapsed_us"] for e in events
+                                       if e["action"] == "prefix_trial" and e["details"]["action"] == "check"]
+    return summary
 
 
 def collect(work, strategy, rows):

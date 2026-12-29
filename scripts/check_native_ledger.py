@@ -798,7 +798,8 @@ class Lifecycle:
         start = self.take("observed", "prefix_start")
         require(set(start) == {"strategy", "rows"})
         strategy, rows = start["strategy"], start["rows"]
-        require(strategy in ("cold-replay", "disk-copy", "paired-restore"))
+        require(strategy in ("cold-replay", "disk-copy", "paired-restore", "repeat-restore"))
+        require(strategy != "repeat-restore" or rows == 100000)
         require(type(rows) is int and rows in PREFIX_DIGESTS)
         pins = PREFIX_DIGESTS[rows]
 
@@ -815,18 +816,41 @@ class Lifecycle:
             trial(role, "prepare")
         if not cold:
             self.capture("repo")
-            if strategy == "paired-restore":
+            if strategy in ("paired-restore", "repeat-restore"):
+                if strategy == "repeat-restore":
+                    for cycle in (1, 2):
+                        self.pair()
+                        trial("a", "A")
+                        trial("b", "B")
+                        trial("repo", "check")
+                        self.retire_prefix_pair(cycle)
                 self.pair()
             else:
                 # A disk-only boot uses the captured boot disk but no saved memory.
                 for role in REPO_GRADERS:
                     self.disk(role, frozen_copy=True)
                     self.start_machine(role)
-        left, right = ("a", "b") if strategy == "paired-restore" else REPO_GRADERS
+        left, right = ("a", "b") if strategy in ("paired-restore", "repeat-restore") else REPO_GRADERS
         trial(left, "A")
         trial(right, "B")
         if not cold:
             trial("repo", "check")
+
+    def retire_prefix_pair(self, cycle):
+        # Machine receipt order may differ each cycle. Disks are always reserved A then B.
+        # Preserve the historical bindings for counts and free the live role names.
+        for role in reversed(tuple(self.machines)):
+            if role in ("a", "b"):
+                machine = self.machines.pop(role)
+                self.remove("stop", machine=machine)
+                self.remove("remove_machine", machine=machine)
+                self.machines[role, cycle] = machine
+                self.retired_machines.add((role, cycle))
+        for role in ("b", "a"):
+            disk = self.disks.pop(role)
+            self.remove("remove_disk", id=disk)
+            self.disks[role, cycle] = disk
+            self.retired_disks.add((role, cycle))
 
     def check(self, inventory):
         self.exact("observed", "inventory", **inventory)

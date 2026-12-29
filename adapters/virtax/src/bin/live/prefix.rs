@@ -18,7 +18,9 @@ struct Trial<'a> {
 
 impl<'a> Trial<'a> {
     fn new(strategy: &'a str, size: &'a str) -> Result<Self> {
-        if !matches!(strategy, "cold-replay" | "paired-restore" | "disk-copy") {
+        if !matches!(strategy, "cold-replay" | "paired-restore" | "disk-copy")
+            && (strategy, size) != ("repeat-restore", "100000")
+        {
             return Err("unsupported prefix strategy".into());
         }
         let hashes = match size {
@@ -91,29 +93,41 @@ impl<'a> Trial<'a> {
             "prefix_start",
             json!({"strategy":self.strategy,"rows":rows}),
         )?;
-        let (a, b, left, right, parent) = if self.strategy == "cold-replay" {
+        if self.strategy == "cold-replay" {
             let a = lab.prefix_boot("repoleft").await?;
             self.step(lab, &a, "repoleft", "prepare").await?;
             let b = lab.prefix_boot("reporight").await?;
             self.step(lab, &b, "reporight", "prepare").await?;
-            (a, b, "repoleft", "reporight", None)
+            self.step(lab, &a, "repoleft", "A").await?;
+            self.step(lab, &b, "reporight", "B").await?;
         } else {
             let parent = lab.prefix_boot("repo").await?;
             self.step(lab, &parent, "repo", "prepare").await?;
             lab.capture(&parent).await?;
-            if self.strategy == "disk-copy" {
-                let a = lab.prefix_boot("repoleft").await?;
-                let b = lab.prefix_boot("reporight").await?;
-                (a, b, "repoleft", "reporight", Some(parent))
+            let rounds = if self.strategy == "repeat-restore" {
+                3
             } else {
-                let (a, b) = lab.pair().await?;
-                (a, b, "a", "b", Some(parent))
+                1
+            };
+            for round in 1..=rounds {
+                let (a, b, left, right) = if self.strategy == "disk-copy" {
+                    (
+                        lab.prefix_boot("repoleft").await?,
+                        lab.prefix_boot("reporight").await?,
+                        "repoleft",
+                        "reporight",
+                    )
+                } else {
+                    let (a, b) = lab.pair().await?;
+                    (a, b, "a", "b")
+                };
+                self.step(lab, &a, left, "A").await?;
+                self.step(lab, &b, right, "B").await?;
+                self.step(lab, &parent, "repo", "check").await?;
+                if round < rounds {
+                    lab.retire_prefix_pair(&a, &b).await?;
+                }
             }
-        };
-        self.step(lab, &a, left, "A").await?;
-        self.step(lab, &b, right, "B").await?;
-        if let Some(parent) = parent {
-            self.step(lab, &parent, "repo", "check").await?;
         }
         Ok(
             json!({"schema":"tomo.prefix.v1","strategy":self.strategy,"rows":rows,"trials":self.results}),
@@ -140,6 +154,8 @@ pub(super) async fn run(strategy: &str, size: &str) -> Result<Value> {
 
 #[test]
 fn binds_size_and_distinct_sibling_hashes() {
+    assert!(Trial::new("repeat-restore", "1000").is_err());
+    assert!(Trial::new("repeat-restore", "100000").is_ok());
     assert!(Trial::new("direct", "1000").is_err());
     assert!(Trial::new("disk-copy", "01000").is_err());
     let small = Trial::new("disk-copy", "1000").unwrap();

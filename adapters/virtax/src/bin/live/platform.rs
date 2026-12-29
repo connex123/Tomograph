@@ -203,6 +203,103 @@ async fn ordered_cleanup(
     Ok(())
 }
 
+fn was_removed(trace: &[Value], id: &str) -> bool {
+    trace.iter().any(|r| {
+        r["stage"] == "receipt"
+            && match r["action"].as_str() {
+                Some("remove_machine") => r["details"]["machine"] == id,
+                Some("remove_disk") => r["details"]["id"] == id,
+                _ => false,
+            }
+    })
+}
+
+// 12 setup rows, then 12 launches and 3 checked results per pair.
+// Each intermediate retirement adds 12 stop/removal rows.
+fn prefix_pair_ready(
+    trace: &[Value],
+    machines: &[OwnedMachine],
+    disks: &[String],
+    point: &str,
+    frozen: &str,
+    a: &str,
+    b: &str,
+) -> bool {
+    let ([parent, first, second], [boot, left, right]) = (machines, disks) else {
+        return false;
+    };
+    if !matches!(trace.len(), 27 | 54)
+        || parent.boot != *boot
+        || trace[1]["action"] != "prefix_start"
+        || trace[1]["details"] != json!({"strategy":"repeat-restore","rows":100000})
+        || trace[8]["details"]["machine"] != parent.id
+        || trace[8]["details"]["action"] != "prepare"
+        || trace[11]["action"] != "point_ready"
+        || trace[11]["details"]["point"] != point
+        || trace[11]["details"]["frozen_boot"] != frozen
+    {
+        return false;
+    }
+    let ids = [
+        parent.id.as_str(),
+        boot.as_str(),
+        point,
+        frozen,
+        a,
+        b,
+        left.as_str(),
+        right.as_str(),
+    ];
+    if ids
+        .iter()
+        .enumerate()
+        .any(|(i, id)| id.is_empty() || ids[..i].contains(id) || was_removed(trace, id))
+    {
+        return false;
+    }
+    let pair = &trace[trace.len() - 15..];
+    for (index, m) in [first, second].into_iter().enumerate() {
+        let receipt = &pair[8 + index];
+        if receipt["stage"] != "receipt"
+            || receipt["action"] != "restore"
+            || receipt["details"]["machine"] != m.id
+            || receipt["details"]["disk"] != m.boot
+        {
+            return false;
+        }
+    }
+    for (i, (role, id, disk)) in [("a", a, left), ("b", b, right)].into_iter().enumerate() {
+        let copy = &pair[3 * i];
+        let restore = &pair[6 + i];
+        if !machines[1..].iter().any(|m| m.matches(id, Some(disk)))
+            || copy["action"] != "copy_disk"
+            || copy["details"]["role"] != role
+            || copy["details"]["source"] != frozen
+            || pair[3 * i + 1]["details"]["disk"] != *disk
+            || restore["action"] != "restore"
+            || restore["details"]["point"] != point
+            || restore["details"]["role"] != role
+            || restore["details"]["disk"] != *disk
+        {
+            return false;
+        }
+    }
+    [
+        ("a", a, "A"),
+        ("b", b, "B"),
+        ("repo", parent.id.as_str(), "check"),
+    ]
+    .into_iter()
+    .zip(&pair[12..])
+    .all(|((role, id, action), row)| {
+        row["stage"] == "observed"
+            && row["action"] == "prefix_trial"
+            && row["details"]["machine"] == id
+            && row["details"]["role"] == role
+            && row["details"]["action"] == action
+    }) && pair[14]["details"]["sha256"] == trace[8]["details"]["sha256"]
+}
+
 fn checked_size(size: Bytes) -> R<u64> {
     u64::try_from(size.whole())
         .ok()
@@ -902,12 +999,14 @@ impl Lab {
     }
 
     fn retired_identity(&self, id: &str) -> bool {
-        self.trace
-            .get(68)
-            .is_some_and(|row| row["action"] == "scan_abandoned")
-            && ["machine", "disk", "left", "right"]
-                .iter()
-                .any(|key| self.trace[67]["details"][*key] == id)
+        was_removed(&self.trace, id)
+            || self
+                .trace
+                .get(68)
+                .is_some_and(|row| row["action"] == "scan_abandoned")
+                && ["machine", "disk", "left", "right"]
+                    .iter()
+                    .any(|key| self.trace[67]["details"][*key] == id)
     }
 
     pub async fn connect() -> R<Self> {
@@ -1395,13 +1494,17 @@ impl Lab {
             .as_str()
             .ok_or("missing prefix strategy")?;
         let expected = match (strategy, role) {
-            ("cold-replay", "repoleft") | ("paired-restore" | "disk-copy", "repo") => (0, 2, false),
+            ("cold-replay", "repoleft")
+            | ("paired-restore" | "disk-copy" | "repeat-restore", "repo") => (0, 2, false),
             ("cold-replay", "reporight") => (1, 9, false),
             ("disk-copy", "repoleft") => (1, 12, true),
             ("disk-copy", "reporight") => (2, 18, true),
             _ => return Err("invalid prefix branch".into()),
         };
         let (count, events, copy) = expected;
+        if strategy == "repeat-restore" && self.trace[1]["details"]["rows"] != 100000 {
+            return Err("unexpected repeated prefix size".into());
+        }
         if self.machines.len() != count
             || self.trace.len() != events
             || self.point.is_some() != copy
@@ -2163,7 +2266,13 @@ impl Lab {
         let mut accept =
             |role: &str, disk: &virtax::Disk, result: R<virtax::Machine>| -> R<String> {
                 let id = result?.id.to_string();
-                if id.is_empty() || self.machines.iter().any(|m| m.id == id) {
+                if id.is_empty()
+                    || self.retired_identity(&id)
+                    || self.disks.contains(&id)
+                    || self.point.as_ref() == Some(&id)
+                    || self.frozen.as_ref() == Some(&id)
+                    || self.machines.iter().any(|m| m.id == id)
+                {
                     return Err("ambiguous restore receipt".into());
                 }
                 if omit == Some(role) {
@@ -2704,6 +2813,109 @@ impl Lab {
         Ok(lab)
     }
 
+    async fn prefix_inventory(&self) -> R<()> {
+        tomo_inventory::require_runtime(&sdk("prefix version", self.client.version()).await?)?;
+        let machines = sdk("prefix machines", self.client.machines().list()).await?;
+        let disks = sdk("prefix disks", self.client.disks().list()).await?;
+        let points = sdk("prefix points", self.client.points().list()).await?;
+        if machines.len() != self.machines.len()
+            || disks.len() != self.disks.len() + 1
+            || points.len() != 1
+            || !sdk("prefix networks", self.client.networks().list())
+                .await?
+                .is_empty()
+        {
+            return Err("unexpected prefix inventory".into());
+        }
+        let p = &points[0];
+        if Some(p.id.as_str()) != self.point.as_deref()
+            || p.of.as_str() != self.machines[0].id
+            || p.labels.get("tomo-run") != Some(&self.token)
+            || p.labels.get("tomo").map(String::as_str) != Some("origin")
+            || !matches!(p.state, PointState::Ready)
+            || p.doubtful.is_some()
+            || p.disks.len() != 1
+            || p.disk("boot").map(|id| id.as_str()) != self.frozen.as_deref()
+            || !disks.iter().any(|d| {
+                Some(d.id.as_str()) == self.frozen.as_deref()
+                    && d.frozen
+                    && d.doubtful.is_none()
+                    && matches!(d.state, DiskState::Ready)
+            })
+        {
+            return Err("prefix Point or frozen boot changed".into());
+        }
+        for (id, role) in self.disks.iter().zip(["repo", "a", "b"]) {
+            let d = disks
+                .iter()
+                .find(|d| d.id.as_str() == id)
+                .ok_or("missing prefix disk")?;
+            check_owned_disk(d, role, &self.token)?;
+            if let Some(owned) = self.machines.iter().find(|m| m.boot == *id) {
+                let source = if role == "repo" {
+                    None
+                } else {
+                    self.point.as_deref()
+                };
+                if !machines.iter().any(|m| {
+                    owned.confirms(m, &self.token)
+                        && m.name == format!("tomo-{role}")
+                        && m.labels.get("tomo-run") == Some(&self.token)
+                        && m.labels.get("tomo").map(String::as_str) == Some(role)
+                        && m.from.as_ref().is_none_or(|id| Some(id.as_str()) == source)
+                        && m.phase == Phase::Running
+                        && m.wanted == Phase::Running
+                        && m.on.is_some()
+                        && m.moving.is_none()
+                        && m.arriving.is_none()
+                        && m.called_off.is_none()
+                }) {
+                    return Err("prefix machine binding changed".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn retire_prefix_pair(&mut self, a: &str, b: &str) -> R<()> {
+        if self.closed || !self.native.settled() || !self.earlier_points.is_empty() {
+            return Err("unsettled prefix pair".into());
+        }
+        // Never retry a partial retirement through the ordinary cleanup path.
+        self.closed = true;
+        if !prefix_pair_ready(
+            &self.trace,
+            &self.machines,
+            &self.disks,
+            self.point.as_deref().ok_or("missing prefix Point")?,
+            self.frozen.as_deref().ok_or("missing prefix disk")?,
+            a,
+            b,
+        ) {
+            return Err("unverified prefix pair".into());
+        }
+        self.prefix_inventory().await?;
+        while self.machines.len() > 1 {
+            let owned = self.machines.last().ok_or("missing child")?.clone();
+            self.submit_removal(&owned, StopPolicy::RequireRunning)
+                .await?;
+            self.record("receipt", "remove_machine", json!({"machine":owned.id}))?;
+            self.machines.pop();
+        }
+        self.prefix_inventory().await?;
+        while self.disks.len() > 1 {
+            let id = self.disks.last().ok_or("missing copy")?.clone();
+            self.remove_storage(&id, false).await?;
+            self.disks.pop();
+        }
+        self.prefix_inventory().await?;
+        if !self.native.settled() {
+            return Err("prefix retirement incomplete".into());
+        }
+        self.closed = false;
+        Ok(())
+    }
+
     // Serial submission trials retire a child early. Disarm automatic
     // cleanup while any removal is unresolved, including future cancellation.
     pub async fn retire_child(&mut self, id: &str) -> R<()> {
@@ -2987,6 +3199,69 @@ mod tests {
         assert_eq!(result.unwrap_err(), "restore response deadline expired");
         let rejected = super::withhold_reply(async { Err::<(), _>("rejected".into()) }).await;
         assert_eq!(rejected.unwrap_err(), "rejected");
+    }
+
+    #[test]
+    fn repeated_prefix_requires_exact_receipts_in_either_order() {
+        use serde_json::{Value, json};
+        let disks = ["root".to_owned(), "left".to_owned(), "right".to_owned()];
+        let mut machines = [
+            OwnedMachine::new("parent", "root"),
+            OwnedMachine::new("a1", "left"),
+            OwnedMachine::new("b1", "right"),
+        ];
+        let ready = |trace: &[Value], owned: &[OwnedMachine]| {
+            super::prefix_pair_ready(trace, owned, &disks, "point", "frozen", "a1", "b1")
+        };
+        let mut trace = vec![Value::Null; 27];
+        trace[1] =
+            json!({"action":"prefix_start","details":{"strategy":"repeat-restore","rows":100000}});
+        trace[8] = json!({"action":"prefix_trial","details":{"machine":"parent","action":"prepare","sha256":"original"}});
+        trace[11] =
+            json!({"action":"point_ready","details":{"point":"point","frozen_boot":"frozen"}});
+        for (i, (role, disk, id, action)) in [("a", "left", "a1", "A"), ("b", "right", "b1", "B")]
+            .into_iter()
+            .enumerate()
+        {
+            trace[12 + 3 * i] =
+                json!({"action":"copy_disk","details":{"source":"frozen","role":role}});
+            trace[13 + 3 * i] = json!({"details":{"disk":disk}});
+            trace[18 + i] =
+                json!({"action":"restore","details":{"role":role,"disk":disk,"point":"point"}});
+            trace[20 + i] =
+                json!({"stage":"receipt","action":"restore","details":{"machine":id,"disk":disk}});
+            trace[24 + i] = json!({"stage":"observed","action":"prefix_trial","details":{"role":role,"machine":id,"action":action}});
+        }
+        trace[26] = json!({"stage":"observed","action":"prefix_trial","details":{"role":"repo","machine":"parent","action":"check","sha256":"original"}});
+        assert!(ready(&trace, &machines));
+        assert!(!ready(&trace[..26], &machines));
+        machines.swap(1, 2);
+        assert!(!ready(&trace, &machines));
+        trace.swap(20, 21);
+        assert!(ready(&trace, &machines));
+        for (i, field) in [
+            (1, "rows"),
+            (11, "frozen_boot"),
+            (12, "source"),
+            (16, "disk"),
+            (19, "point"),
+            (20, "machine"),
+            (24, "action"),
+            (25, "role"),
+            (26, "sha256"),
+        ] {
+            let mut bad = trace.clone();
+            bad[i]["details"][field] = json!("changed");
+            assert!(!ready(&bad, &machines));
+        }
+        for (action, key, id) in [
+            ("remove_machine", "machine", "a1"),
+            ("remove_disk", "id", "right"),
+        ] {
+            let mut bad = trace.clone();
+            bad[6] = json!({"stage":"receipt","action":action,"details":{(key):id}});
+            assert!(!ready(&bad, &machines));
+        }
     }
 
     #[test]

@@ -108,3 +108,24 @@ python3 scripts/e1_series.py "$LAB/prefix-results" --replay "$SERIES_SHA256"
 ```
 
 The driver clock begins after the initial exclusive inventory checks and includes import, boot, preparation, branch work, cleanup and final inventory verification. It excludes the outer CLI checks and offline replay. Branch setup runs from the first completed preparation through the second preparation or both child readiness observations. These boundaries differ from the earlier E1 pilot. An interruption leaves a partial series. Preserve private journals and reconcile inventory before a new attempt. Never combine a partial series with another attempt.
+
+## Repeated pair qualification
+
+Hold the guest work fixed at 100,000 indexed SQLite postings. One measured batch produces three pairs of conflicting adjustments. Each branch validates its starting digest before committing, each pair must yield the pinned A and B digests, and the parent must still match the original after every pair.
+
+- **Fresh parent per pair** runs the prior paired-restore driver three times, including full preparation, capture, cleanup, CLI checks and journal verification each time.
+- **One parent for three pairs** prepares and captures once. The first two pairs are stopped and removed before the next restores. The driver checks Point, machine, disk and network inventory between rounds. The third pair and the parent are cleaned up together.
+
+Use the same [dedicated lab](../../fixtures/repo-case/#run-the-same-cases-on-virtax) and build as the prefix qualification. Keep an independent copy of the printed plan digest before dispatch. The order is fresh then reuse, followed by reuse then fresh. Each batch starts from an empty lab. Only one operator may use this lab.
+
+```sh
+DRIVER=adapters/virtax/target/debug/live
+OUT=$LAB/repeat-01
+PLAN=$(python3 scripts/e1_repeat.py freeze "$OUT" --binary "$DRIVER")
+python3 scripts/e1_repeat.py live-disposable "$OUT" "$PLAN" --binary "$DRIVER" --root "$LAB"
+python3 scripts/e1_repeat.py replay "$OUT" "$RECORDING_SHA256"
+```
+
+Use the returned sha256 for RECORDING_SHA256. A started directory cannot be reused. Preserve private journals if an attempt fails and reconcile the inventory before trying again. The public replay needs plan.json and arm-1.json through arm-4.json only.
+
+Each batch has a continuous host sampling window covering all three pairs, including setup and cleanup. Driver time sums each journal's own elapsed duration. The copy-to-check intervals run from the first disk copy intent for each pair through its parent check. They exclude retirement. CPU measures aggregate host busy time. Memory and filesystem peaks are increases over the starting sample. A zero increase gives no positive usage estimate. Two blocks on one host are descriptive and do not establish general throughput or per-VM cost.
