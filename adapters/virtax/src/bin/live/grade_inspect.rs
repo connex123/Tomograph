@@ -11,6 +11,7 @@ use tokio::time::{sleep, timeout};
 use virtax::{Bytes, Client, Disk, DiskState, Kind, Machine, Phase};
 
 const CONFLICT: &str = "grading inventory conflict";
+pub(super) const LEDGER_ROLES: [&str; 2] = ["repoleft", "reporight"];
 pub(super) const ROLES: [&str; 2] = ["gradeleft", "graderight"];
 
 // Disk and role slots are aligned. A template, when present, is always
@@ -46,6 +47,22 @@ impl<'a> Expected<'a> {
         let mut expected = Self::fixed(state)?;
         expected.machines = &state.machines[..1];
         Ok(expected)
+    }
+
+    pub fn ledger(state: &'a State) -> Result<Self> {
+        let count = match state.cut {
+            15 => 2, // before the drill
+            18 => 1, // after the right removal, awaiting its receipt
+            _ => return Err(CONFLICT.into()),
+        };
+        Ok(Self {
+            token: &state.token,
+            machines: &state.machines[..count],
+            disks: &state.disks,
+            roles: &LEDGER_ROLES,
+            boot_offset: 0,
+            stopped_slot: None,
+        })
     }
 
     pub fn template(state: &'a template_recovery::State) -> Result<Self> {
@@ -229,6 +246,29 @@ pub(super) async fn inspect(client: &Client, state: &Expected<'_>) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ledger_pending_removal_keeps_both_disks_and_only_the_left_machine() {
+        let mut state = State {
+            token: "test".into(),
+            machines: ["left".into(), "right".into()],
+            disks: ["d1".into(), "d2".into()],
+            cut: 15,
+        };
+        assert_eq!(Expected::ledger(&state).unwrap().boots(), ["d1", "d2"]);
+        state.cut = 18;
+        let expected = Expected::ledger(&state).unwrap();
+        assert_eq!(expected.boots(), ["d1"]);
+        assert_eq!(expected.roles, ["repoleft", "reporight"]);
+        assert!(slots(expected.machines, ["left", "right"].into_iter()).is_err());
+        assert!(slots(expected.machines, ["right"].into_iter()).is_err());
+        assert!(slots(expected.disks, ["d1"].into_iter()).is_err());
+        assert!(slots(expected.disks, ["d1", "foreign"].into_iter()).is_err());
+        for cut in [14, 16, 17, 19] {
+            state.cut = cut;
+            assert!(Expected::ledger(&state).is_err());
+        }
+    }
 
     #[test]
     fn only_the_receipted_removal_shrinks_the_machine_set() {

@@ -62,11 +62,11 @@ def admit(rows, mode, scanner_pin, local):
     return dict(handoff_sha256=digest(binding), **pair)
 
 
-def verify(bundle, mode, scanner_pin, local, tokens):
+def verify(bundle, mode, scanner_pin, local, tokens, *, restart=None):
     require(set(bundle) == {"rows", "grade"}, "wrong ledger evidence")
     rows, grade = bundle["rows"], bundle["grade"]
     request = admit(rows, mode, scanner_pin, local)
-    for token in (rows[0]["details"]["run_token"], repo.branch.protocol(grade, repo.GRADE)):
+    for token in (rows[0]["details"]["run_token"], repo.branch.protocol(grade, repo.GRADE, restart)):
         require(token not in tokens, "duplicate ledger journal")
         tokens.add(token)
     results = {}

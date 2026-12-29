@@ -16,13 +16,13 @@ if __package__:
     from . import multifile_case
     from .check_native_ledger import (GRADE_IMAGE, IMAGE, PREFIX_DIGESTS, branch_snapshot, branch_snapshot_with_writers,
                                       checkpoint_snapshot, seeded_cases, verify,
-                                      verify_branch_prefix, verify_records, verify_writers)
+                                      verify_branch_prefix, verify_ledger_pending, verify_records, verify_writers)
     from .test_control_room import journal
 else:
     import multifile_case
     from check_native_ledger import (GRADE_IMAGE, IMAGE, PREFIX_DIGESTS, branch_snapshot, branch_snapshot_with_writers,
                                      checkpoint_snapshot, seeded_cases, verify,
-                                     verify_branch_prefix, verify_records, verify_writers)
+                                     verify_branch_prefix, verify_ledger_pending, verify_records, verify_writers)
     from test_control_room import journal
 
 TOKEN = "0123456789abcdef" * 2
@@ -961,6 +961,86 @@ class Ledger(unittest.TestCase):
                 self.reject()
                 self.write(repo_graded("ef"*32, *pair))
                 self.reject()
+
+    def test_pending_ledger_removal_matches_the_recovered_dispatch(self):
+        endpoint = "http://lab:7400"
+        rows = repo_graded("ef"*32, "before", "after")
+        write_fixture(self.path, rows[:18], endpoint=endpoint)
+        pending = verify_ledger_pending(self.path, endpoint)
+        self.assertEqual(pending, rows[:18])
+        self.reject()  # Never a complete run.
+        rows[18]["details"].update(recovered=True, absent_reads=2)
+        write_fixture(self.path, rows, restart=19, endpoint=endpoint)
+        counts, closed, writers = verify_writers(self.path)
+        self.assertEqual(closed[:18], pending)
+        self.assertEqual(counts, dict(events=28, generations=2, operations=10,
+                                      machines=2, disks=2, points=0))
+        self.assertEqual(writers, [(1, 1), (19, 2)])
+        with self.assertRaises(ValueError):
+            verify_ledger_pending(self.path, endpoint)
+
+    def test_pending_ledger_removal_requires_a_single_bound_writer_and_dispatch(self):
+        endpoint = "http://lab:7400"
+        rows = repo_graded("ef"*32, "before", "after")[:18]
+        write_fixture(self.path, rows, endpoint=endpoint)
+        for other in ("", None, endpoint+"/other"):
+            with self.assertRaises(ValueError):
+                verify_ledger_pending(self.path, other)
+        for sql in ("UPDATE runs SET generation=2",
+                    "UPDATE commands SET state='pending' WHERE id=6",
+                    "DELETE FROM outbox WHERE seq=(SELECT max(seq) FROM outbox)",
+                    "UPDATE commands SET digest=zeroblob(32) WHERE id=6"):
+            with self.subTest(sql=sql):
+                write_fixture(self.path, rows, endpoint=endpoint)
+                with closing(sqlite3.connect(self.db)) as db:
+                    db.execute(sql)
+                    db.commit()
+                with self.assertRaises(ValueError):
+                    verify_ledger_pending(self.path, endpoint)
+        for restart in (16, 18):
+            write_fixture(self.path, rows, restart=restart, endpoint=endpoint)
+            with self.assertRaises(ValueError):
+                verify_ledger_pending(self.path, endpoint)
+
+    def test_ledger_recovery_rejects_substituted_identity_or_profile(self):
+        endpoint = "http://lab:7400"
+        for change in ("left", "stop", "handoff", "grade", "legacy", "partial"):
+            with self.subTest(change=change):
+                rows = repo_graded("ef"*32, "before", "after")
+                if change == "left":
+                    for i in (17, 18):
+                        rows[i]["details"]["machine"] = rows[5]["details"]["machine"]
+                elif change == "stop":
+                    for i in (15, 16):
+                        rows[i]["details"]["machine"] = rows[5]["details"]["machine"]
+                elif change == "handoff":
+                    rows[14]["details"]["handoff_sha256"] = "ab"*32
+                elif change == "grade":
+                    rows[14]["details"]["passed"] = 7
+                elif change == "legacy":
+                    rows = repo_graded("ef"*32)
+                else:
+                    rows = repo_graded("ef"*32, "writer_only", "reader_only")
+                write_fixture(self.path, rows[:18], endpoint=endpoint)
+                with self.assertRaises(ValueError):
+                    verify_ledger_pending(self.path, endpoint)
+                rows[18]["details"].update(recovered=True, absent_reads=2)
+                self.write(rows, restart=19)
+                self.reject()
+
+    def test_ledger_recovery_requires_the_exact_absence_receipt_and_boundary(self):
+        for claims in ({}, dict(recovered=True), dict(absent_reads=2),
+                       dict(recovered=True, absent_reads=1), dict(recovered=1, absent_reads=2),
+                       dict(recovered=True, absent_reads=2.0), dict(recovered=True, absent_reads=2, extra=True)):
+            rows = repo_graded("ef"*32, "before", "after")
+            rows[18]["details"].update(claims)
+            self.write(rows, restart=19)
+            self.reject()
+        rows = repo_graded("ef"*32, "before", "after")
+        rows[18]["details"].update(recovered=True, absent_reads=2)
+        for restart in (None, 18, 20):
+            self.write(rows, restart=restart)
+            self.reject()
 
     def test_multifile_matching_scans_cannot_splice_files(self):
         original = repo_inspected("writer_only", "reader_only")

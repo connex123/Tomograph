@@ -1254,6 +1254,31 @@ impl Lab {
         Self::verified_cleanup(state, receipts, native).await
     }
 
+    pub(super) async fn resume_ledger_cleanup(
+        original: &super::grade_recovery::State,
+        receipts: super::receipts::Receipts,
+    ) -> R<Self> {
+        if original.cut != 18 {
+            return Err("expected pending ledger removal".into());
+        }
+        let state = super::grade_inspect::Expected::ledger(original)?;
+        let native = super::native::Native::open_ledger_cleanup(state.token, &receipts.text)?;
+        let id = &original.machines[1];
+        if native.restore_dispatches()? != 0 || !native.pending_target("remove_machine", id) {
+            return Err("unexpected pending ledger removal".into());
+        }
+        // Two matching inventory reads must show only the left grader and
+        // both original disks. Complete the existing intent without a new RPC.
+        let mut lab = Self::verified_cleanup(state, receipts, native).await?;
+        lab.machines[0].seeded_role = Some(super::grade_inspect::LEDGER_ROLES[0]);
+        lab.record(
+            "receipt",
+            "remove_machine",
+            json!({"machine":id,"recovered":true,"absent_reads":2}),
+        )?;
+        Ok(lab)
+    }
+
     pub(super) async fn resume_seeded_cleanup(
         original: &super::grade_recovery::State,
         receipts: super::receipts::Receipts,
@@ -1442,6 +1467,55 @@ impl Lab {
             }
         }
         Err("missed template cleanup interruption".into())
+    }
+
+    pub(super) async fn interrupt_ledger_removal(&mut self) -> R<()> {
+        use super::grade_inspect::{Expected, LEDGER_ROLES};
+        if !cfg!(feature = "fault-drills")
+            || self.closed
+            || !self.native.settled()
+            || self.machines.len() != 2
+            || self.disks.len() != 2
+            || self.point.is_some()
+            || !self.earlier_points.is_empty()
+            || self.frozen.is_some()
+            || self.trace.len() != 15
+        {
+            return Err("unexpected ledger cleanup drill state".into());
+        }
+        for (slot, role) in LEDGER_ROLES.iter().enumerate() {
+            let trial = &self.trace[7 + 7 * slot];
+            let machine = &self.machines[slot];
+            if trial["stage"] != "observed"
+                || trial["action"] != "repo_grade"
+                || trial["details"]["role"] != *role
+                || trial["details"]["machine"] != machine.id
+                || machine.boot != self.disks[slot]
+                || machine.attachments.is_some()
+            {
+                return Err("ledger trial identity mismatch".into());
+            }
+        }
+        self.closed = true;
+        let state = super::grade_recovery::State {
+            token: self.token.clone(),
+            machines: std::array::from_fn(|i| self.machines[i].id.clone()),
+            disks: std::array::from_fn(|i| self.disks[i].clone()),
+            cut: 15,
+        };
+        super::grade_inspect::inspect(&self.client, &Expected::ledger(&state)?).await?;
+        let mut right = self.machines[1].clone();
+        right.seeded_role = Some(LEDGER_ROLES[1]);
+        self.submit_removal(&right, StopPolicy::RequireRunning)
+            .await?;
+        if self.trace.len() != 18 || !self.native.pending_target("remove_machine", &right.id) {
+            return Err("missing ledger removal dispatch".into());
+        }
+        // Signal only after checking the actual response. The supervisor
+        // kills this process before the response is committed to SQLite.
+        eprintln!("ledger-removal-pending");
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        Err("missed ledger interruption".into())
     }
 
     pub(super) async fn interrupt_grade_cleanup(&mut self) -> R<()> {
@@ -3079,6 +3153,24 @@ impl Lab {
     }
 
     async fn submit_storage_removal(&mut self, id: &str, is_point: bool) -> R<&'static str> {
+        // The resumed two-file cleanup retains its original launch order.
+        // Recheck both disk identity and ownership just before each dispatch.
+        if !is_point
+            && let [left] = self.machines.as_slice()
+            && left.seeded_role == Some(super::grade_inspect::LEDGER_ROLES[0])
+        {
+            let role = self
+                .disks
+                .iter()
+                .position(|d| d == id)
+                .and_then(|i| super::grade_inspect::LEDGER_ROLES.get(i))
+                .ok_or("unknown ledger disk")?;
+            let disk = sdk("inspect ledger disk", self.client.disk(id).get()).await?;
+            if disk.id.as_str() != id {
+                return Err("ledger disk identity changed".into());
+            }
+            check_owned_disk(&disk, role, &self.token)?;
+        }
         let action = if is_point {
             "remove_point"
         } else {

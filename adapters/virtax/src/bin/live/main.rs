@@ -27,6 +27,7 @@ mod recovery;
 mod reject_inspect;
 mod repo_fork;
 mod repo_ledger;
+mod repo_recovery;
 mod repo_scan;
 mod storage_probe;
 mod submission;
@@ -227,6 +228,10 @@ async fn main() -> ExitCode {
         && let Some(pair) = repo_fork::Pair::from_flag(flag, "--inspect-")
     {
         repo_fork::inspect(path, pin, pair).await
+    } else if args == ["--interrupt-ledger-complete"] {
+        repo_fork::interrupt_ledger().await
+    } else if args == ["--recover-ledger-complete"] {
+        repo_recovery::recover().await
     } else if let [flag] = args.as_slice()
         && let Some(pair) = repo_fork::Pair::from_flag(flag, "--grade-")
     {

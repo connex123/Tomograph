@@ -41,7 +41,7 @@ impl Revision {
         }
     }
 
-    fn failures(self) -> Value {
+    pub(super) fn failures(self) -> Value {
         let mut failures = json!({});
         if matches!(self, Self::Before | Self::Writer) {
             failures["shared_account_name"] = json!({"inserted":[1,1],"balance":400});

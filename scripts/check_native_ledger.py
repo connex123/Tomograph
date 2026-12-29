@@ -799,10 +799,10 @@ class Lifecycle:
                     and length <= item["bytes_read"] <= 16 * 1024 * 1024)
         return pin, sizes, files
 
-    def repo_grade(self, inventory):
+    def repo_grade(self, inventory, *, pending_removal=False):
         """Two separate clean Python boots must reference the same inspection handoff."""
         require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
-        require(self.restart is None and self.again is None)
+        require(self.restart in (None, 19) and self.again is None)
         handoff = None
         sources = []
         profiles = REPO_SOURCES
@@ -821,7 +821,12 @@ class Lifecycle:
             current = hex_value(result["handoff_sha256"], 64)
             require(handoff is None or current == handoff)
             handoff = current
-        if profiles is REPO_SOURCES:
+        if pending_removal or self.restart == 19:
+            # Only the original and full repair can reopen the right VM's
+            # removal. Both trials and the stop precede the pending dispatch.
+            require(tuple(profiles[d][0] for d in sources) == ("before", "after"))
+            require(all(rid.isascii() and " " not in rid for rid in self.used))
+        elif profiles is REPO_SOURCES:
             require(tuple(sources) in REPO_PAIRS)
         else:
             require(tuple(profiles[d][0] for d in sources) in MULTIFILE_PAIRS)
@@ -1069,7 +1074,8 @@ def private(path, directory=False):
         require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_size <= 16 << 20)
 
 
-def _verify(path, *, branch_prefix=False, seeded_endpoint=None, branch_endpoint=None, checkpoint_endpoint=None):
+def _verify(path, *, branch_prefix=False, seeded_endpoint=None, branch_endpoint=None,
+            checkpoint_endpoint=None, ledger_endpoint=None):
     private(path, directory=True)
     ledger, log = path / "native.sqlite", path / "lab.jsonl"
     private(ledger)
@@ -1077,12 +1083,15 @@ def _verify(path, *, branch_prefix=False, seeded_endpoint=None, branch_endpoint=
     with ledger.open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
         return _snapshot(path, log.read_bytes(), branch_prefix, seeded_endpoint=seeded_endpoint,
-                         branch_endpoint=branch_endpoint, checkpoint_endpoint=checkpoint_endpoint)[:3]
+                         branch_endpoint=branch_endpoint, checkpoint_endpoint=checkpoint_endpoint,
+                         ledger_endpoint=ledger_endpoint)[:3]
 
 
-def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, branch_endpoint=None, checkpoint_endpoint=None):
+def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, branch_endpoint=None,
+              checkpoint_endpoint=None, ledger_endpoint=None):
     ledger = path / "native.sqlite"
-    open_prefix = branch_prefix or seeded_endpoint is not None or checkpoint_endpoint is not None
+    open_prefix = branch_prefix or any(value is not None for value in
+                                       (seeded_endpoint, checkpoint_endpoint, ledger_endpoint))
     # Closed evidence must have been checkpointed. A killed writer may
     # still have committed events in the WAL, so its reader must use the
     # SQLite snapshot and validate the sidecars before opening it.
@@ -1104,7 +1113,10 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, 
         require(len(lines) <= 1024 and all(0 < len(line) <= 16384 for line in lines))
         events = [parse(line) for line in lines]
         pending_operation = None
-        if checkpoint_endpoint is not None:
+        if ledger_endpoint is not None:
+            require(len(lines) == 18)
+            pending_operation = 18
+        elif checkpoint_endpoint is not None:
             require(len(lines) == 10)
             pending_operation = 10
         elif seeded_endpoint is not None:
@@ -1115,7 +1127,7 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, 
             require(type(branch_endpoint) is str and branch_endpoint)
             pending_operation = len(lines)
         if seeded_endpoint is not None or pending_operation is not None:
-            policy_endpoint = checkpoint_endpoint or seeded_endpoint or branch_endpoint
+            policy_endpoint = ledger_endpoint or checkpoint_endpoint or seeded_endpoint or branch_endpoint
             require(len(raw) <= 32768)
             require(all(_canonical(event) == line for event, line in zip(events, lines, strict=True)))
             require(db.execute("SELECT policy FROM runs").fetchall()
@@ -1132,7 +1144,15 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, 
             db, lines, protocol, token, open_prefix=open_prefix,
             pending_operation=pending_operation)
     lifecycle = Lifecycle(protocol, restart, again, tuple(seq for seq, _ in writers[3:]))
-    if checkpoint_endpoint is not None:
+    if ledger_endpoint is not None:
+        require(writers == [(1, 1)] and generations == 1 and operations == 6)
+        lifecycle.exact("observed", "inventory", **inventory)
+        lifecycle.repo_grade(inventory, pending_removal=True)
+        right = lifecycle.machines["reporight"]
+        lifecycle.remove("stop", machine=right)
+        lifecycle.exact("intent", "remove_machine", machine=right)
+        require(lifecycle.index == len(protocol))
+    elif checkpoint_endpoint is not None:
         require(writers == [(1, 1)] and operations == 3)
         lifecycle.exact("observed", "inventory", **inventory)
         lifecycle.launch("parent")
@@ -1278,6 +1298,16 @@ def checkpoint_snapshot(path: Path, endpoint: str) -> tuple[list, int]:
         return rows, counts["generations"]
     except (OSError, sqlite3.Error, LookupError, ValueError, TypeError, RecursionError, OverflowError):
         raise ValueError("checkpoint prefix verification failed") from None
+
+
+def verify_ledger_pending(path: Path, endpoint: str) -> list:
+    """Verify the original two-file grader's outstanding right VM removal."""
+    try:
+        require(type(endpoint) is str and endpoint)
+        _, rows, _ = _verify(Path(path), ledger_endpoint=endpoint)
+        return rows
+    except (OSError, sqlite3.Error, LookupError, ValueError, TypeError, RecursionError, OverflowError):
+        raise ValueError("pending ledger removal verification failed") from None
 
 
 def seeded_cleanup_snapshot(path: Path, endpoint: str) -> tuple[list, int, list[tuple[int, int]]]:

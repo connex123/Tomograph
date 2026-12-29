@@ -237,7 +237,7 @@ pub(super) async fn inspect(path: &str, pin: &str, pair: Pair) -> Result<Value> 
     run(Mode::Inspect(super::worker::load(path, pin)?, pair)).await
 }
 
-fn handoff(raw: &[u8], pair: Pair) -> Result<String> {
+pub(super) fn handoff(raw: &[u8], pair: Pair) -> Result<String> {
     let [left, right] = pair.sources();
     let request: Value = serde_json::from_slice(raw).map_err(|_| "invalid repository handoff")?;
     let hash = request["handoff_sha256"]
@@ -257,7 +257,7 @@ fn handoff(raw: &[u8], pair: Pair) -> Result<String> {
     Ok(hash.into())
 }
 
-pub(super) async fn grade(pair: Pair) -> Result<Value> {
+pub(super) fn request() -> Result<Vec<u8>> {
     use std::io::Read;
     let mut raw = Vec::new();
     std::io::stdin()
@@ -265,7 +265,19 @@ pub(super) async fn grade(pair: Pair) -> Result<Value> {
         .take(513)
         .read_to_end(&mut raw)
         .map_err(|_| "repository request unavailable")?;
-    run(Mode::Grade(handoff(&raw, pair)?, pair)).await
+    Ok(raw)
+}
+
+pub(super) async fn grade(pair: Pair) -> Result<Value> {
+    run(Mode::Grade(handoff(&request()?, pair)?, pair)).await
+}
+
+pub(super) async fn interrupt_ledger() -> Result<Value> {
+    if !cfg!(feature = "fault-drills") {
+        return Err("ledger interruption requires fault-drills".into());
+    }
+    let pair = Pair::LedgerComplete;
+    drive(Mode::Grade(handoff(&request()?, pair)?, pair), true).await
 }
 
 async fn experiment(lab: &mut Lab, mode: Mode) -> Result<Value> {
@@ -349,6 +361,10 @@ async fn experiment(lab: &mut Lab, mode: Mode) -> Result<Value> {
 }
 
 pub(super) async fn run(mode: Mode) -> Result<Value> {
+    drive(mode, false).await
+}
+
+async fn drive(mode: Mode, interrupt: bool) -> Result<Value> {
     if !cfg!(feature = "virtax-021") {
         return Err("repository workload requires Virtax 0.1.21".into());
     }
@@ -356,6 +372,12 @@ pub(super) async fn run(mode: Mode) -> Result<Value> {
         .await
         .map_err(|_| "connection deadline")??;
     let outcome = timeout(Duration::from_secs(420), experiment(&mut lab, mode)).await;
+    if interrupt && matches!(outcome, Ok(Ok(_))) {
+        timeout(Duration::from_secs(240), lab.interrupt_ledger_removal())
+            .await
+            .map_err(|_| "ledger interruption deadline")??;
+        return Err("missed ledger interruption".into());
+    }
     timeout(Duration::from_secs(240), lab.cleanup())
         .await
         .map_err(|_| "repository cleanup deadline")??;

@@ -83,6 +83,7 @@ enum Mode {
     Resolved,
     TemplateCleanup(usize),
     SeededCleanup,
+    LedgerCleanup,
     InspectorRemoved,
     CapturePending,
     InspectorStopPending,
@@ -296,6 +297,19 @@ impl Native {
         .map(|(native, _)| native)
     }
 
+    /// The original ledger writer dispatched machine removal as operation 18.
+    /// Reopen only that first-generation prefix, never a resumed cleanup.
+    pub(super) fn open_ledger_cleanup(token: &str, log: &str) -> Result<Self> {
+        Self::load(
+            Path::new("native.sqlite"),
+            token,
+            &std::env::var("VIRTAX_API").map_err(failed)?,
+            Some(log),
+            Mode::LedgerCleanup,
+        )
+        .map(|(native, _)| native)
+    }
+
     /// Recovery stopped the right seeded grader and lost the removal reply.
     /// A newly fenced writer may only reconcile that original dispatch.
     pub fn open_seeded_cleanup(token: &str, log: &str) -> Result<Self> {
@@ -365,7 +379,8 @@ impl Native {
             next: 1,
             pending: BTreeMap::new(),
             poisoned: false,
-            needs_recovered_receipt: pending_retirement || mode == Mode::CapturePending,
+            needs_recovered_receipt: pending_retirement
+                || matches!(mode, Mode::CapturePending | Mode::LedgerCleanup),
             #[cfg(feature = "fault-drills")]
             interrupt_projection: None,
         };
@@ -486,6 +501,11 @@ impl Native {
                 let generations = vec![1; events.len()];
                 (events, generations)
             };
+            if mode == Mode::LedgerCleanup
+                && (events.len() != 18 || raw.len() > 32768 || ledger.run.generation() < 2)
+            {
+                return Err(ERROR.into());
+            }
             if mode == Mode::CapturePending {
                 // The hold and dispatch must both belong to the initial writer.
                 // Empty generations left by unsuccessful checks are harmless.
@@ -626,13 +646,14 @@ impl Native {
                 }
             }
             Mode::CapturePending
+            | Mode::LedgerCleanup
             | Mode::SeededCleanup
             | Mode::InspectorStopPending
             | Mode::InspectorRemovalPending
             | Mode::DiskRemovalPending => {
                 let (seq, prefix) = match mode {
                     Mode::CapturePending => (10, "capture/"),
-                    Mode::SeededCleanup => (18, "remove_machine/"),
+                    Mode::SeededCleanup | Mode::LedgerCleanup => (18, "remove_machine/"),
                     Mode::InspectorStopPending => (70, "stop/"),
                     Mode::InspectorRemovalPending => (72, "remove_machine/"),
                     _ => (ledger.next - 1, "remove_disk/"),
@@ -729,7 +750,7 @@ impl Native {
                     json!({"parent":parent,"point":point,"recovered":true,"inventory_reads":2})
                 }
                 71 => json!({"machine": d["machine"], "recovered": true, "stopped_reads": 2}),
-                73 => json!({"machine": d["machine"], "recovered": true, "absent_reads": 2}),
+                19 | 73 => json!({"machine": d["machine"], "recovered": true, "absent_reads": 2}),
                 75 | 77 | 79 => json!({"id": d["id"], "recovered": true, "absent_reads": 2}),
                 _ => return Err(ERROR.into()),
             };
@@ -1434,6 +1455,58 @@ mod tests {
         n.record(f, running).unwrap();
         n.record(f, event("observed", "grade_trial", "graderight"))
             .unwrap();
+    }
+
+    #[test]
+    fn ledger_cleanup_only_closes_original_dispatch_with_absence_proof() {
+        with_ledger(|mut n, f, db, log, id| {
+            seeded_prefix(&mut n, f);
+            let tail = template_tail(15);
+            for row in &tail[1..4] {
+                n.record(f, row.clone()).unwrap();
+            }
+            drop(n);
+            let raw = fs::read_to_string(log).unwrap();
+            let open = || Native::load(db, id, "endpoint", Some(&raw), Mode::LedgerCleanup);
+            assert!(Native::load(db, id, "other", Some(&raw), Mode::LedgerCleanup).is_err());
+            assert!(
+                Native::load(
+                    db,
+                    id,
+                    "endpoint",
+                    Some(&raw.replace("right", "left")),
+                    Mode::LedgerCleanup
+                )
+                .is_err()
+            );
+            let mut receipt = tail[4].clone();
+            receipt["details"]["recovered"] = json!(true);
+            receipt["details"]["absent_reads"] = json!(2);
+            for (key, value) in [
+                ("machine", json!("left")),
+                ("absent_reads", json!(1)),
+                ("recovered", json!(false)),
+            ] {
+                let (mut retry, _) = open().unwrap();
+                let mut wrong = receipt.clone();
+                wrong["details"][key] = value;
+                assert!(retry.record(f, wrong).is_err());
+            }
+            let (mut retry, _) = open().unwrap();
+            assert!(retry.pending_target("remove_machine", "right"));
+            assert_eq!(
+                retry.record(f, receipt).unwrap()["details"]["operation"],
+                18
+            );
+            let outbox = retry.db.events_after(&retry.run, 0).unwrap();
+            assert_eq!(outbox.len(), 6);
+            assert_eq!(outbox[4].operation, outbox[5].operation);
+            assert_eq!(outbox[4].generation, 1);
+            assert_eq!(outbox[5].generation, retry.run.generation());
+            assert!(retry.settled());
+            drop(retry);
+            assert!(open().is_err());
+        });
     }
 
     #[test]

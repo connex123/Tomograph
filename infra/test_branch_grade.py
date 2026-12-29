@@ -100,7 +100,10 @@ def protocol(rows, expected, restart=None, again=None, *more):
     pending = {}
     for i, raw in enumerate(rows, 1):
         if i == restart:
-            require(pending == ({10: ("capture", None)} if held else {}), "operation spans restart")
+            expected_pending = {10: ("capture", None)} if held else {}
+            if restart == 19 and len(rows) == 28 and rows[1]["details"].get("role") == "repoleft":
+                expected_pending = {18: ("remove_machine", None)}
+            require(pending == expected_pending, "operation spans restart")
             elapsed = 0
         if i in (again, *more):
             if restart == 69 and i-1 in ledger.INSPECTOR_RETIREMENT:
