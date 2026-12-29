@@ -125,6 +125,15 @@ def verify(directory, pin):
     return dict(sha256=pin, phases=[cut["phase"] for cut in cuts], recording=result)
 
 
+def published(baseline):
+    report = verify(op.ROOT/"active", "3ac7e9e876951d0e86c46b649c4bd3e9ec36b0ee067015c8ed8516e0d60e25d9")
+    for prior, recovered in zip(baseline["pairs"], report["recording"]["pairs"], strict=True):
+        op.require(prior["results"] == recovered["results"]
+                   and prior["handoff_sha256"] != recovered["handoff_sha256"],
+                   "expected matching grades from independent forks")
+    return report
+
+
 def drill(directory, **kwargs):
     # Dedicated, single-threaded supervisor adopts the orphaned Rust process.
     libc = ctypes.CDLL(None, use_errno=True)
