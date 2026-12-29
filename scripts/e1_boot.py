@@ -55,7 +55,9 @@ def repository(record, tokens):
     tokens.add(token)
     metrics = repeat.e1_meter.validate(record["meter"])
     require(0 < rows[-1]["elapsed_us"] <= metrics["elapsed_us"], "invalid repository timing")
-    return dict(strategy=REPO, driver_us=rows[-1]["elapsed_us"], **summary, **metrics)
+    point, = [e for e in rows if e["action"] == "point_ready"]
+    return dict(strategy=REPO, driver_us=rows[-1]["elapsed_us"],
+                preparation_us=point["elapsed_us"], **summary, **metrics)
 
 
 def check_boot(record, boot, pin, tokens, boots):
@@ -102,7 +104,22 @@ def replay(directory, pin=None):
             hashes.append(digest(record))
     actual = digest(dict(plan=plan_sha, boots=hashes))
     require(pin is None or actual == pin, "boot recording digest mismatch")
-    return dict(sha256=actual, plan_sha256=plan_sha, arms=arms)
+    return dict(sha256=actual, plan_sha256=plan_sha, arms=arms, comparisons=comparisons(arms))
+
+
+def comparisons(arms):
+    """Pair strategies within each boot. Pool raw totals before computing overall savings."""
+    results = {}
+    for metric in ("elapsed_us", "cpu_us"):
+        fresh, shared = [], []
+        for boot in (1, 2):
+            group = {a["strategy"]: a[metric] for a in arms if a["boot"] == boot}
+            fresh.append(group[scale.FRESH])
+            shared.append(group[scale.SIX])
+        require(min(fresh + shared) > 0, "missing measurements")
+        results[metric] = dict(by_boot_pct=[100*(a-b)/a for a, b in zip(fresh, shared)],
+                               combined_pct=100*(sum(fresh)-sum(shared))/sum(fresh))
+    return results
 
 
 def capture(directory, root, binary, pin, boot):

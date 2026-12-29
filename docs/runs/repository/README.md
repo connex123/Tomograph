@@ -62,3 +62,9 @@ The operator checked all 22 completed commands and compared the private SQLite r
 ### Limits of the four-machine run
 
 The test used a trusted subset of Tomograph with pinned historical verifier bytes and the driver revision's helpers. The cases ran inside the same guests that held the candidate files. The results do not establish independent disk inspection, separate clean grading, arbitrary code safety, process memory continuity or a speed advantage. The [held grading run](../branch-grade/held.md) tests separate properties on another workload. [Live reproduction instructions](../../../fixtures/repo-case/#run-the-same-cases-on-virtax) describe the required private lab.
+
+## Where did the inspected run spend time?
+
+Run `python3 scripts/repo_phases.py` to check the pinned [inspection and grading journals](inspected.json) and split their two driver clocks into phases. Preparation through parent capture took 9.424 seconds. Restoring the first pair took 0.134 seconds. The full fork driver recorded 16.907 seconds and the separate grading driver recorded 10.375 seconds. Their sum excludes handoff and external checks.
+
+Image imports took 16.088 seconds within those phases, including 7.069 seconds for the parent and 7.159 seconds for the first clean grader. These intervals overlap the phase totals. Reusing a prepared parent could avoid part of the setup cost across repeated candidates. Clean grading still needs an independent environment. This single recording cannot quantify the savings.

@@ -4,6 +4,8 @@ Tomograph records what changes when you fork a running Virtax machine. Follow a 
 
 **What does reuse save?** In [two sessions on one host](docs/runs/e1/scale/), six pairs of SQLite branches took 21.61 and 21.68 seconds with one shared parent. Preparing a new parent for each pair took 66.96 and 67.72 seconds. All 72 branch outcomes and 36 parent checks matched across both batch sizes. The three-pair comparison reproduced the [earlier result](docs/runs/e1/repeat/).
 
+**After a reboot** the [six-pair comparison](docs/runs/e1/boot/) still favored reuse in both execution orders. Across two boots, elapsed time fell 67.3% and host CPU fell 62.5%. The same lab reproduced the repository repair on each boot. The timing breakdown separates parent setup from the rest of the repair.
+
 ## Try the experiment offline
 
 On Linux with Rust and Python 3.10+, build once and choose a case. The first build may download locked dependencies. Review runs locally without AWS credentials or a Virtax host.

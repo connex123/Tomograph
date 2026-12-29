@@ -43,6 +43,15 @@ class FlagshipReview(unittest.TestCase):
                                                    zero_counters=["peak_memory_bytes"])])
         self.assertEqual(pilot["medians"]["tomograph"]["elapsed_us"], 10924107)
         self.assertEqual(pilot["paired_minus_serial_us"], [101228, -101206, -2935, -47745, -50160])
+        self.assertEqual(recorded["repository_phases"]["import_us"], 16087994)
+        boots = recorded["boots"]
+        self.assertEqual(sum(a["events"] for a in boots["arms"]), 1062)
+        self.assertEqual(sum(a["operations"] for a in boots["arms"]), 382)
+        repairs = [a for a in boots["arms"] if a["strategy"] == "repository-repair"]
+        self.assertEqual([(a["original"], a["repair"], a["tamper"]) for a in repairs],
+                         [(6, 8, "rejected")]*2)
+        self.assertEqual([round(p, 1) for p in boots["comparisons"]["elapsed_us"]["by_boot_pct"]],
+                         [67.7, 66.9])
         controls = recorded["repository_controls"]
         self.assertEqual((controls["events"], controls["masked"], controls["test_edit"]), (60, 7, "rejected"))
         self.assertEqual(local["repository"]["mask"]["failed"], {"partial_index": "accepted"})

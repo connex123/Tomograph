@@ -9,14 +9,17 @@ import audit_recordings
 import check_checkpoints
 import held_review
 import review_repo_fork
+import repo_phases
 import e1_summary
 import e1_phases
 import e1_series
 import e1_repeat
 import e1_scale
+import e1_boot
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
+BOOT_PIN = "c74c4316db2a7eec628debae11176da633f89c6553354014ca060e884e86ac18"
 PREFIX_PIN = "c855801a4154e83723fe7c30bb7ff73028b857f6fb4ea2ff54405ea0d57aa29a"
 
 
@@ -59,8 +62,10 @@ def review(case, batch):
     return dict(schema="tomo.review.v1", live_run=False,
                 recorded=dict(held=held, checkpoints=checkpoints, recovery=history,
                               repository=fork, inspected_repository=inspected,
+                              repository_phases=repo_phases.published(),
                               repository_controls=controls, e1=pilot, prefix=prefix, repeated=e1_repeat.published(),
-                              scale=e1_scale.replay(e1_scale.ROOT, e1_scale.PIN)),
+                              scale=e1_scale.replay(e1_scale.ROOT, e1_scale.PIN),
+                              boots=e1_boot.replay(ROOT/'docs/runs/e1/boot', BOOT_PIN)),
                 local=dict(repository=repo, batch=None if batch is None else local_batch(batch)))
 
 
@@ -106,6 +111,9 @@ def render(report):
         f"fresh graders confirmed original {inspected['clean_original']}/{inspected['cases']} "
         f"and repair {inspected['clean_repair']}/{inspected['cases']}",
     ])
+    phases = recorded["repository_phases"]
+    lines.append(f"  Image imports {phases['import_us']/1e6:.2f}s of {phases['driver_us']/1e6:.2f}s "
+                 "combined driver time   |   handoff excluded")
     controls = recorded["repository_controls"]
     lines.extend([
         "",
@@ -146,6 +154,16 @@ def render(report):
         metric = "elapsed" if row["metric"] == "elapsed_us" else "host CPU"
         lines.append(f"  {row['pairs']} pairs   {metric:<22}   {first:5.1f}%         {second:5.1f}%         "
                      f"{row['combined_pct']:5.1f}%")
+    boots = recorded["boots"]
+    lines.extend(["", "Recorded six-pair comparison   |   two Linux boots on one host"])
+    for arm in boots["arms"]:
+        if arm["strategy"] == e1_boot.REPO:
+            lines.append(f"  Boot {arm['boot']}   repair fork {arm['elapsed_us']/1e6:.2f}s   |   "
+                         f"parent ready at {arm['preparation_us']/1e6:.2f}s on driver clock   |   "
+                         f"{arm['original']}/{arm['cases']} to {arm['repair']}/{arm['cases']}")
+    changes = boots["comparisons"]
+    lines.append(f"  Six pairs with reuse   {changes['elapsed_us']['combined_pct']:.1f}% less elapsed   |   "
+                 f"{changes['cpu_us']['combined_pct']:.1f}% less host CPU")
     repo = report["local"]["repository"]
     lines.extend(["", f"Fresh local checks   {repo['path']}"])
     for name in ("before", "mask", "after", "checkout"):
