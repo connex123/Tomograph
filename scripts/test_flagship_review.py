@@ -27,6 +27,15 @@ class FlagshipReview(unittest.TestCase):
         self.assertEqual(recorded["held"]["challenge_replies_verified"], 0)
         self.assertEqual(len(recorded["checkpoints"]), 3)
         self.assertEqual(recorded["recovery"]["replies"], 256)
+        prefix = recorded["prefix"]["trials"]
+        self.assertEqual(len(prefix), 6)
+        self.assertEqual(sum(t["events"] for t in prefix), 254)
+        self.assertEqual(sum(t["operations"] for t in prefix), 88)
+        for size in (1000, 100000):
+            group = [t for t in prefix if t["rows"] == size]
+            self.assertEqual({t["strategy"] for t in group}, {"cold-replay", "disk-copy", "paired-restore"})
+            for key in ("A", "B"):
+                self.assertEqual(len({t["branches_sha256"][key] for t in group}), 1)
         pilot = recorded["e1"]
         self.assertEqual(pilot["coverage"]["incomplete_blocks"], [5])
         self.assertEqual(pilot["coverage"]["unclean_trials"], 0)

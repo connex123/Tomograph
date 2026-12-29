@@ -11,9 +11,11 @@ import held_review
 import review_repo_fork
 import e1_summary
 import e1_phases
+import e1_series
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
+PREFIX_PIN = "c855801a4154e83723fe7c30bb7ff73028b857f6fb4ea2ff54405ea0d57aa29a"
 
 
 def local_batch(n):
@@ -49,12 +51,13 @@ def review(case, batch):
         ROOT/"docs/runs/repository/controls.json", digest=review_repo_fork.CONTROLS_PIN)
     if fresh != repo or checked != repo:
         raise ValueError("local SQLite results changed between recordings")
+    prefix = e1_series.replay(ROOT/"docs/runs/e1/prefix", PREFIX_PIN)
     pilot = e1_summary.review()
     pilot["phases"] = e1_phases.summarize()
     return dict(schema="tomo.review.v1", live_run=False,
                 recorded=dict(held=held, checkpoints=checkpoints, recovery=history,
                               repository=fork, inspected_repository=inspected,
-                              repository_controls=controls, e1=pilot),
+                              repository_controls=controls, e1=pilot, prefix=prefix),
                 local=dict(repository=repo, batch=None if batch is None else local_batch(batch)))
 
 
@@ -119,6 +122,13 @@ def render(report):
         f"first boot {pilot['phases']['boot_us']/1e6:.3f}s   |   medians over 15 trials",
         "  Trial 14 had no measured memory increase. Block 5 excluded. Pilot only.",
     ])
+    prefix = recorded["prefix"]["trials"]
+    lines.extend(["", "Recorded prepared disk checks   |   one trial per configuration"])
+    for size in (1000, 100000):
+        times = {t["strategy"]: t["elapsed_us"]/1e6 for t in prefix if t["rows"] == size}
+        lines.append(f"  {size:,} postings   |   rebuild {times['cold-replay']:.3f}s   |   "
+                     f"disk copy {times['disk-copy']:.3f}s   |   paired restore {times['paired-restore']:.3f}s")
+    lines.append("  Both branch digests matched in every run. All four reused parents stayed unchanged.")
     repo = report["local"]["repository"]
     lines.extend(["", f"Fresh local checks   {repo['path']}"])
     for name in ("before", "mask", "after", "checkout"):
