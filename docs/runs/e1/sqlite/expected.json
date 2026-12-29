@@ -1,0 +1,1 @@
+{"branches":[{"failed":{"orphan_index":"UnboundLocalError","partial_index":"accepted"},"passed":6,"sha256":"32a37e70a3f5dfbd48f8eefbb717bfc1a553b783d78269f482724e5e651b9a87"},{"failed":{},"passed":8,"sha256":"e62ff530afb595adb727a5eb3b63d406e984de8ac0a9a55b91fdf2711ee1a169"}],"cases":8}

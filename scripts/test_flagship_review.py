@@ -27,6 +27,13 @@ class FlagshipReview(unittest.TestCase):
         self.assertEqual(recorded["held"]["challenge_replies_verified"], 0)
         self.assertEqual(len(recorded["checkpoints"]), 3)
         self.assertEqual(recorded["recovery"]["replies"], 256)
+        pilot = recorded["e1"]
+        self.assertEqual(pilot["coverage"]["incomplete_blocks"], [5])
+        self.assertEqual(pilot["coverage"]["unclean_trials"], 0)
+        self.assertEqual(pilot["failures"], [dict(trial=14, block=5, strategy="direct-virtax",
+                                                   zero_counters=["peak_memory_bytes"])])
+        self.assertEqual(pilot["medians"]["tomograph"]["elapsed_us"], 10924107)
+        self.assertEqual(pilot["paired_minus_serial_us"], [101228, -101206, -2935, -47745, -50160])
         controls = recorded["repository_controls"]
         self.assertEqual((controls["events"], controls["masked"], controls["test_edit"]), (60, 7, "rejected"))
         self.assertEqual(local["repository"]["mask"]["failed"], {"partial_index": "accepted"})
