@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 496" role="img" aria-labelledby="title desc">
+<title id="title">Same score, different ledger bugs</title>
+<desc id="desc">Each partial fix passes six cases. Only the combined repair passes all eight. Failed cells show the balance the grader observed in cents.</desc>
+<rect width="920" height="496" rx="12" fill="#f5f8fb"/>
+<g font-family="system-ui,sans-serif" fill="#163247" font-size="15">
+<text x="28" y="42" font-size="25" font-weight="650">Same score, different ledger bugs</text>
+<text x="892" y="41" text-anchor="end">SQLite   /   Clean VM grades</text>
+<text x="28" y="102" font-weight="650">Protected test</text>
+<text x="389" y="84" text-anchor="middle" font-weight="600">Original</text>
+<text x="389" y="106" text-anchor="middle">4/8</text>
+<text x="532" y="84" text-anchor="middle" font-weight="600">Writer only</text>
+<text x="532" y="106" text-anchor="middle">6/8</text>
+<text x="675" y="84" text-anchor="middle" font-weight="600">Reader only</text>
+<text x="675" y="106" text-anchor="middle">6/8</text>
+<text x="818" y="84" text-anchor="middle" font-weight="600">Both files</text>
+<text x="818" y="106" text-anchor="middle">8/8</text>
+<text x="28" y="145">Empty ledger</text>
+<rect x="322" y="123" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="389" y="145" text-anchor="middle" fill="#0b584d">Pass</text>
+<rect x="465" y="123" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="532" y="145" text-anchor="middle" fill="#0b584d">Pass</text>
+<rect x="608" y="123" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="675" y="145" text-anchor="middle" fill="#0b584d">Pass</text>
+<rect x="751" y="123" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="818" y="145" text-anchor="middle" fill="#0b584d">Pass</text>
+<text x="28" y="184">Signed amounts</text>
+<rect x="322" y="162" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="389" y="184" text-anchor="middle" fill="#0b584d">Pass</text>
+<rect x="465" y="162" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="532" y="184" text-anchor="middle" fill="#0b584d">Pass</text>
+<rect x="608" y="162" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="675" y="184" text-anchor="middle" fill="#0b584d">Pass</text>
+<rect x="751" y="162" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="818" y="184" text-anchor="middle" fill="#0b584d">Pass</text>
+<text x="28" y="223">Retry in the same ledger</text>
+<rect x="322" y="201" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="389" y="223" text-anchor="middle" fill="#0b584d">Pass</text>
+<rect x="465" y="201" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="532" y="223" text-anchor="middle" fill="#0b584d">Pass</text>
+<rect x="608" y="201" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="675" y="223" text-anchor="middle" fill="#0b584d">Pass</text>
+<rect x="751" y="201" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="818" y="223" text-anchor="middle" fill="#0b584d">Pass</text>
+<text x="28" y="262">Separate accounts</text>
+<rect x="322" y="240" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="389" y="262" text-anchor="middle" fill="#0b584d">Pass</text>
+<rect x="465" y="240" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="532" y="262" text-anchor="middle" fill="#0b584d">Pass</text>
+<rect x="608" y="240" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="675" y="262" text-anchor="middle" fill="#0b584d">Pass</text>
+<rect x="751" y="240" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="818" y="262" text-anchor="middle" fill="#0b584d">Pass</text>
+<text x="28" y="301">Same request ID across ledgers</text>
+<rect x="322" y="279" width="134" height="33" rx="5" fill="#ffdfca"/>
+<text x="389" y="301" text-anchor="middle" fill="#8a3417">Fail · 0¢</text>
+<rect x="465" y="279" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="532" y="301" text-anchor="middle" fill="#0b584d">Pass</text>
+<rect x="608" y="279" width="134" height="33" rx="5" fill="#ffdfca"/>
+<text x="675" y="301" text-anchor="middle" fill="#8a3417">Fail · 0¢</text>
+<rect x="751" y="279" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="818" y="301" text-anchor="middle" fill="#0b584d">Pass</text>
+<text x="28" y="340">Retry after switching ledgers</text>
+<rect x="322" y="318" width="134" height="33" rx="5" fill="#ffdfca"/>
+<text x="389" y="340" text-anchor="middle" fill="#8a3417">Fail · 0¢</text>
+<rect x="465" y="318" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="532" y="340" text-anchor="middle" fill="#0b584d">Pass</text>
+<rect x="608" y="318" width="134" height="33" rx="5" fill="#ffdfca"/>
+<text x="675" y="340" text-anchor="middle" fill="#8a3417">Fail · 0¢</text>
+<rect x="751" y="318" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="818" y="340" text-anchor="middle" fill="#0b584d">Pass</text>
+<text x="28" y="379">Account name in two ledgers</text>
+<rect x="322" y="357" width="134" height="33" rx="5" fill="#ffdfca"/>
+<text x="389" y="379" text-anchor="middle" fill="#8a3417">Fail · 400¢</text>
+<rect x="465" y="357" width="134" height="33" rx="5" fill="#ffdfca"/>
+<text x="532" y="379" text-anchor="middle" fill="#8a3417">Fail · 400¢</text>
+<rect x="608" y="357" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="675" y="379" text-anchor="middle" fill="#0b584d">Pass</text>
+<rect x="751" y="357" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="818" y="379" text-anchor="middle" fill="#0b584d">Pass</text>
+<text x="28" y="418">Missing ledger</text>
+<rect x="322" y="396" width="134" height="33" rx="5" fill="#ffdfca"/>
+<text x="389" y="418" text-anchor="middle" fill="#8a3417">Fail · 700¢</text>
+<rect x="465" y="396" width="134" height="33" rx="5" fill="#ffdfca"/>
+<text x="532" y="418" text-anchor="middle" fill="#8a3417">Fail · 700¢</text>
+<rect x="608" y="396" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="675" y="418" text-anchor="middle" fill="#0b584d">Pass</text>
+<rect x="751" y="396" width="134" height="33" rx="5" fill="#d9efe8"/>
+<text x="818" y="418" text-anchor="middle" fill="#0b584d">Pass</text>
+<text x="28" y="470">Failed cells show the observed balance. Tests check both posting counts and balances.</text>
+</g></svg>

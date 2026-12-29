@@ -89,6 +89,18 @@ class LivePair(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises((ValueError, RuntimeError)):
                 op.replay(self.out, None)
 
+    def test_published_ledger_and_case_chart(self):
+        import multifile_chart
+        import xml.etree.ElementTree as xml
+        report = op.published()
+        self.assertEqual(sum(pair["events"] for pair in report["pairs"]), 288)
+        self.assertEqual(sum(pair["operations"] for pair in report["pairs"]), 108)
+        self.assertEqual([pair["inspections"] for pair in report["pairs"]], [2, 2])
+        chart = multifile_chart.render()
+        xml.fromstring(chart)
+        self.assertEqual(chart.count("Fail ·"), 8)
+        self.assertEqual(chart, (op.ROOT/"grades.svg").read_text())
+
     def test_wrong_inspection_never_dispatches_grade_or_retries(self):
         self.substitute = True
         with self.assertRaisesRegex(RuntimeError, "guest disagrees"):

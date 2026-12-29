@@ -18,6 +18,7 @@ import e1_scale
 import e1_boot
 import e1_candidates
 import multifile_case
+import review_multifile
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -62,7 +63,7 @@ def review(case, batch):
     pilot = e1_summary.review()
     pilot["phases"] = e1_phases.summarize()
     return dict(schema="tomo.review.v1", live_run=False,
-                recorded=dict(held=held, checkpoints=checkpoints, recovery=history,
+                recorded=dict(multifile=review_multifile.published(), held=held, checkpoints=checkpoints, recovery=history,
                               repository=fork, inspected_repository=inspected,
                               repository_phases=repo_phases.published(),
                               candidates=e1_candidates.published(),
@@ -101,6 +102,15 @@ def render(report):
         f"{len(history['recordings'])} recovery drills",
         f"  The drills verified {history['events']:,} events and {history['replies']} public challenge replies.",
     ])
+    ledger = recorded["multifile"]
+    grades = {name: result for pair in ledger["pairs"] for name, result in pair["results"].items()}
+    lines.extend(["", "Recorded two-file ledger   |   two inspections per fork and four clean VM grades",
+                  "  " + "   |   ".join(f"{label} {grades[key]['passed']}/{ledger['cases']}"
+                      for key, label in (("before", "original"), ("writer_only", "writer only"),
+                                         ("reader_only", "reader only"), ("after", "both"))),
+                  f"  Writer only   missing ledger returned {grades['writer_only']['failed']['absent_ledger']['balance']} "
+                  "cents instead of 0",
+                  "  Reader only   a reused request ID dropped a valid debit in another ledger"])
     fork = recorded["repository"]
     lines.extend([
         "",
@@ -198,11 +208,9 @@ def render(report):
     for name, outcome in repo["before"]["failed"].items():
         lines.append(f"  Original failure   {name}   {outcome}")
     multi = report["local"]["multifile"]
-    lines.extend(["", "Local two-file SQLite fixture   |   synthetic, no VM",
-                  "  " + "   |   ".join(f"{label} {multi[key]['passed']}/{multi['cases']}"
-                      for key, label in (("before", "original"), ("writer_only", "writer only"),
-                                         ("reader_only", "reader only"), ("after", "both"))),
-                  "  The partial repairs fail different tests despite identical scores."])
+    if any(multi[key]["failed"] != grade["failed"] for key, grade in grades.items()):
+        raise ValueError("two-file regression changed during review")
+    lines.append("  Local SQLite replay matched all four clean grades, including the exact failures.")
     batch = report["local"]["batch"]
     if batch:
         original, _, repair = batch["jobs"]

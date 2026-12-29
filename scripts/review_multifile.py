@@ -13,6 +13,8 @@ import review_repo_fork as repo
 require = repo.require
 PAIRS = {"complete": ("before", "after"), "partials": ("writer_only", "reader_only")}
 SIDES = ("left", "right")
+ROOT = Path(__file__).resolve().parents[1]/"docs/runs/multifile"
+PIN = "50eef4efbd77901e716fd7a72592b945f68fd016bd579b03c0e158f614af9418"
 
 
 def plan(driver, scanner):
@@ -91,6 +93,10 @@ def replay(directory, pin):
     actual = digest(dict(plan=digest(frozen), recordings=hashes))
     require(pin is None or actual == pin, "ledger recording digest mismatch")
     return dict(sha256=actual, cases=local["cases"], pairs=pairs)
+
+
+def published():
+    return replay(ROOT, PIN)
 
 
 def capture(directory, root, binary, scanner, pin):

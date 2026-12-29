@@ -21,7 +21,7 @@ The [scanner](../../crates/inspector/src/bin/tomo-scan.rs) accepts `tomo-scan DE
 
 A successful report has scope `repo-pair-v1`, a `files` object keyed by both filenames with `sha256` and `bytes` for each, a shared `bytes_read` counter and `needs_recovery` set to false. The scanner measures bytes without running them. A well-formed report alone cannot authorize grading.
 
-Run `cargo test --locked -p tomo-inspector --bin tomo-scan` with e2fsprogs installed. Tests build real ext4 images at two block sizes, scan the complete repair snapshots and check the serialized report and rejection cases. They exercise the filesystem reader locally. Live grading still needs two independent scans per branch, agreement on the entire pair and a handoff binding the approved manifest and protected case digest to clean grading. Keep the protected cases outside the writable candidate tree.
+Run `cargo test --locked -p tomo-inspector --bin tomo-scan` with e2fsprogs installed. Tests build real ext4 images at two block sizes, scan the complete repair snapshots and check the serialized report and rejection cases. They exercise the filesystem reader locally. The [live qualification](../../docs/runs/multifile/) combined two independent scans per branch with a handoff binding the approved manifest and protected case digest to clean grading. Keep the protected cases outside the writable candidate tree.
 
 ## Run the inspected ledger profiles
 
