@@ -125,6 +125,12 @@ class RepositoryGuest(unittest.TestCase):
 
     def test_clean_graders_reproduce_only_the_approved_versions(self):
         right = shutil.copytree(self.stage, self.root/"fresh-right")
+        mask = shutil.copytree(self.stage, self.root/"fresh-mask")
+        result = self.guest("repomask", stage=mask)
+        self.assertEqual((result["passed"], result["failed"]), (7, {"partial_index": "accepted"}))
+        self.assertEqual((mask/"work/candidate.py").stat().st_size, 5407)
+        self.guest("repomask", stage=mask, reject=True)
+        self.guest("reporight", stage=mask, reject=True)
         self.assertEqual(self.guest("repoleft")["passed"], 6)
         self.assertEqual(self.guest("reporight", stage=right)["passed"], 8)
         self.guest("reporight", reject=True)

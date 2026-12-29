@@ -162,3 +162,18 @@ python3 scripts/e1_boot.py replay "$OUT" "$RECORDING_SHA256"
 Check the first boot file against its saved SHA-256 before launching the second. Use the second output digest for replay with plan.json and both boot files. Each attempt consumes its own slot. Preserve partial runs separately. A changed hash of the kernel boot UUID distinguishes boots without publishing the UUID. Replay verifies distinct recorded hashes and journal identities. It cannot attest to the host.
 
 Linux getrusage samples bracket each metered batch. SELF covers the Python operator including the host sampler. CHILDREN covers waited subprocesses including inventory CLI calls and driver processes. These counters overlap aggregate host CPU and exclude independently managed provider services. They do not attribute VM cost. Persistent disks and provider caches can survive reboot.
+
+## Comparing two repository candidates
+
+Use the [inspected lab procedure](../../fixtures/repo-case/) with a reviewed static scanner and a new private results directory. Save the plan digest before dispatch.
+
+```sh
+OUT=$LAB/candidates-01
+PLAN=$(python3 scripts/e1_candidates.py freeze "$OUT" --binary "$DRIVER" --scanner-pin "$SCANNER_SHA256")
+python3 scripts/e1_candidates.py live-disposable "$OUT" "$PLAN" --binary "$DRIVER" --root "$LAB" --scanner "$SCANNER"
+python3 scripts/e1_candidates.py replay "$OUT" "$RECORDING_SHA256"
+```
+
+Each block compares the same two fixed changes. The exception mask still accepts a seven-byte index. The repair passes all eight cases. Two fresh reviews pair each change with the original. A shared review restores the mask and repair from one Point, then checks that the parent retains both original failures. Every review includes an unapproved source control, two separate inspections of both captured disks and two clean VM grades. Graders reconstruct the pinned revisions and require their hashes to match the inspected bytes. Neither candidate supplies executable code to a clean grader.
+
+The first block runs fresh then shared. The second reverses the workflows and the order of fresh submissions. A shared review performs fewer baseline checks, inspection rounds and clean baseline grades. Compare complete workflow costs and report driver phases separately. Do not attribute the entire difference to the parent capture. Keep interrupted runs separate. Offline review requires plan.json, four arm files and the final recording digest.

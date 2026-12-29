@@ -42,7 +42,7 @@ fn checked(raw: &[u8], action: &str) -> Result<Value> {
             json!({"partial_index":"accepted","orphan_index":"UnboundLocalError"}),
         ),
         "repair" | "reporight" => (REPAIR, json!(8), json!({})),
-        "mask" => (MASK, json!(7), json!({"partial_index":"accepted"})),
+        "mask" | "repomask" => (MASK, json!(7), json!({"partial_index":"accepted"})),
         "test_edit" => (ORIGINAL, Value::Null, Value::Null),
         "tamper" => (TAMPER, Value::Null, Value::Null),
         _ => return Err("unknown repository action".into()),
@@ -129,19 +129,80 @@ pub(super) async fn benchmark(name: &str) -> Result<Value> {
     run(Mode::Benchmark(strategy)).await
 }
 
+// Keep the scan, fork and clean grader bound to the same ordered revisions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Source {
+    Original,
+    Mask,
+    Repair,
+}
+
+impl Source {
+    pub(super) fn identity(self) -> (&'static str, u64) {
+        match self {
+            Self::Original => (ORIGINAL, 5234),
+            Self::Mask => (MASK, 5407),
+            Self::Repair => (REPAIR, 5052),
+        }
+    }
+
+    fn trial(self) -> &'static str {
+        match self {
+            Self::Original => "baseline",
+            Self::Mask => "mask",
+            Self::Repair => "repair",
+        }
+    }
+
+    fn grade(self) -> &'static str {
+        match self {
+            Self::Original => "repoleft",
+            Self::Mask => "repomask",
+            Self::Repair => "reporight",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pair {
+    OriginalRepair,
+    OriginalMask,
+    MaskRepair,
+}
+
+impl Pair {
+    pub(super) fn from_flag(flag: &str, prefix: &str) -> Option<Self> {
+        match flag.strip_prefix(prefix)? {
+            "repo-fork" => Some(Self::OriginalRepair),
+            "mask-fork" => Some(Self::OriginalMask),
+            "candidates" => Some(Self::MaskRepair),
+            _ => None,
+        }
+    }
+
+    pub(super) fn sources(self) -> [Source; 2] {
+        match self {
+            Self::OriginalRepair => [Source::Original, Source::Repair],
+            Self::OriginalMask => [Source::Original, Source::Mask],
+            Self::MaskRepair => [Source::Mask, Source::Repair],
+        }
+    }
+}
+
 pub(super) enum Mode {
     Benchmark(Strategy),
     Baseline,
     Controls,
-    Inspect(Vec<u8>),
-    Grade(String),
+    Inspect(Vec<u8>, Pair),
+    Grade(String, Pair),
 }
 
-pub(super) async fn inspect(path: &str, pin: &str) -> Result<Value> {
-    run(Mode::Inspect(super::worker::load(path, pin)?)).await
+pub(super) async fn inspect(path: &str, pin: &str, pair: Pair) -> Result<Value> {
+    run(Mode::Inspect(super::worker::load(path, pin)?, pair)).await
 }
 
-fn handoff(raw: &[u8]) -> Result<String> {
+fn handoff(raw: &[u8], pair: Pair) -> Result<String> {
+    let [left, right] = pair.sources();
     let request: Value = serde_json::from_slice(raw).map_err(|_| "invalid repository handoff")?;
     let hash = request["handoff_sha256"]
         .as_str()
@@ -151,7 +212,7 @@ fn handoff(raw: &[u8]) -> Result<String> {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         || raw
-            != json!({"handoff_sha256":hash,"left":ORIGINAL,"right":REPAIR})
+            != json!({"handoff_sha256":hash,"left":left.identity().0,"right":right.identity().0})
                 .to_string()
                 .as_bytes()
     {
@@ -160,7 +221,7 @@ fn handoff(raw: &[u8]) -> Result<String> {
     Ok(hash.into())
 }
 
-pub(super) async fn grade() -> Result<Value> {
+pub(super) async fn grade(pair: Pair) -> Result<Value> {
     use std::io::Read;
     let mut raw = Vec::new();
     std::io::stdin()
@@ -168,7 +229,7 @@ pub(super) async fn grade() -> Result<Value> {
         .take(513)
         .read_to_end(&mut raw)
         .map_err(|_| "repository request unavailable")?;
-    run(Mode::Grade(handoff(&raw)?)).await
+    run(Mode::Grade(handoff(&raw, pair)?, pair)).await
 }
 
 async fn experiment(lab: &mut Lab, mode: Mode) -> Result<Value> {
@@ -211,11 +272,12 @@ async fn experiment(lab: &mut Lab, mode: Mode) -> Result<Value> {
             json!({"schema":"tomo.e1.repo.v1","strategy":strategy.name(),"trials":work.trials}),
         );
     }
-    if let Mode::Grade(digest) = mode {
+    if let Mode::Grade(digest, pair) = mode {
         work.handoff = Some(digest);
-        for role in ["repoleft", "reporight"] {
+        for (role, source) in ["repoleft", "reporight"].into_iter().zip(pair.sources()) {
             let machine = lab.repo_grader(role).await?;
-            work.trial(lab, &machine, role, role, input.clone()).await?;
+            work.trial(lab, &machine, role, source.grade(), input.clone())
+                .await?;
         }
         return Ok(json!({"schema":"tomo.repo-grade.v1","trials":work.trials}));
     }
@@ -224,19 +286,21 @@ async fn experiment(lab: &mut Lab, mode: Mode) -> Result<Value> {
     lab.capture(&parent).await?;
     let a = lab.child("A", true, "").await?;
     let b = lab.child("B", true, "").await?;
-    let (change, negative) = if matches!(mode, Mode::Controls) {
-        ("mask", "test_edit")
-    } else {
-        ("repair", "tamper")
+    let (pair, negative) = match &mode {
+        Mode::Controls => (Pair::OriginalMask, "test_edit"),
+        Mode::Inspect(_, pair) => (*pair, "tamper"),
+        Mode::Baseline => (Pair::OriginalRepair, "tamper"),
+        _ => return Err("unexpected repository mode".into()),
     };
-    work.trial(lab, &b, "b", change, vec![]).await?;
-    work.trial(lab, &a, "a", "baseline", vec![]).await?;
+    let [left, right] = pair.sources();
+    work.trial(lab, &b, "b", right.trial(), vec![]).await?;
+    work.trial(lab, &a, "a", left.trial(), vec![]).await?;
     work.trial(lab, &parent, "repo", "baseline", vec![]).await?;
     let d = lab.child("D", true, "").await?;
     work.trial(lab, &d, "d", negative, vec![]).await?;
     let mut result = json!({"schema":"tomo.repo-fork.v1","trials":work.trials});
-    if let Mode::Inspect(scanner) = mode {
-        result["inspections"] = super::repo_scan::inspect(lab, &a, &b, &scanner).await?;
+    if let Mode::Inspect(scanner, pair) = mode {
+        result["inspections"] = super::repo_scan::inspect(lab, &a, &b, &scanner, pair).await?;
     }
     Ok(result)
 }
@@ -263,9 +327,35 @@ mod tests {
     #[test]
     fn only_pinned_sources_admitted() {
         let mut request = json!({"handoff_sha256":"a".repeat(64),"left":ORIGINAL,"right":REPAIR});
-        assert!(handoff(request.to_string().as_bytes()).is_ok());
+        assert!(handoff(request.to_string().as_bytes(), Pair::OriginalRepair).is_ok());
         request["right"] = json!(TAMPER);
-        assert!(handoff(request.to_string().as_bytes()).is_err());
+        assert!(handoff(request.to_string().as_bytes(), Pair::OriginalRepair).is_err());
+    }
+
+    #[test]
+    fn candidate_handoff_cannot_swap_approved_sources_or_profiles() {
+        let profiles = [
+            ("repo-fork", Pair::OriginalRepair, ORIGINAL, REPAIR),
+            ("mask-fork", Pair::OriginalMask, ORIGINAL, MASK),
+            ("candidates", Pair::MaskRepair, MASK, REPAIR),
+        ];
+        for (name, profile, left, right) in profiles {
+            for prefix in ["--inspect-", "--grade-"] {
+                assert_eq!(
+                    Pair::from_flag(&format!("{prefix}{name}"), prefix),
+                    Some(profile)
+                );
+            }
+            let raw =
+                |a, b| json!({"handoff_sha256":"a".repeat(64),"left":a,"right":b}).to_string();
+            assert!(handoff(raw(right, left).as_bytes(), profile).is_err());
+            for (_, other, _, _) in profiles {
+                assert_eq!(
+                    handoff(raw(left, right).as_bytes(), other).is_ok(),
+                    profile == other
+                );
+            }
+        }
     }
 
     #[test]

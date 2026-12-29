@@ -28,6 +28,13 @@ REPO_MASK = "db8692d0f0dd40671001ea0c071cd459ceae76ba8f10d37ac1d88482bb67d392"
 REPO_EDIT = "c84aaaa62efcccbb30818d7de413de1ee0416a638505cf6a9e5e06621061ff1f"
 REPO_FAILURES = {"partial_index": "accepted", "orphan_index": "UnboundLocalError"}
 REPO_GRADERS = ("repoleft", "reporight")
+# Action, exact source bytes, passing cases and unresolved failures.
+REPO_SOURCES = {
+    REPO_ORIGINAL: ("baseline", 5234, 6, REPO_FAILURES),
+    REPO_MASK: ("mask", 5407, 7, {"partial_index": "accepted"}),
+    REPO_REPAIR: ("repair", 5052, 8, {}),
+}
+REPO_PAIRS = ((REPO_ORIGINAL, REPO_REPAIR), (REPO_ORIGINAL, REPO_MASK), (REPO_MASK, REPO_REPAIR))
 PREFIX_PAIRS = {"paired-restore": 1, "repeat-restore": 3, "repeat-six": 6}
 
 # SHA-256 of ordered posting tuples, pinned independently of the guest report.
@@ -694,7 +701,7 @@ class Lifecycle:
             self.exact("observed", "grade_aborted", cut=abort)
 
     def repo_fork(self, inventory):
-        """The repair and symptom-only patch require different, paired negative controls."""
+        """Allow a masked source only with its control or a complete two-scan inspection."""
         require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
         require(self.restart is None and self.again is None)
         changed = "bc9effdcc101725cd2b19bbd77cd0a2151ed2aa828286776eaa8c084fec4561c"
@@ -710,33 +717,35 @@ class Lifecycle:
         self.capture("repo")
         self.launch("a")
         self.launch("b")
-        controls = self.events[self.index]["details"].get("action") == "mask"
-        if controls:
-            trial("b", "mask", REPO_MASK, 7, {"partial_index": "accepted"})
-        else:
-            trial("b", "repair", REPO_REPAIR, 8, {})
-        trial("a", "baseline", REPO_ORIGINAL, 6, REPO_FAILURES)
+        # The driver dispatches B before A. Bind both scans to these exact trials.
+        right = self.events[self.index]["details"].get("source_sha256")
+        left = self.events[self.index+1]["details"].get("source_sha256")
+        require((left, right) in REPO_PAIRS)
+        for role, digest in (("b", right), ("a", left)):
+            action, _, passed, failed = REPO_SOURCES[digest]
+            trial(role, action, digest, passed, failed)
         trial("repo", "baseline", REPO_ORIGINAL, 6, REPO_FAILURES)
         self.launch("d")
-        if controls:
+        if right == REPO_MASK and self.events[self.index]["details"].get("action") == "test_edit":
             trial("d", "test_edit", REPO_ORIGINAL, None, None, test_sha256=REPO_EDIT)
             return  # This schedule permits only the standard teardown after D.
         trial("d", "tamper", changed, None, None)
-        if self.next_is("capture"):
-            # The original Point also contains the unchanged source. Its
-            # frozen boot must never stand in for A's post-trial capture.
-            self.capture("a")
-            first_frozen = self.frozen
-            self.capture("b")
-            self.inspector(first_frozen, "")
-            first = self.repo_scan(1)
-            self.inspector(first_frozen, "2")
-            require(self.repo_scan(2) == first)
+        if not self.next_is("capture"):
+            require((left, right) == (REPO_ORIGINAL, REPO_REPAIR))
+            return
+        # The original Point must never stand in for A's post-trial capture.
+        self.capture("a")
+        first_frozen = self.frozen
+        self.capture("b")
+        self.inspector(first_frozen, "")
+        first = self.repo_scan(1, left, right)
+        self.inspector(first_frozen, "2")
+        require(self.repo_scan(2, left, right) == first)
 
-    def repo_scan(self, number):
+    def repo_scan(self, number, left, right):
         pin, sizes, files = self.scan_report(number)
-        for side, digest, length, size in (("left", REPO_ORIGINAL, 5234, sizes[1]),
-                                            ("right", REPO_REPAIR, 5052, sizes[2])):
+        for side, digest, size in (("left", left, sizes[1]), ("right", right, sizes[2])):
+            length = REPO_SOURCES[digest][1]
             item = files[side]
             require(type(item) is dict and set(item) == {
                 "scope", "source_sha256", "source_bytes", "bytes_read", "needs_recovery"})
@@ -751,16 +760,21 @@ class Lifecycle:
         require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
         require(self.restart is None and self.again is None)
         handoff = None
-        for role, digest, passed, failed in (("repoleft", REPO_ORIGINAL, 6, REPO_FAILURES),
-                                             ("reporight", REPO_REPAIR, 8, {})):
+        sources = []
+        for role in REPO_GRADERS:
             self.disk(role, GRADE_IMAGE)
             self.start_machine(role)
+            digest = hex_value(self.events[self.index]["details"].get("source_sha256"), 64)
+            require(digest in REPO_SOURCES)
+            sources.append(digest)
+            _, _, passed, failed = REPO_SOURCES[digest]
             result = self.take("observed", "repo_grade", role=role, machine=self.machines[role],
                                source_sha256=digest, passed=passed, failed=failed)
             require(set(result) == {"handoff_sha256"})
             current = hex_value(result["handoff_sha256"], 64)
             require(handoff is None or current == handoff)
             handoff = current
+        require(tuple(sources) in REPO_PAIRS)
 
     def e1(self, inventory):
         """Match the strategy declaration to actual setup and sibling dispatches."""

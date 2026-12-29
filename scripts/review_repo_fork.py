@@ -38,19 +38,28 @@ GRADE = dict(events=28, operations=10, generations=1, machines=2, disks=2, point
 COUNTS = dict(events=60, operations=22, generations=1, machines=4, disks=4, points=1)
 
 
+# Each mode fixes the versions on A and B and the matched pair of driver flags.
+VERSIONS = {"repair": ("before", "after"), "mask": ("before", "mask"), "shared": ("mask", "after")}
+COMMANDS = {"repair": "repo-fork", "mask": "mask-fork", "shared": "candidates"}
+
+
 def trials(rows, action="repo_trial"):
     return [{k: v for k, v in trial.items() if k != "machine"}
             for trial in branch.details(rows, action)]
 
 
-def summarize(rows, counts=COUNTS, *, controls=False):
+def summarize(rows, counts=COUNTS, *, controls=False, mode="repair"):
     """Require the exact lifecycle, then check answers against local execution."""
+    require(mode in VERSIONS and (mode == "repair" or (counts == INSPECTED and not controls)),
+            "candidate modes require inspected grading")
     branch.protocol(rows, counts)
     local = repo_case.run()
     observed = trials(rows)
-    candidate = "mask" if controls else "after"
-    require(observed[1]["action"] == ("mask" if controls else "repair"), "wrong fork experiment")
-    for trial, version in zip(observed, ("before", candidate, "before", "before", None), strict=True):
+    # B runs first. A is a competing patch in shared mode and a baseline otherwise.
+    left, right = VERSIONS["mask" if controls else mode]
+    require(observed[1]["action"] == ("mask" if right == "mask" else "repair")
+            and observed[2]["action"] == ("mask" if left == "mask" else "baseline"), "wrong fork experiment")
+    for trial, version in zip(observed, ("before", right, left, "before", None), strict=True):
         if version is None:
             require(trial["action"] == ("test_edit" if controls else "tamper")
                     and trial["passed"] is None and trial["failed"] is None,
@@ -65,11 +74,17 @@ def summarize(rows, counts=COUNTS, *, controls=False):
                     "guest results differ from local regression")
     summary = dict(**counts, cases=local["cases"], original=observed[0]["passed"],
                    before_revision=local["before"]["revision"])
+    if mode != "repair":
+        summary["mode"] = mode
+    if "mask" in (left, right):
+        mask = observed[1 if right == "mask" else 2]
+        summary.update(masked=mask["passed"], mask_sha256=mask["source_sha256"])
+    if right == "after":
+        summary.update(repair=observed[1]["passed"], after_revision=local["after"]["revision"])
     if controls:
-        summary.update(masked=observed[1]["passed"], mask_sha256=observed[1]["source_sha256"],
-                       test_edit="rejected", test_sha256=observed[-1]["test_sha256"])
+        summary.update(test_edit="rejected", test_sha256=observed[-1]["test_sha256"])
     else:
-        summary.update(repair=observed[1]["passed"], tamper="rejected", after_revision=local["after"]["revision"])
+        summary["tamper"] = "rejected"
     return summary, local
 
 
@@ -95,15 +110,15 @@ def collect(work, *, controls=False):
     return dict(schema=CONTROLS if controls else SCHEMA, rows=public, summary=summary)
 
 
-def admit(rows, scanner_pin):
+def admit(rows, scanner_pin, *, mode="repair"):
     """Only matching, independently verified scans may authorize a grade."""
-    summary, local = summarize(rows, INSPECTED)
+    summary, local = summarize(rows, INSPECTED, mode=mode)
     scans = branch.details(rows, "file_check")
     first, second = scans
     pin = ledger.hex_value(first["scanner_sha256"], 64)
     require(second["scanner_sha256"] == pin and scanner_pin in (None, pin), "wrong scanner")
     request = dict(handoff_sha256=live._digest(compact(rows)))
-    for side, version in (("left", "before"), ("right", "after")):
+    for side, version in zip(("left", "right"), VERSIONS[mode], strict=True):
         digest = local[version]["sha256"]
         require(all(scan["files"][side]["source_sha256"] == digest for scan in scans),
                 "inspected source mismatch")
@@ -112,12 +127,12 @@ def admit(rows, scanner_pin):
     return request, summary, local
 
 
-def verify_grade(rows, grade, scanner_pin=None):
-    request, summary, local = admit(rows, scanner_pin)
+def verify_grade(rows, grade, scanner_pin=None, *, mode="repair"):
+    request, summary, local = admit(rows, scanner_pin, mode=mode)
     token = branch.protocol(grade, GRADE)
     require(token != rows[0]["details"]["run_token"], "reused fork identity")
     clean = trials(grade, "repo_grade")
-    for result, side, version in zip(clean, ("left", "right"), ("before", "after"), strict=True):
+    for result, side, version in zip(clean, ("left", "right"), VERSIONS[mode], strict=True):
         expected = dict(role="repo"+side, handoff_sha256=request["handoff_sha256"],
                         source_sha256=request[side], passed=local[version]["passed"],
                         failed=local[version]["failed"])
@@ -125,11 +140,15 @@ def verify_grade(rows, grade, scanner_pin=None):
     summary["generations_per_journal"] = summary.pop("generations")
     for key in ("events", "operations", "machines", "disks", "points"):
         summary[key] += GRADE[key]
-    summary.update(grade_events=len(grade), clean_original=clean[0]["passed"], clean_repair=clean[1]["passed"])
+    summary["grade_events"] = len(grade)
+    if mode == "repair":
+        summary.update(clean_original=clean[0]["passed"], clean_repair=clean[1]["passed"])
+    else:
+        summary.update(clean_left=clean[0]["passed"], clean_right=clean[1]["passed"])
     return summary, local
 
 
-def compare(path, *, digest=None, scanner_pin=None):
+def compare(path, *, digest=None, scanner_pin=None, mode="repair"):
     raw = read_file(path, 2 << 20)
     if digest is not None:
         require(hashlib.sha256(raw).hexdigest() == digest, "repository recording digest mismatch")
@@ -138,38 +157,41 @@ def compare(path, *, digest=None, scanner_pin=None):
     require(type(bundle) is dict and type(bundle.get("rows")) is list, "invalid recording")
     if bundle.get("schema") == GRADED:
         require(set(bundle) == fields | {"grade"} and type(bundle["grade"]) is list, "missing clean grade")
-        summary, local = verify_grade(bundle["rows"], bundle["grade"], scanner_pin)
+        summary, local = verify_grade(bundle["rows"], bundle["grade"], scanner_pin, mode=mode)
     else:
         require(set(bundle) == fields and bundle["schema"] in (SCHEMA, CONTROLS)
-                and scanner_pin is None, "invalid recording")
+                and scanner_pin is None and mode == "repair", "invalid recording")
         summary, local = summarize(bundle["rows"], controls=bundle["schema"] == CONTROLS)
     require(compact(bundle["summary"]) == compact(summary), "invalid recording summary")
     return summary, local
 
 
-def replay(path, *, digest=None, scanner_pin=None):
-    summary, _ = compare(path, digest=digest, scanner_pin=scanner_pin)
+def replay(path, *, digest=None, scanner_pin=None, mode="repair"):
+    summary, _ = compare(path, digest=digest, scanner_pin=scanner_pin, mode=mode)
     return summary
 
 
-def inspected_capture(root, lock, env, binary, work, scanner, pin):
-    live.execute(root, lock, env, [binary, "--inspect-repo-fork", scanner, pin], work=work)
+def inspected_capture(root, lock, env, binary, work, scanner, pin, *, mode="repair"):
+    command = COMMANDS[mode]
+    live.execute(root, lock, env, [binary, "--inspect-" + command, scanner, pin], work=work)
     rows = public_journal(work, INSPECTED)
-    request, _, _ = admit(rows, pin)
+    request, _, _ = admit(rows, pin, mode=mode)
     payload = compact(request)
     require(live.publish(work, "request.json", payload), "duplicate grading request")
     grading = work/"grade"
     grading.mkdir(mode=0o700)
     # Each call independently requires empty lab inventories before and after execution.
-    live.execute(root, lock, env, [binary, "--grade-repo-fork"], payload, work=grading)
+    live.execute(root, lock, env, [binary, "--grade-" + command], payload, work=grading)
     grade = public_journal(grading, GRADE)
     require(compact(public_journal(work, INSPECTED)) == compact(rows)
             and live._read_job(work/"request.json") == payload, "inspection changed during grading")
-    summary, _ = verify_grade(rows, grade, pin)
+    summary, _ = verify_grade(rows, grade, pin, mode=mode)
     return dict(schema=GRADED, rows=rows, grade=grade, summary=summary)
 
 
-def capture(root, binary, scanner=None, scanner_pin=None, *, controls=False):
+def capture(root, binary, scanner=None, scanner_pin=None, *, controls=False, mode="repair"):
+    require(mode in VERSIONS and (mode == "repair" or scanner is not None),
+            "candidate modes require inspected grading")
     require(not controls or scanner is None, "controls must run separately from inspected grading")
     root, binary = root.resolve(strict=True), binary.resolve(strict=True)
     ledger.private(root, directory=True)
@@ -195,7 +217,7 @@ def capture(root, binary, scanner=None, scanner_pin=None, *, controls=False):
             live.execute(root, lock, env, [binary, flag], work=work)
             bundle = collect(work, controls=controls)
         else:
-            bundle = inspected_capture(root, lock, env, binary, work, scanner, scanner_pin)
+            bundle = inspected_capture(root, lock, env, binary, work, scanner, scanner_pin, mode=mode)
         require(live.publish(work, "bundle.json", live._encode(bundle)), "duplicate publication")
         return bundle
 
@@ -210,7 +232,11 @@ def main():
     parser.add_argument("--scanner-sha256", help="trusted scanner digest, also accepted for inspected replay")
     parser.add_argument("--controls", action="store_true",
                         help="run the exception mask and protected-test edit in a separate fork")
+    parser.add_argument("--mode", choices=VERSIONS, default="repair",
+                        help="inspected source pair: original/repair, original/mask or shared mask/repair")
     args = parser.parse_args()
+    if args.mode != "repair" and (args.controls or (args.live_disposable and not args.scanner)):
+        parser.error("mask and shared modes require inspected grading")
     if args.controls and (args.replay or args.scanner or args.scanner_sha256 is not None):
         parser.error("--controls requires a live run without scanner options")
     if args.replay and args.scanner:
@@ -221,8 +247,9 @@ def main():
         parser.error("--root is required only for live recording")
     os.umask(0o077)
     try:
-        result = (replay(args.replay, scanner_pin=args.scanner_sha256) if args.replay else
-                  capture(args.root, args.live_disposable, args.scanner, args.scanner_sha256, controls=args.controls))
+        result = (replay(args.replay, scanner_pin=args.scanner_sha256, mode=args.mode) if args.replay else
+                  capture(args.root, args.live_disposable, args.scanner, args.scanner_sha256,
+                          controls=args.controls, mode=args.mode))
         print(compact(result).decode())
     except (OSError, LookupError, ValueError, TypeError, RuntimeError, OverflowError,
             sqlite3.Error, subprocess.SubprocessError) as exc:

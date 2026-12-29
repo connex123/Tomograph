@@ -1,4 +1,5 @@
 //! Compare independent, unmounted copies of the two final repository disks.
+use super::repo_fork::{Pair, Source};
 use super::{Lab, Result, attachment, exec, file_probe, worker};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,12 +27,8 @@ struct Scan {
     needs_recovery: bool,
 }
 
-fn verify(raw: &[u8], side: &str) -> Result<Value> {
-    let (hash, size) = match side {
-        "left" => (super::repo_fork::ORIGINAL, 5234),
-        "right" => (super::repo_fork::REPAIR, 5052),
-        _ => return Err("invalid repository side".into()),
-    };
+fn verify(raw: &[u8], source: Source) -> Result<Value> {
+    let (hash, size) = source.identity();
     let file: Scan =
         serde_json::from_slice(raw).map_err(|_| "invalid repository scanner report")?;
     if file.scope != "repo-v1"
@@ -45,12 +42,12 @@ fn verify(raw: &[u8], side: &str) -> Result<Value> {
     serde_json::from_slice(raw).map_err(|_| "invalid repository report".into())
 }
 
-async fn scan(lab: &mut Lab, id: &str, scanner: &[u8], round: u8) -> Result<Value> {
+async fn scan(lab: &mut Lab, id: &str, scanner: &[u8], round: u8, pair: Pair) -> Result<Value> {
     file_probe::check_lineage(&lab.trace, id, round, true)?;
     worker::install(lab, id, scanner.to_vec()).await?;
     let before = attachment::sample(lab, id).await?;
     let mut files = json!({});
-    for side in ["left", "right"] {
+    for (side, source) in ["left", "right"].into_iter().zip(pair.sources()) {
         let device = before[side]["device"].as_str().ok_or("missing disk")?;
         let size = before[side]["bytes"]
             .as_u64()
@@ -65,7 +62,7 @@ async fn scan(lab: &mut Lab, id: &str, scanner: &[u8], round: u8) -> Result<Valu
         )
         .await
         .map_err(|e| format!("repository scanner {round} {side}: {e}"))?;
-        files[side] = verify(&raw, side)?;
+        files[side] = verify(&raw, source)?;
     }
     let after = attachment::sample(lab, id).await?;
     let report = attachment::report(lab, [before, after])?;
@@ -75,7 +72,13 @@ async fn scan(lab: &mut Lab, id: &str, scanner: &[u8], round: u8) -> Result<Valu
     Ok(details)
 }
 
-pub(super) async fn inspect(lab: &mut Lab, a: &str, b: &str, scanner: &[u8]) -> Result<Value> {
+pub(super) async fn inspect(
+    lab: &mut Lab,
+    a: &str,
+    b: &str,
+    scanner: &[u8],
+    pair: Pair,
+) -> Result<Value> {
     for (role, id) in [("a", a), ("b", b)] {
         let cmd = Exec::new(["/usr/local/bin/python3", "-I", "-S", "-B", "-c", QUIESCE]);
         if exec(&lab.client, id, cmd, vec![])
@@ -88,9 +91,9 @@ pub(super) async fn inspect(lab: &mut Lab, a: &str, b: &str, scanner: &[u8]) -> 
         lab.capture_repo_child(id, role).await?;
     }
     let first = lab.inspector().await?;
-    let left = scan(lab, &first, scanner, 1).await?;
+    let left = scan(lab, &first, scanner, 1, pair).await?;
     let second = lab.reinspect().await?;
-    let right = scan(lab, &second, scanner, 2).await?;
+    let right = scan(lab, &second, scanner, 2, pair).await?;
     if left["files"] != right["files"] {
         return Err("repository scans disagree".into());
     }
@@ -101,11 +104,19 @@ pub(super) async fn inspect(lab: &mut Lab, a: &str, b: &str, scanner: &[u8]) -> 
 fn bind_digest_to_slot_and_require_clean_disk() {
     let mut file = json!({"scope":"repo-v1","source_sha256":super::repo_fork::ORIGINAL,"source_bytes":5234,"bytes_read":8000,"needs_recovery":false});
     let check = |f: &Value, s| verify(f.to_string().as_bytes(), s);
-    assert!(check(&file, "left").is_ok());
-    assert!(check(&file, "right").is_err());
+    assert!(check(&file, Source::Original).is_ok());
+    assert!(check(&file, Source::Repair).is_err());
+    assert!(check(&file, Source::Mask).is_err());
+    let mut mask = file.clone();
+    mask["source_sha256"] = json!(Source::Mask.identity().0);
+    assert!(check(&mask, Source::Mask).is_err());
+    mask["source_bytes"] = json!(5407);
+    assert!(check(&mask, Source::Mask).is_ok());
+    assert!(check(&mask, Source::Original).is_err());
+    assert!(check(&mask, Source::Repair).is_err());
     file["needs_recovery"] = json!(true);
-    assert!(check(&file, "left").is_err());
+    assert!(check(&file, Source::Original).is_err());
     file["needs_recovery"] = json!(false);
     file["bytes_read"] = json!(0);
-    assert!(check(&file, "left").is_err());
+    assert!(check(&file, Source::Original).is_err());
 }

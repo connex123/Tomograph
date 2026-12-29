@@ -34,7 +34,7 @@ def trace(mode="continuity", reverse=False):
     return rows
 
 
-def repo_fork(*, controls=False):
+def repo_fork(*, controls=False, left="baseline", right="repair"):
     base = trace()
     rows = [base[0]]
 
@@ -77,8 +77,8 @@ def repo_fork(*, controls=False):
     log("observed", "point_ready", point="origin", frozen_boot="frozen")
     launch("a")
     launch("b")
-    trial("b", "mask" if controls else "repair")
-    trial("a", "baseline")
+    trial("b", "mask" if controls else right)
+    trial("a", left)
     trial("repo", "baseline")
     launch("d")
     trial("d", "test_edit" if controls else "tamper")
@@ -177,8 +177,9 @@ def prefix(strategy, rows, reverse=False):
     return events
 
 
-def repo_inspected():
-    fork, scans = repo_fork(), file_inspection()
+def repo_inspected(left="baseline", right="repair"):
+    fork, scans = repo_fork(left=left, right=right), file_inspection()
+    lengths = {"baseline": 5234, "mask": 5407, "repair": 5052}
     for index, role in ((7, "a"), (10, "b")):
         for row in scans[index:index+2]:
             row["details"]["parent"] = "vm-" + role
@@ -189,7 +190,7 @@ def repo_inspected():
         d["attachment"]["expected_copy_bytes"] = [16384, 16384]
         for sample in d["attachment"]["readings"]:
             sample["left"]["bytes"] = sample["right"]["bytes"] = 16384
-        for side, index, size in (("left", 24, 5234), ("right", 23, 5052)):
+        for side, index, size in (("left", 24, lengths[left]), ("right", 23, lengths[right])):
             d["files"][side] = dict(scope="repo-v1", source_bytes=size, bytes_read=8192,
                                     source_sha256=fork[index]["details"]["source_sha256"],
                                     needs_recovery=False)
@@ -199,8 +200,8 @@ def repo_inspected():
             + fork[49:57] + scans[65:69] + fork[57:])
 
 
-def repo_graded(handoff):
-    rows, fork = grade_inspection(), repo_fork()
+def repo_graded(handoff, left="baseline", right="repair"):
+    rows, fork = grade_inspection(), repo_fork(left=left, right=right)
     for row in rows:
         d = row["details"]
         if "role" in d:
@@ -901,6 +902,36 @@ class Ledger(unittest.TestCase):
         rows[64]["details"]["attachment"]["readings"][1]["right"]["writes"] = 1
         self.write(rows)
         self.reject()
+
+    def test_repo_candidate_pair_allowlist(self):
+        for left in ("baseline", "mask", "repair"):
+            for right in ("baseline", "mask", "repair"):
+                allowed = (left, right) in (("baseline", "repair"), ("baseline", "mask"), ("mask", "repair"))
+                for rows, count in ((repo_inspected(left, right), 116), (repo_graded("ef"*32, left, right), 28)):
+                    with self.subTest(left=left, right=right, count=count):
+                        self.write(rows)
+                        if allowed:
+                            self.assertEqual(verify(self.path)["events"], count)
+                        else:
+                            self.reject()
+
+    def test_repo_mask_requires_correct_side_outcomes_and_both_scans(self):
+        for left, right, side, trial, grade in (("baseline", "mask", "right", 23, 14),
+                                               ("mask", "repair", "left", 24, 7)):
+            with self.subTest(side=side):
+                self.write(repo_fork(left=left, right=right))
+                self.reject()
+                for rows, index in ((repo_inspected(left, right), trial), (repo_graded("ef"*32, left, right), grade)):
+                    rows[index]["details"].update(passed=8, failed={})
+                    self.write(rows)
+                    self.reject()
+                for fields in (dict(source_bytes=5406), dict(source_bytes=5407.0), dict(bytes_read=5406),
+                               dict(source_sha256=repo_fork()[23]["details"]["source_sha256"])):
+                    rows = repo_inspected(left, right)
+                    for i in (51, 64):
+                        rows[i]["details"]["files"][side].update(fields)
+                    self.write(rows)
+                    self.reject()
 
     def test_repo_grades_require_two_fresh_boots_with_one_handoff(self):
         rows = repo_graded("ef"*32)

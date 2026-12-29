@@ -223,11 +223,13 @@ async fn main() -> ExitCode {
     } else if args == ["--live-repo-fork"] {
         repo_fork::run(repo_fork::Mode::Baseline).await
     } else if let [flag, path, pin] = args.as_slice()
-        && flag == "--inspect-repo-fork"
+        && let Some(pair) = repo_fork::Pair::from_flag(flag, "--inspect-")
     {
-        repo_fork::inspect(path, pin).await
-    } else if args == ["--grade-repo-fork"] {
-        repo_fork::grade().await
+        repo_fork::inspect(path, pin, pair).await
+    } else if let [flag] = args.as_slice()
+        && let Some(pair) = repo_fork::Pair::from_flag(flag, "--grade-")
+    {
+        repo_fork::grade(pair).await
     } else if let [flag, worker, pin, scanner, scan_pin] = args.as_slice()
         && let Some((mode, tamper)) = branch::mode(flag)
     {
