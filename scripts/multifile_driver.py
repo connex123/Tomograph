@@ -47,6 +47,16 @@ def replay(directory, pin):
     return dict(sha256=actual, pair=pair, pending=18, receipt=19, generations=2)
 
 
+def published(baseline):
+    report = replay(op.ROOT/"driver", "c562b554eecd4275d0f30dcb23632e2f92559ba6f930cf1af03d65eb07f374bf")
+    prior = next(pair for pair in baseline["pairs"] if pair["mode"] == "complete")
+    recovered = report["pair"]
+    require(prior["results"] == recovered["results"]
+            and prior["handoff_sha256"] != recovered["handoff_sha256"]
+            and prior["operations"] == recovered["operations"], "unexpected recovered grades or work")
+    return report
+
+
 def evidence(rows, grade):
     return dict(schema=SCHEMA, rows=rows, grade=grade, signal=9, writers=[[1, 1], [19, 2]],
                 prefix_sha256=op.digest(grade[:18]), inventory=dict(machine=1, disk=2, network=0, point=0))

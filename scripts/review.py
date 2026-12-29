@@ -21,6 +21,7 @@ import multifile_case
 import review_multifile
 import multifile_drill
 import multifile_active
+import multifile_driver
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -68,6 +69,7 @@ def review(case, batch):
     return dict(schema="tomo.review.v1", live_run=False,
                 recorded=dict(multifile=ledger, ledger_drill=multifile_drill.published(ledger),
                               ledger_active=multifile_active.published(ledger),
+                              ledger_driver=multifile_driver.published(ledger),
                               held=held, checkpoints=checkpoints, recovery=history,
                               repository=fork, inspected_repository=inspected,
                               repository_phases=repo_phases.published(),
@@ -119,7 +121,9 @@ def render(report):
                   f"  Recovery drill   {len(recorded['ledger_drill']['phases'])} operator kills at closed jobs"
                   "   |   all four grades matched",
                   f"  Active VM drill   {len(recorded['ledger_active']['phases'])} operator kills during jobs"
-                  "   |   original drivers finished and grades matched"])
+                  "   |   original drivers finished and grades matched",
+                  f"  Driver loss   removal {recorded['ledger_driver']['pending']} confirmed by a new writer"
+                  f" at event {recorded['ledger_driver']['receipt']}   |   no repeat dispatch"])
     fork = recorded["repository"]
     lines.extend([
         "",

@@ -45,3 +45,15 @@ An intent without matching evidence means the job may already have run. Stop and
 To exercise four deliberate process deaths, freeze a fresh plan and substitute `scripts/multifile_drill.py` for `scripts/review_multifile.py` in the live command only. The Linux supervisor retains each receipt across child deaths. Use only on a dedicated disposable lab.
 
 For the [active VM drill](../../docs/runs/multifile/active/), freeze a separate plan and use `scripts/multifile_active.py` in the live command. Run the supervisor as a dedicated Linux process with procfs and child subreaper support. Keep the supervisor alive until the final receipt. It kills only its own operator children. If a driver fails, a running event is missed, inventory remains or the supervisor loses its receipts, preserve the private directories and investigate before any further dispatch. Ordinary `--resume` continues to reject unclosed intents.
+
+### Driver loss during cleanup
+
+Use a separate empty disposable lab with the same setup as the inspected profiles above. Build the live adapter with `--features virtax-021,fault-drills` and pin its lab address. Keep the scanner digest independently. The supervisor deliberately kills its grading driver after the right VM removal succeeds and before the receipt is written.
+
+```sh
+OUT=$LAB/ledger-driver-01
+PLAN=$(python3 scripts/multifile_driver.py freeze "$OUT" --binary "$DRIVER" --scanner-pin "$SCANNER_SHA256")
+python3 scripts/multifile_driver.py live-disposable "$OUT" "$PLAN" --binary "$DRIVER" --scanner "$SCANNER" --root "$LAB"
+```
+
+Save the pending digest printed to stderr outside the run directory. The supervisor normally completes recovery itself. If it exits after printing that digest and before reserving cleanup, repeat the live command with `--resume "$PENDING"` using the saved digest. Keep the original lab root, endpoint, binaries and private directories. If the digest is unavailable or cleanup has already been reserved, preserve the journals and reconcile manually. Never clear an intent to retry. Only `plan.json` and `driver.json` belong in the [public recording](../../docs/runs/multifile/driver/).
