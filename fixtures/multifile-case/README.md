@@ -1,0 +1,24 @@
+# Two-file SQLite ledger regression
+
+Run `python3 scripts/multifile_case.py` from the repository root. This synthetic local fixture uses a fresh in-memory SQLite database for every version and case. It makes no AWS calls and supplies no VM performance evidence.
+
+Two ledgers can reuse both a request ID and an account name. Within a ledger, replaying a posting should insert zero new rows. Looking up a balance must only include postings from the requested ledger.
+
+| Version | Write behavior | Read behavior | Passing cases |
+| --- | --- | --- | ---: |
+| Original | Request IDs collide across ledgers | Balances mix ledgers | 4/8 |
+| Writer only | Key includes ledger | Balances mix ledgers | 6/8 |
+| Reader only | Request IDs collide across ledgers | Query includes ledger | 6/8 |
+| Both files | Key includes ledger | Query includes ledger | 8/8 |
+
+The two partial repairs score equally and fail different tests. For instance, the writer-only fix still reports 700 cents for an absent ledger. The reader-only fix drops a valid debit because another ledger used the same request ID.
+
+The [runner](../../scripts/multifile_case.py) pins the bytes of [all eight protected cases](cases.json) and the four source snapshots before compiling any code. It checks both the insert counts and the balance, then requires the specific failure results for each negative control. The snapshots are trusted examples. The runner has no patch input and provides no sandbox for untrusted code. The cases exercise new databases only. Migrating existing postings and resolving conflicting retries are outside this fixture.
+
+## Inspecting a pair on ext4
+
+The [scanner](../../crates/inspector/src/bin/tomo-scan.rs) accepts `tomo-scan DEVICE SLOT SIZE_BYTES --repo-pair` on a quiescent, unmounted whole virtio attachment. The existing `--repo` scope remains single-file. The pair scope requires exactly `balance.py` and `journal.py` in `/tomo-repository/work`. The parent is root-owned with mode 0755. The work directory has mode 0700. Files have mode 0600 and 1–8192 bytes each. The work directory and both files require UID and GID 65534. One device handle and one 16 MiB read budget cover both files and all metadata checks. A missing, extra, linked or invalid file blocks the entire report.
+
+A successful report has scope `repo-pair-v1`, a `files` object keyed by both filenames with `sha256` and `bytes` for each, a shared `bytes_read` counter and `needs_recovery` set to false. The scanner measures bytes without running them. A well-formed report alone cannot authorize grading.
+
+Run `cargo test --locked -p tomo-inspector --bin tomo-scan` with e2fsprogs installed. Tests build real ext4 images at two block sizes, scan the complete repair snapshots and check the serialized report and rejection cases. They exercise the filesystem reader locally. Live grading still needs two independent scans per branch, agreement on the entire pair and a handoff binding the approved manifest and protected case digest to clean grading. Keep the protected cases outside the writable candidate tree.

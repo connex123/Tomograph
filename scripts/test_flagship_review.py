@@ -63,6 +63,10 @@ class FlagshipReview(unittest.TestCase):
         self.assertEqual(fork["original"], local["repository"]["before"]["passed"])
         self.assertEqual(fork["repair"], local["repository"]["after"]["passed"])
         self.assertEqual(local["repository"]["checkout"]["passed"], 8)
+        multi = local["multifile"]
+        self.assertIs(multi["live_run"], False)
+        self.assertEqual([multi[k]["passed"] for k in ("before", "writer_only", "reader_only", "after")],
+                         [4, 6, 6, 8])
         self.assertEqual(local["batch"]["batch_size"], 17)
         self.assertEqual(local["batch"]["jobs"][2]["answers"][1], "153")
 

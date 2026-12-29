@@ -1,0 +1,14 @@
+def initialize(db):
+    db.execute("""CREATE TABLE postings (
+        ledger TEXT NOT NULL,
+        account TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        cents INTEGER NOT NULL,
+        PRIMARY KEY (ledger, request_id)
+    )""")
+
+
+def append(db, ledger, account, request_id, cents):
+    result = db.execute("INSERT INTO postings VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                        (ledger, account, request_id, cents))
+    return result.rowcount

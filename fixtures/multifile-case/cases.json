@@ -1,0 +1,34 @@
+{
+  "empty": {
+    "postings": [],
+    "read": ["east", "cash"], "inserted": [], "balance": 0
+  },
+  "signed_cents": {
+    "postings": [["east", "cash", "r1", 700], ["east", "cash", "r2", -300]],
+    "read": ["east", "cash"], "inserted": [1, 1], "balance": 400
+  },
+  "same_ledger_retry": {
+    "postings": [["east", "cash", "r1", 700], ["east", "cash", "r1", 700]],
+    "read": ["east", "cash"], "inserted": [1, 0], "balance": 700
+  },
+  "different_accounts": {
+    "postings": [["east", "cash", "r1", 700], ["east", "fees", "r2", -300]],
+    "read": ["east", "cash"], "inserted": [1, 1], "balance": 700
+  },
+  "same_request_different_ledgers": {
+    "postings": [["east", "cash", "r1", 700], ["west", "fees", "r1", -300]],
+    "read": ["west", "fees"], "inserted": [1, 1], "balance": -300
+  },
+  "retry_after_ledger_switch": {
+    "postings": [["west", "fees", "r1", -300], ["east", "cash", "r1", 700], ["east", "cash", "r1", 700]],
+    "read": ["east", "cash"], "inserted": [1, 1, 0], "balance": 700
+  },
+  "shared_account_name": {
+    "postings": [["east", "cash", "r1", 700], ["west", "cash", "r2", -300]],
+    "read": ["east", "cash"], "inserted": [1, 1], "balance": 700
+  },
+  "absent_ledger": {
+    "postings": [["east", "cash", "r1", 700]],
+    "read": ["west", "cash"], "inserted": [1], "balance": 0
+  }
+}

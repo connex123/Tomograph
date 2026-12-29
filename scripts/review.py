@@ -17,6 +17,7 @@ import e1_repeat
 import e1_scale
 import e1_boot
 import e1_candidates
+import multifile_case
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -68,7 +69,8 @@ def review(case, batch):
                               repository_controls=controls, e1=pilot, prefix=prefix, repeated=e1_repeat.published(),
                               scale=e1_scale.replay(e1_scale.ROOT, e1_scale.PIN),
                               boots=e1_boot.replay(ROOT/'docs/runs/e1/boot', BOOT_PIN)),
-                local=dict(repository=repo, batch=None if batch is None else local_batch(batch)))
+                local=dict(repository=repo, multifile=multifile_case.run(),
+                           batch=None if batch is None else local_batch(batch)))
 
 
 def render(report):
@@ -187,6 +189,12 @@ def render(report):
         lines.append(f"  {label}   {result['passed']}/{repo['cases']} passed")
     for name, outcome in repo["before"]["failed"].items():
         lines.append(f"  Original failure   {name}   {outcome}")
+    multi = report["local"]["multifile"]
+    lines.extend(["", "Local two-file SQLite fixture   |   synthetic, no VM",
+                  "  " + "   |   ".join(f"{label} {multi[key]['passed']}/{multi['cases']}"
+                      for key, label in (("before", "original"), ("writer_only", "writer only"),
+                                         ("reader_only", "reader only"), ("after", "both"))),
+                  "  The partial repairs fail different tests despite identical scores."])
     batch = report["local"]["batch"]
     if batch:
         original, _, repair = batch["jobs"]

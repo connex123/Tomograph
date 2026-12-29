@@ -1,0 +1,3 @@
+def balance(db, ledger, account):
+    return db.execute("SELECT COALESCE(SUM(cents), 0) FROM postings "
+                      "WHERE ledger = ? AND account = ?", (ledger, account)).fetchone()[0]

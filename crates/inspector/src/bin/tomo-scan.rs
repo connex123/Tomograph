@@ -1,4 +1,4 @@
-//! Check task-v1 or hash the repo-v1 candidate from a quiescent, trusted inspector attachment.
+//! Check task-v1 or hash repo-v1 or repo-pair-v1 candidates from a quiescent, trusted inspector attachment.
 //! The CLI only accepts whole virtio block devices. Never mount or execute input.
 use ext4_view::{Ext4, Ext4Read, FileType};
 use serde::Serialize;
@@ -396,19 +396,32 @@ fn filesystem(file: File, size: u64) -> Result<(Ext4, Links)> {
     Ok((fs, links))
 }
 
-fn scan_repo(file: File, size: u64) -> Result<RepoReport> {
-    const CANDIDATE: &str = "/tomo-repository/work/candidate.py";
-    const OWNER: u32 = 65534;
-    let (fs, mut links) = filesystem(file, size)?;
-    directory(&fs, "/tomo-repository", None)?;
-    owned_directory(
-        &fs,
-        "/tomo-repository/work",
-        0o700,
-        OWNER,
-        Some(&["candidate.py"]),
-    )?;
-    let meta = fs.symlink_metadata(CANDIDATE).map_err(|_| "lookup")?;
+#[derive(Serialize, Debug)]
+struct SourceFile {
+    sha256: String,
+    bytes: usize,
+}
+
+#[derive(Serialize, Debug)]
+struct RepoPairReport {
+    scope: &'static str,
+    files: std::collections::BTreeMap<&'static str, SourceFile>,
+    bytes_read: u64,
+    needs_recovery: bool,
+}
+
+const OWNER: u32 = 65534;
+
+fn repo_work(fs: &Ext4, links: &mut Links, names: &[&str]) -> Result<u32> {
+    directory(fs, "/tomo-repository", None)?;
+    owned_directory(fs, "/tomo-repository/work", 0o700, OWNER, Some(names))?;
+    let root = links.find(2, b"tomo-repository")?;
+    links.find(root, b"work")
+}
+
+fn repo_source(fs: &Ext4, links: &mut Links, work: u32, name: &str) -> Result<SourceFile> {
+    let path = format!("/tomo-repository/work/{name}");
+    let meta = fs.symlink_metadata(path.as_str()).map_err(|_| "lookup")?;
     if meta.file_type() != FileType::Regular
         || meta.mode() != 0o600
         || meta.uid() != OWNER
@@ -417,17 +430,42 @@ fn scan_repo(file: File, size: u64) -> Result<RepoReport> {
     {
         return Err("metadata");
     }
-    let root = links.find(2, b"tomo-repository")?;
-    let work = links.find(root, b"work")?;
-    links.single(work, b"candidate.py")?;
-    let bytes = fs.read(CANDIDATE).map_err(|_| "content")?;
+    links.single(work, name.as_bytes())?;
+    let bytes = fs.read(path.as_str()).map_err(|_| "content")?;
     if bytes.len() as u64 != meta.len() {
         return Err("content");
     }
+    Ok(SourceFile {
+        sha256: format!("{:x}", Sha256::digest(&bytes)),
+        bytes: bytes.len(),
+    })
+}
+
+fn scan_repo(file: File, size: u64) -> Result<RepoReport> {
+    let (fs, mut links) = filesystem(file, size)?;
+    let work = repo_work(&fs, &mut links, &["candidate.py"])?;
+    let source = repo_source(&fs, &mut links, work, "candidate.py")?;
     Ok(RepoReport {
         scope: "repo-v1",
-        source_sha256: format!("{:x}", Sha256::digest(&bytes)),
-        source_bytes: bytes.len(),
+        source_sha256: source.sha256,
+        source_bytes: source.bytes,
+        bytes_read: links.reader.count.get(),
+        needs_recovery: false,
+    })
+}
+
+fn scan_repo_pair(file: File, size: u64) -> Result<RepoPairReport> {
+    const NAMES: [&str; 2] = ["balance.py", "journal.py"];
+    // Both reads and all metadata checks share one device and one I/O budget.
+    let (fs, mut links) = filesystem(file, size)?;
+    let work = repo_work(&fs, &mut links, &NAMES)?;
+    let mut files = std::collections::BTreeMap::new();
+    for name in NAMES {
+        files.insert(name, repo_source(&fs, &mut links, work, name)?);
+    }
+    Ok(RepoPairReport {
+        scope: "repo-pair-v1",
+        files,
         bytes_read: links.reader.count.get(),
         needs_recovery: false,
     })
@@ -465,9 +503,15 @@ fn scan(file: File, size: u64) -> Result<Report> {
 
 fn run() -> Result<String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (path, slot, size, repo) = match args.as_slice() {
-        [path, slot, size] => (path, slot, size, false),
-        [path, slot, size, flag] if flag == "--repo" => (path, slot, size, true),
+    enum Scope {
+        Task,
+        Repo,
+        Pair,
+    }
+    let (path, slot, size, scope) = match args.as_slice() {
+        [path, slot, size] => (path, slot, size, Scope::Task),
+        [path, slot, size, flag] if flag == "--repo" => (path, slot, size, Scope::Repo),
+        [path, slot, size, flag] if flag == "--repo-pair" => (path, slot, size, Scope::Pair),
         _ => return Err("arguments"),
     };
     let size = size
@@ -480,10 +524,10 @@ fn run() -> Result<String> {
         slot.to_str().ok_or("arguments")?,
         size,
     )?;
-    if repo {
-        serde_json::to_string(&scan_repo(file, size)?)
-    } else {
-        serde_json::to_string(&scan(file, size)?)
+    match scope {
+        Scope::Task => serde_json::to_string(&scan(file, size)?),
+        Scope::Repo => serde_json::to_string(&scan_repo(file, size)?),
+        Scope::Pair => serde_json::to_string(&scan_repo_pair(file, size)?),
     }
     .map_err(|_| "output")
 }
@@ -674,6 +718,91 @@ set_inode_field /tomo-repository/work/candidate.py gid 65534
         assert_eq!(build("4096").unwrap_err(), "links");
         fs::remove_file(&source).unwrap();
         symlink("../../alias", &source).unwrap();
+        assert_eq!(build("4096").unwrap_err(), "metadata");
+    }
+
+    #[test]
+    fn repository_pair() {
+        let tmp = Temp::new("repository-pair");
+        let tree = tmp.0.join("tree");
+        let image = tmp.0.join("pair.ext4");
+        let root = tree.join("tomo-repository");
+        let work = root.join("work");
+        let balance = work.join("balance.py");
+        let journal = work.join("journal.py");
+        fs::create_dir_all(&work).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&work, fs::Permissions::from_mode(0o700)).unwrap();
+        let write = |path: &Path, bytes: &[u8]| {
+            fs::write(path, bytes).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        let load = || scan_repo_pair(File::open(&image).unwrap(), 32 * MIB);
+        let build = |block: &str| {
+            build_image(&tree, &image, block);
+            let mut commands = String::new();
+            for (path, owner) in [
+                ("", 0),
+                ("/work", 65534),
+                ("/work/journal.py", 65534),
+                ("/work/balance.py", 65534),
+            ] {
+                for field in ["uid", "gid"] {
+                    commands.push_str(&format!(
+                        "set_inode_field /tomo-repository{path} {field} {owner}\n"
+                    ));
+                }
+            }
+            edit_image(&image, &commands);
+            load()
+        };
+        write(
+            &balance,
+            include_bytes!("../../../../fixtures/multifile-case/after/balance.py.txt"),
+        );
+        write(
+            &journal,
+            include_bytes!("../../../../fixtures/multifile-case/after/journal.py.txt"),
+        );
+        for block in ["1024", "4096"] {
+            let report = build(block).unwrap();
+            assert!((1024..=LIMIT).contains(&report.bytes_read));
+            assert_eq!(
+                serde_json::to_string(&report).unwrap(),
+                format!(
+                    r#"{{"scope":"repo-pair-v1","files":{{"balance.py":{{"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896","bytes":195}},"journal.py":{{"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6","bytes":474}}}},"bytes_read":{},"needs_recovery":false}}"#,
+                    report.bytes_read
+                )
+            );
+            assert_eq!(
+                scan_repo(File::open(&image).unwrap(), 32 * MIB).unwrap_err(),
+                "membership"
+            );
+        }
+        for command in [
+            "set_inode_field /tomo-repository/work gid 0",
+            "set_inode_field /tomo-repository/work/balance.py uid 0",
+            "set_inode_field /tomo-repository/work/journal.py mode 0100644",
+        ] {
+            edit_image(&image, command);
+            assert_eq!(load().unwrap_err(), "metadata");
+            build("4096").unwrap();
+        }
+        write(&work.join(".extra"), b"extra");
+        assert_eq!(build("4096").unwrap_err(), "membership");
+        fs::remove_file(work.join(".extra")).unwrap();
+        write(&balance, &[1; 8192]);
+        for n in [0, 8193] {
+            write(&journal, &vec![2; n]);
+            assert_eq!(build("4096").unwrap_err(), "metadata");
+        }
+        write(&journal, &[2; 8192]);
+        assert_eq!(build("4096").unwrap().files["journal.py"].bytes, 8192);
+        fs::hard_link(&journal, tree.join("alias")).unwrap();
+        assert_eq!(build("4096").unwrap_err(), "links");
+        fs::remove_file(&journal).unwrap();
+        assert_eq!(build("4096").unwrap_err(), "membership");
+        symlink("../../alias", &journal).unwrap();
         assert_eq!(build("4096").unwrap_err(), "metadata");
     }
 
