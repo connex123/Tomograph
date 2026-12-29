@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline'">
+<title>Tomograph · SQLite benchmark explorer</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#142b38;--sub:#506675;--rule:#d4dfdf;--paper:#f6f8f6;--green:#006b5d;--mint:#adf6d4;--mono:ui-monospace,'Liberation Mono',monospace}
+body{margin:0;background:var(--paper);font:15px/1.45 system-ui,sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}
+main,header>div{max-width:1160px;margin:auto;padding:0 30px}
+header{background:var(--ink);color:white}
+header>div,.flex,nav,.legend,.row,.name{display:flex;align-items:center}
+header>div{height:68px;gap:14px}
+header b{font-size:21px;letter-spacing:-1px}
+.tag,small,dt,.axis,summary{font:12px var(--mono);letter-spacing:.05em}
+.tag{color:var(--mint);margin-left:auto}
+small,dt,summary{color:var(--sub);text-transform:uppercase}
+main{padding-bottom:44px}
+.intro{padding:36px 0 26px}
+h1,h2,p,dl,dd{margin:0}
+h1{font-size:clamp(32px,4.3vw,54px);letter-spacing:-.05em;font-weight:630;line-height:1.14;margin:7px 0 12px}
+p{color:var(--sub);line-height:1.55}
+h2{font-size:19px;letter-spacing:-.03em;font-weight:650}
+.flex{justify-content:space-between;flex-wrap:wrap;gap:12px}
+nav{gap:5px;flex-wrap:wrap}
+button,select{background:white;border:1px solid var(--rule);border-radius:6px;color:var(--ink);font:inherit;font-weight:570;padding:8px 13px;cursor:pointer}
+button:hover,select:hover{border-color:var(--green)}
+button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #1599cf;outline-offset:2px}
+button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:white}
+button[data-block="5"]{color:#985900;border-color:#d4a344}
+button[data-block="5"][aria-pressed=true]{background:#824e06;color:white}
+.box{background:white;border:1px solid var(--rule);border-radius:12px;padding:24px;margin-bottom:16px}
+.legend{gap:9px 17px;flex-wrap:wrap;margin:22px 0 18px;font-size:13px}
+.key{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
+.row{gap:18px;padding:12px 0;border:0;border-bottom:1px solid #ebefef;border-radius:0;width:100%;text-align:left;font-weight:500}
+.row:hover,.row[aria-current=true]{background:#f2f8f6}
+.row[aria-current=true] .name{color:var(--green);font-weight:700}
+.name{width:172px;gap:9px}
+.name em{font:12px var(--mono);color:var(--sub)}
+.bar{flex:1;display:flex;height:30px;background:repeating-linear-gradient(to right,#f2f5f5 0,#f2f5f5 calc(16.666% - 1px),#d3dede calc(16.666% - 1px),#d3dede 16.666%);border-radius:4px;overflow:hidden}
+.bar span{height:100%;box-shadow:inset -1px 0 #fff5}
+.num{font:600 15px var(--mono);text-align:right;width:84px}
+.axis{display:flex;justify-content:space-between;color:var(--sub);margin:10px 102px 0 190px}
+.note{font-size:13px;margin-top:15px}
+.amber{color:#8e5000}
+.grid{display:grid;grid-template-columns:1fr 1.18fr;gap:16px}
+.grid .box{min-width:0}
+dl{display:grid;grid-template-columns:repeat(3,1fr);gap:15px;border-top:1px solid var(--rule);padding-top:18px;margin-top:18px}
+dd{font-size:22px;font-weight:600;letter-spacing:-.03em}
+dt{font-size:11px;margin-bottom:3px}
+table{width:100%;border-collapse:collapse;margin-top:14px}
+td{border-top:1px solid #e8eeee;padding:7px 0;font-size:14px}
+td:last-child{text-align:right;font:14px var(--mono)}
+svg{display:block;max-width:100%}
+#graph{margin-top:10px}
+#graph svg{width:100%}
+details{padding:14px 0;border-top:1px solid var(--rule)}
+summary{cursor:pointer;font-weight:bold}
+details p{margin-top:12px;font-size:14px}
+footer{color:var(--sub);font-size:13px;padding-top:12px}
+@media(max-width:800px){.grid{grid-template-columns:1fr;gap:0}.box{padding:17px}.name{width:143px}.axis{margin-left:161px}}
+@media(max-width:620px){main,header>div{padding-left:14px;padding-right:14px}header>div{gap:8px;height:57px}header b{font-size:18px}.tag{font-size:10px}.intro{padding:26px 0 20px}.row{display:grid;grid-template-columns:1fr auto;gap:6px}.bar{grid-column:1/-1;grid-row:2;height:23px}.name{width:auto}.axis{margin:10px 0}.legend{gap:6px 10px;font-size:12px}button{padding:7px 10px}dd{font-size:18px}dl{gap:7px}dt{font-size:10px}.box{padding:15px}p{font-size:14px}}
+</style>
+<header><div><svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true" fill="none" stroke="#adf6d4" stroke-width="2.4"><ellipse cx="12" cy="18" rx="9" ry="14"/><ellipse cx="18" cy="18" rx="9" ry="14"/><ellipse cx="24" cy="18" rx="9" ry="14"/></svg><b>Tomograph</b><span class="tag">E1 / RECORDED PILOT</span></div></header>
+<main>
+<section class="intro"><small>SQLite · Virtax 0.1.21 · 18 trials</small>
+<h1>Where did the time go?</h1>
+<p id="headline"></p></section>
+<section class="box">
+<div class="flex"><h2>Compare execution paths</h2><nav aria-label="Select block" id="blocks"></nav></div>
+<div class="legend" id="legend"></div>
+<div id="rows"></div><div class="axis" id="axis"></div>
+<p id="context" class="note" aria-live="polite"></p>
+</section>
+<section class="grid">
+<div class="box"><small id="id"></small><h2 id="strategy"></h2><table aria-label="Phase durations"><tbody id="phases"></tbody></table>
+<p class="note">Branch setup covers a second boot and repeated preparation or a capture and two restores. Other time includes inventory checks and gaps between operations.</p></div>
+<div class="box">
+<div class="flex"><h2>Host memory change</h2><select id="trial" aria-label="Inspect trial"></select></div>
+<div id="graph"></div>
+<p class="note" id="description" aria-live="polite"></p>
+<dl id="stats"></dl>
+<p class="note">Changes are relative to the first host sample. Other processes and page reclaim affect these readings.</p>
+</div>
+</section>
+<details><summary>Reading the evidence</summary>
+<p>All 18 trials reproduced the same two verdicts. The original passed 6 of 8 checks and the repair passed all 8. All trials ended with empty lab inventories. The pilot used a single warm host and three unscored warmups.</p>
+<p>Each block used every strategy once. Block 5 is excluded from all comparisons because trial 14 failed the memory measurement rule. All its observations are retained. The direct and paired strategies share the same journal and differ in restore scheduling. This sample is too small to establish a speed advantage.</p>
+<p>Source records were verified when this file was generated. To recheck the archive, run <code>python3 scripts/e1_summary.py</code> from the Tomograph repository.</p>
+</details>
+<footer>Tomograph / SQLite pilot · Offline snapshot · Driver 9200304</footer>
+</main>
+<script>
+const trials=/*TRIALS*/;
+const $=id=>document.getElementById(id);
+const names={'cold-replay':'Cold replay','direct-virtax':'Serial restores','tomograph':'Paired restores'};
+const phases=[
+ ['import_us','First import','#117d77'],['boot_us','First boot','#61c6af'],
+ ['prefix_us','Preparation','#a5bcea'],['branch_us','Branch setup','#5264b2'],
+ ['grade_us','Verdicts','#e7a048'],['cleanup_us','Cleanup','#be6b78'],['other_us','Other','#cad6d9']
+];
+const sec=u=>(u/1e6).toFixed(3)+' s', mib=x=>(x/1048576).toFixed(1);
+const good=trials.filter(t=>t.included);
+function median(rows,f){let values=rows.map(f).sort((a,b)=>a-b);return values[Math.floor(values.length/2)]}
+const share=median(good,t=>100*t.phases.import_us/t.metrics.elapsed_us);
+$('headline').innerHTML='The first image import took <b>'+sec(median(good,t=>t.phases.import_us))+'</b> at the median, accounting for '+share.toFixed(1)+'% of elapsed time across the five complete blocks.';
+const key=(name,c)=>'<span><i class="key" style="background:'+c+'"></i>'+name+'</span>';
+$('legend').innerHTML=phases.map(([,n,c])=>key(n,c)).join('');
+$('blocks').innerHTML=['Medians',1,2,3,4,5,6].map((v,i)=>'<button data-block="'+i+'" aria-label="'+(i?'Block '+i:'Complete block medians')+'">'+v+(i===5?' *':'')+'</button>').join('');
+$('trial').innerHTML=trials.map(t=>'<option value="'+t.index+'">Trial '+t.index+' · B'+t.block+(t.status==='failed'?' *':'')+'</option>').join('');
+$('axis').innerHTML=[0,2,4,6,8,10,12].map(x=>'<span>'+x+'s</span>').join('');
+let block=0, chosen='tomograph';
+function chart(t){
+ const m=t.memory, a=m.series.map(([x,y])=>[x,y/1048576]),peak=Math.max(...a.map(p=>p[1])),low=Math.min(...a.map(p=>p[1]));
+ const top=Math.max(20,Math.ceil(peak/20)*20),base=Math.min(-20,Math.floor(low/20)*20);
+ const X=x=>55+430*x/a.at(-1)[0],Y=y=>15+132*(top-y)/(top-base);
+ const path=a.map(([x,y])=>X(x).toFixed(2)+','+Y(y).toFixed(2)).join(' ');
+ const color=t.status==='failed'?'#ac6407':'#00766b';
+ $('graph').innerHTML='<svg viewBox="0 0 500 176" role="img" aria-label="Host memory change in MiB from '+low.toFixed(1)+' to '+peak.toFixed(1)+'"><g fill="#526575" font-size="12" font-family="monospace">'+
+ [top,0,base].map(v=>'<path d="M55 '+Y(v)+'h430" stroke="'+(v===0?'#799397':'#dae4e4')+'"/><text x="47" y="'+(Y(v)+4)+'" text-anchor="end">'+(v>0?'+':'')+v+'</text>').join('')+
+ '<polygon points="55,'+Y(0)+' '+path+' 485,'+Y(0)+'" fill="'+color+'" opacity=".11"/><polyline points="'+path+'" stroke="'+color+'" stroke-width="2" fill="none"/><text x="55" y="169">0 s</text><text x="485" y="169" text-anchor="end">'+(a.at(-1)[0]/1000).toFixed(2)+' s</text></g></svg>';
+ $('description').textContent=t.status==='failed'?'Excluded measurement. All '+(m.samples-1)+' later samples stayed below the baseline. A zero increase does not imply zero memory use.':m.samples+' samples · '+mib(m.baseline_bytes)+' MiB at start · '+mib(m.end_bytes)+' MiB at end.';
+ $('description').className=t.status==='failed'?'note amber':'note';
+ $('stats').innerHTML=[['Peak Δ MiB',mib(m.peak_delta_bytes)],['Low Δ MiB',low.toFixed(1)],['CPU time',sec(t.metrics.cpu_us)]].map(([n,v])=>'<div><dt>'+n+'</dt><dd>'+v+'</dd></div>').join('');
+}
+function draw(){
+ const list=block?trials.filter(t=>t.block===block):good;
+ document.querySelectorAll('[data-block]').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.block===block));
+ $('context').className=block===5?'note amber':'note';
+ $('context').textContent=block===5?'Block 5 excluded. Trial 14 had no increase in sampled host memory. Select Serial restores to inspect it.':block?'Block '+block+' · Select a row to inspect a trial. The bars show elapsed time by phase.':'Five matched blocks · Bars show median phase times, scaled to the median total. Phase medians may not add up to that total. * Block 5 excluded.';
+ $('rows').replaceChildren();
+ for(const [strategy,label] of Object.entries(names)){
+  const group=list.filter(t=>t.strategy===strategy);
+  const values=phases.map(([k])=>median(group,t=>t.phases[k]));
+  const total=median(group,t=>t.metrics.elapsed_us),sum=values.reduce((a,b)=>a+b,0);
+  const selected=strategy===chosen, row=document.createElement('button');
+  row.className='row';row.setAttribute('aria-current',selected);
+  row.innerHTML='<span class="name">'+label+(block?'<em>#'+group[0].index+'</em>':'')+'</span><span class="bar">'+values.map((v,i)=>'<span title="'+phases[i][1]+' '+sec(v)+'" style="width:'+100*v/sum*total/12e6+'%;background:'+phases[i][2]+'"></span>').join('')+'</span><span class="num">'+sec(total)+'</span>';
+  row.onclick=()=>{chosen=strategy;draw();document.querySelector(".row[aria-current=true]").focus({preventScroll:true})};
+  $('rows').append(row);
+  if(selected){
+   const t=group[0];
+   $('id').textContent=block?'Trial '+t.index+' / Block '+block:'Phase medians / 5 blocks';
+   $('strategy').textContent=label;
+   $('phases').innerHTML=phases.map(([,n,c],i)=>'<tr><td>'+key(n,c)+'</td><td>'+sec(values[i])+'</td></tr>').join('');
+   $('trial').value=t.index;
+   chart(t);
+  }
+ }
+}
+$('blocks').onclick=e=>{if(e.target.dataset.block!==undefined){block=+e.target.dataset.block;if(block===5)chosen='direct-virtax';draw()}};
+$('trial').onchange=e=>{const t=trials[+e.target.value-1];block=t.block;chosen=t.strategy;draw()};
+draw();
+</script>
+</html>

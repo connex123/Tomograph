@@ -10,6 +10,7 @@ import check_checkpoints
 import held_review
 import review_repo_fork
 import e1_summary
+import e1_phases
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -48,10 +49,12 @@ def review(case, batch):
         ROOT/"docs/runs/repository/controls.json", digest=review_repo_fork.CONTROLS_PIN)
     if fresh != repo or checked != repo:
         raise ValueError("local SQLite results changed between recordings")
+    pilot = e1_summary.review()
+    pilot["phases"] = e1_phases.summarize()
     return dict(schema="tomo.review.v1", live_run=False,
                 recorded=dict(held=held, checkpoints=checkpoints, recovery=history,
                               repository=fork, inspected_repository=inspected,
-                              repository_controls=controls, e1=e1_summary.review()),
+                              repository_controls=controls, e1=pilot),
                 local=dict(repository=repo, batch=None if batch is None else local_batch(batch)))
 
 
@@ -112,6 +115,8 @@ def render(report):
         f"{coverage['complete_blocks']}/{coverage['blocks']} complete blocks",
         "  Median elapsed time in complete blocks   " + "   |   ".join(
             f"{name} {metrics['elapsed_us']/1e6:.3f}s" for name, metrics in pilot["medians"].items()),
+        f"  First image import {pilot['phases']['import_us']/1e6:.3f}s   |   "
+        f"first boot {pilot['phases']['boot_us']/1e6:.3f}s   |   medians over 15 trials",
         "  Trial 14 had no measured memory increase. Block 5 excluded. Pilot only.",
     ])
     repo = report["local"]["repository"]

@@ -17,7 +17,7 @@ The review replays the recorded run, the three standalone checkpoint recordings 
 
 Add `--batch 17` to execute a fresh local retry experiment and verify the temporary disk images and journal before removal. Choose 2–1,000 records and use the [local prerequisites](#run-the-local-experiment). The recorded VM input stays at 317. Add `--json` for machine-readable results. No new VMs start in either mode.
 
-[Flagship plan and open gates](docs/implementation/flagship.md) · [Replay the 18-trial SQLite pilot](docs/runs/e1/) · [Plan a matched comparison](docs/implementation/performance.md#e1-comparison-manifest)
+[Flagship plan and open gates](docs/implementation/flagship.md) · [Download the offline benchmark explorer](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/e1/explorer.html) · [Replay the 18-trial SQLite pilot](docs/runs/e1/) · [Plan a matched comparison](docs/implementation/performance.md#e1-comparison-manifest)
 
 ## Verify sixteen recorded recovery drills
 
