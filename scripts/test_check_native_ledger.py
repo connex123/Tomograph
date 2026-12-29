@@ -135,7 +135,7 @@ def e1(strategy, reverse=False):
 
 def prefix(strategy, rows, reverse=False):
     """Reuse the E1 operation sequences, replacing the guest observations."""
-    if strategy == "repeat-restore":
+    if strategy in ("repeat-restore", "repeat-six"):
         # Vary receipt order between pairs while retaining the original capture.
         def cycle(index, flipped):
             events = prefix("paired-restore", rows, flipped)
@@ -146,10 +146,14 @@ def prefix(strategy, rows, reverse=False):
                         d[field] += f"-{index}"
             return events
 
-        first, second, last = cycle(1, reverse), cycle(2, not reverse), cycle(3, reverse)
-        first[1]["details"]["strategy"] = strategy
+        count = 6 if strategy == "repeat-six" else 3
+        rounds = [cycle(i, reverse if i % 2 else not reverse) for i in range(1, count + 1)]
+        events = rounds[0][:12]
+        events[1]["details"]["strategy"] = strategy
         # Retire both children and disks before the next round. Skip parent teardown until the end.
-        return first[:35] + first[39:43] + second[12:35] + second[39:43] + last[12:]
+        for pair in rounds[:-1]:
+            events.extend(pair[12:35] + pair[39:43])
+        return events + rounds[-1][12:]
     schedules = {"cold-replay": "cold-replay", "disk-copy": "direct-virtax", "paired-restore": "tomograph"}
     events = e1(schedules[strategy], reverse)
     events[1] = dict(stage="observed", action="prefix_start", details=dict(strategy=strategy, rows=rows))
@@ -687,6 +691,25 @@ class Ledger(unittest.TestCase):
             self.assertEqual(counts, dict(events=102, operations=37, generations=1,
                                           machines=7, disks=7, points=1))
             self.assertEqual(verified, events)
+
+    def test_repeat_six_requires_six_distinct_pairs_from_one_point(self):
+        for reverse in (False, True):
+            events = prefix("repeat-six", 100000, reverse)
+            self.write(events)
+            counts, verified = verify_records(self.path)
+            self.assertEqual(counts, dict(events=183, operations=67, generations=1,
+                                          machines=13, disks=13, points=1))
+            self.assertEqual(verified, events)
+        for original, declared in (("repeat-restore", "repeat-six"), ("repeat-six", "repeat-restore")):
+            events = prefix(original, 100000)
+            events[1]["details"]["strategy"] = declared
+            self.write(events)
+            self.reject()
+        for old, new in (("vm-b-6", "vm-b-1"), ("disk-a-6", "disk-a-4")):
+            self.write(json.loads(json.dumps(prefix("repeat-six", 100000)).replace(old, new)))
+            self.reject()
+        self.write(prefix("repeat-six", 1000))
+        self.reject()
 
     def test_repeat_restore_rejects_wrong_size_restart_and_missing_events(self):
         self.write(prefix("repeat-restore", 1000))

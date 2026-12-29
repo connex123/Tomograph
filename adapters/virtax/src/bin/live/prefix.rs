@@ -8,6 +8,14 @@ use virtax::Exec;
 const LIBRARY: &str = include_str!("../../../../../scripts/e1_prefix.py");
 const GUEST: &str = include_str!("../../../../../scripts/e1_guest.py");
 
+pub(super) fn repeated_rounds(strategy: &str) -> Option<usize> {
+    match strategy {
+        "repeat-restore" => Some(3),
+        "repeat-six" => Some(6),
+        _ => None,
+    }
+}
+
 struct Trial<'a> {
     strategy: &'a str,
     size: &'a str,
@@ -19,7 +27,7 @@ struct Trial<'a> {
 impl<'a> Trial<'a> {
     fn new(strategy: &'a str, size: &'a str) -> Result<Self> {
         if !matches!(strategy, "cold-replay" | "paired-restore" | "disk-copy")
-            && (strategy, size) != ("repeat-restore", "100000")
+            && (size != "100000" || repeated_rounds(strategy).is_none())
         {
             return Err("unsupported prefix strategy".into());
         }
@@ -104,11 +112,7 @@ impl<'a> Trial<'a> {
             let parent = lab.prefix_boot("repo").await?;
             self.step(lab, &parent, "repo", "prepare").await?;
             lab.capture(&parent).await?;
-            let rounds = if self.strategy == "repeat-restore" {
-                3
-            } else {
-                1
-            };
+            let rounds = repeated_rounds(self.strategy).unwrap_or(1);
             for round in 1..=rounds {
                 let (a, b, left, right) = if self.strategy == "disk-copy" {
                     (
@@ -156,6 +160,9 @@ pub(super) async fn run(strategy: &str, size: &str) -> Result<Value> {
 fn binds_size_and_distinct_sibling_hashes() {
     assert!(Trial::new("repeat-restore", "1000").is_err());
     assert!(Trial::new("repeat-restore", "100000").is_ok());
+    assert!(Trial::new("repeat-six", "1000").is_err());
+    assert!(Trial::new("repeat-six", "100000").is_ok());
+    assert!(Trial::new("repeat-seven", "100000").is_err());
     assert!(Trial::new("direct", "1000").is_err());
     assert!(Trial::new("disk-copy", "01000").is_err());
     let small = Trial::new("disk-copy", "1000").unwrap();

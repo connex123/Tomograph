@@ -129,3 +129,18 @@ python3 scripts/e1_repeat.py replay "$OUT" "$RECORDING_SHA256"
 Use the returned sha256 for RECORDING_SHA256. A started directory cannot be reused. Preserve private journals if an attempt fails and reconcile the inventory before trying again. The public replay needs plan.json and arm-1.json through arm-4.json only.
 
 Each batch has a continuous host sampling window covering all three pairs, including setup and cleanup. Driver time sums each journal's own elapsed duration. The copy-to-check intervals run from the first disk copy intent for each pair through its parent check. They exclude retirement. CPU measures aggregate host busy time. Memory and filesystem peaks are increases over the starting sample. A zero increase gives no positive usage estimate. Two blocks on one host are descriptive and do not establish general throughput or per-VM cost.
+
+## Three versus six pairs
+
+Use the same dedicated lab and driver as above. Freeze the schedule before execution.
+
+```sh
+OUT=$LAB/scale-01
+PLAN=$(python3 scripts/e1_scale.py freeze "$OUT" --binary "$DRIVER")
+python3 scripts/e1_scale.py live-disposable "$OUT" "$PLAN" --binary "$DRIVER" --root "$LAB"
+python3 scripts/e1_scale.py replay "$OUT" "$RECORDING_SHA256"
+```
+
+Two sequential Python processes each run four batches. The first runs three fresh pairs, three shared pairs, six fresh pairs and six shared pairs. The second reverses the entire sequence. All 22 driver invocations require empty starting and ending inventories. The sessions share one host and may share warm caches. Preserve any interrupted directory and inspect inventory before starting a new experiment.
+
+Keep plan.json and all eight session-N-M.json files for offline replay. The recording digest binds them in schedule order. Replay checks journal uniqueness across both sessions and reports both individual percentage changes and the reduction calculated from summed measurements at each size. Compare elapsed time and aggregate host CPU separately. Two observations per size cannot establish tail latency or cloud billing savings.

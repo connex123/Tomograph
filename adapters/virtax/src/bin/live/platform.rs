@@ -228,10 +228,20 @@ fn prefix_pair_ready(
     let ([parent, first, second], [boot, left, right]) = (machines, disks) else {
         return false;
     };
-    if !matches!(trace.len(), 27 | 54)
+    let Some(strategy) = trace
+        .get(1)
+        .and_then(|row| row["details"]["strategy"].as_str())
+    else {
+        return false;
+    };
+    let Some(rounds) = super::prefix::repeated_rounds(strategy) else {
+        return false;
+    };
+    // The last pair belongs to ordinary cleanup, never intermediate retirement.
+    if !(1..rounds).any(|round| trace.len() == round * 27)
         || parent.boot != *boot
         || trace[1]["action"] != "prefix_start"
-        || trace[1]["details"] != json!({"strategy":"repeat-restore","rows":100000})
+        || trace[1]["details"] != json!({"strategy":strategy,"rows":100000})
         || trace[8]["details"]["machine"] != parent.id
         || trace[8]["details"]["action"] != "prepare"
         || trace[11]["action"] != "point_ready"
@@ -1494,15 +1504,17 @@ impl Lab {
             .as_str()
             .ok_or("missing prefix strategy")?;
         let expected = match (strategy, role) {
-            ("cold-replay", "repoleft")
-            | ("paired-restore" | "disk-copy" | "repeat-restore", "repo") => (0, 2, false),
+            ("cold-replay", "repoleft") | ("paired-restore" | "disk-copy", "repo") => (0, 2, false),
+            (_, "repo") if super::prefix::repeated_rounds(strategy).is_some() => (0, 2, false),
             ("cold-replay", "reporight") => (1, 9, false),
             ("disk-copy", "repoleft") => (1, 12, true),
             ("disk-copy", "reporight") => (2, 18, true),
             _ => return Err("invalid prefix branch".into()),
         };
         let (count, events, copy) = expected;
-        if strategy == "repeat-restore" && self.trace[1]["details"]["rows"] != 100000 {
+        if super::prefix::repeated_rounds(strategy).is_some()
+            && self.trace[1]["details"]["rows"] != 100000
+        {
             return Err("unexpected repeated prefix size".into());
         }
         if self.machines.len() != count
@@ -3235,6 +3247,26 @@ mod tests {
         trace[26] = json!({"stage":"observed","action":"prefix_trial","details":{"role":"repo","machine":"parent","action":"check","sha256":"original"}});
         assert!(ready(&trace, &machines));
         assert!(!ready(&trace[..26], &machines));
+        for (strategy, rounds) in [
+            ("repeat-restore", 3),
+            ("repeat-six", 6),
+            ("paired-restore", 1),
+        ] {
+            for round in 1..=6 {
+                let mut history = trace[..12].to_vec();
+                history[1]["details"]["strategy"] = json!(strategy);
+                // Isolate the current retirement gate at each prior pair offset.
+                history.resize(12 + 27 * (round - 1), Value::Null);
+                history.extend_from_slice(&trace[12..]);
+                assert_eq!(ready(&history, &machines), round < rounds);
+                let mut stale = history.clone();
+                stale[6] =
+                    json!({"stage":"receipt","action":"remove_disk","details":{"id":"right"}});
+                assert!(!ready(&stale, &machines));
+                history.push(Value::Null);
+                assert!(!ready(&history, &machines));
+            }
+        }
         machines.swap(1, 2);
         assert!(!ready(&trace, &machines));
         trace.swap(20, 21);

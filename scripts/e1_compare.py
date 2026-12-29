@@ -19,18 +19,20 @@ import review_repo_fork as repo
 branch, ledger, live = repo.branch, repo.ledger, repo.live
 compact, require = repo.compact, repo.require
 SCHEMA = "tomo.prefix.recording.v1"
-STRATEGIES = ("cold-replay", "disk-copy", "paired-restore", "repeat-restore")
+STRATEGIES = ("cold-replay", "disk-copy", *ledger.PREFIX_PAIRS)
 SIZES = (1000, 100000)
 COLD = dict(events=31, operations=10, generations=1, machines=2, disks=2, points=0)
 POINT = dict(events=48, operations=17, generations=1, machines=3, disks=3, points=1)
-REPEAT = dict(events=102, operations=37, generations=1, machines=7, disks=7, points=1)
 
 
 def schedule(strategy, rows):
     require(strategy in STRATEGIES and type(rows) is int and rows in SIZES, "invalid prefix request")
-    if strategy == "repeat-restore":
+    pairs = ledger.PREFIX_PAIRS.get(strategy, 0)
+    if pairs > 1:
         require(rows == 100000, "repeated restores require 100000 postings")
-        return REPEAT
+        # Each additional pair adds retirement, two copies and restores, and three checks.
+        return dict(events=48 + 27*(pairs-1), operations=17 + 10*(pairs-1),
+                    generations=1, machines=1 + 2*pairs, disks=1 + 2*pairs, points=1)
     return COLD if strategy == "cold-replay" else POINT
 
 
@@ -51,7 +53,7 @@ def summarize(events):
                    prefix_sha256=trials[0]["sha256"], branches_sha256={
                        t["action"]: t["sha256"] for t in trials if t["action"] in ("A", "B")},
                    elapsed_us=elapsed, setup_us=running[0], cleanup_us=elapsed-last_trial)
-    if strategy == "repeat-restore":
+    if ledger.PREFIX_PAIRS.get(strategy, 0) > 1:
         # Cumulative driver times. The first running event belongs to the parent.
         summary["pair_ready_us"] = running[2::2]
         summary["parent_checks_us"] = [e["elapsed_us"] for e in events

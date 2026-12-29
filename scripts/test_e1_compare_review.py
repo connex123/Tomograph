@@ -67,8 +67,9 @@ class PrefixComparison(unittest.TestCase):
 
     def test_repeat_only_accepts_large_workload_before_dispatch(self):
         with patch.object(operator.live, "cli_env") as cli:
-            with self.assertRaisesRegex(RuntimeError, "100000"):
-                operator.capture(self.root, Path(sys.executable), "repeat-restore", 1000)
+            for strategy in ("repeat-restore", "repeat-six"):
+                with self.assertRaisesRegex(RuntimeError, "100000"):
+                    operator.capture(self.root, Path(sys.executable), strategy, 1000)
             cli.assert_not_called()
         self.assertFalse(list(self.root.iterdir()))
 
@@ -104,6 +105,19 @@ class PrefixComparison(unittest.TestCase):
         altered.write_bytes(operator.compact(changed))
         with self.assertRaises((ValueError, RuntimeError)):
             operator.compare(altered)
+
+    def test_six_pair_replay_checks_last_round(self):
+        stage(self.root, "repeat-six", 100000)
+        bundle = operator.collect(self.root, "repeat-six", 100000)
+        self.recording.write_bytes(operator.compact(bundle))
+        summary = operator.compare(self.recording)
+        self.assertEqual(summary["pair_ready_us"], [24, 51, 78, 105, 132, 159])
+        self.assertEqual(summary["parent_checks_us"], [27, 54, 81, 108, 135, 162])
+        self.assertEqual(summary["operations"], 67)
+        bundle["rows"][161]["details"]["sha256"] = summary["branches_sha256"]["B"]
+        self.recording.write_bytes(operator.compact(bundle))
+        with self.assertRaises((ValueError, RuntimeError)):
+            operator.compare(self.recording)
 
     def test_mixed_arms_and_mismatched_driver_evidence(self):
         report = stage(self.root, "disk-copy", 1000)

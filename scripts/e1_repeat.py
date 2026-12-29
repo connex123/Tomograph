@@ -37,12 +37,12 @@ def publish(directory, name, data):
     require(op.live.publish(directory, name, archive.canonical(data)), "duplicate evidence")
 
 
-def arm(record, block, strategy, tokens):
+def arm(record, block, strategy, tokens, pairs=3):
     require(set(record) == {"block", "strategy", "runs", "meter"}
             and type(record["block"]) is int and record["block"] == block
             and record["strategy"] == strategy, "wrong experiment slot")
     runs = record["runs"]
-    require(type(runs) is list and len(runs) == (3 if strategy == FRESH else 1), "missing journal")
+    require(type(runs) is list and len(runs) == (pairs if strategy == FRESH else 1), "missing journal")
     metrics = e1_meter.validate(record["meter"])
     events = operations = elapsed = 0
     cycles = []
@@ -68,7 +68,7 @@ def arm(record, block, strategy, tokens):
                 and r["details"]["action"] == "check"]
         preparation += starts[0]
         cycles.extend(b-a for a, b in zip(starts, ends, strict=True))
-    require(len(cycles) == 3 and min(cycles) > 0 and 0 < elapsed <= metrics["elapsed_us"],
+    require(len(cycles) == pairs and min(cycles) > 0 and 0 < elapsed <= metrics["elapsed_us"],
             "invalid pair timing")
     return dict(block=block, strategy=strategy, events=events, operations=operations,
                 driver_us=elapsed, preparation_us=preparation, copy_to_check_us=cycles, **metrics)
@@ -124,8 +124,8 @@ def capture(directory, root, binary, pin):
     return replay(directory)
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def cli(description, freeze, capture, replay):
+    parser = argparse.ArgumentParser(description=description)
     modes = parser.add_subparsers(required=True, dest="mode")
     for mode in ("freeze", "live-disposable", "replay"):
         sub = modes.add_parser(mode)
@@ -141,3 +141,7 @@ if __name__ == "__main__":
     command = {"freeze": freeze, "live-disposable": capture, "replay": replay}[args.pop("mode")]
     result = command(**args)
     print(result if isinstance(result, str) else archive.canonical(result).decode())
+
+
+if __name__ == "__main__":
+    cli(__doc__, freeze, capture, replay)

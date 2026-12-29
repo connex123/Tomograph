@@ -28,6 +28,8 @@ REPO_MASK = "db8692d0f0dd40671001ea0c071cd459ceae76ba8f10d37ac1d88482bb67d392"
 REPO_EDIT = "c84aaaa62efcccbb30818d7de413de1ee0416a638505cf6a9e5e06621061ff1f"
 REPO_FAILURES = {"partial_index": "accepted", "orphan_index": "UnboundLocalError"}
 REPO_GRADERS = ("repoleft", "reporight")
+PREFIX_PAIRS = {"paired-restore": 1, "repeat-restore": 3, "repeat-six": 6}
+
 # SHA-256 of ordered posting tuples, pinned independently of the guest report.
 PREFIX_DIGESTS = {
     1000: {
@@ -798,8 +800,9 @@ class Lifecycle:
         start = self.take("observed", "prefix_start")
         require(set(start) == {"strategy", "rows"})
         strategy, rows = start["strategy"], start["rows"]
-        require(strategy in ("cold-replay", "disk-copy", "paired-restore", "repeat-restore"))
-        require(strategy != "repeat-restore" or rows == 100000)
+        require(strategy in ("cold-replay", "disk-copy", *PREFIX_PAIRS))
+        pairs = PREFIX_PAIRS.get(strategy, 0)
+        require(pairs <= 1 or rows == 100000)
         require(type(rows) is int and rows in PREFIX_DIGESTS)
         pins = PREFIX_DIGESTS[rows]
 
@@ -816,21 +819,20 @@ class Lifecycle:
             trial(role, "prepare")
         if not cold:
             self.capture("repo")
-            if strategy in ("paired-restore", "repeat-restore"):
-                if strategy == "repeat-restore":
-                    for cycle in (1, 2):
-                        self.pair()
-                        trial("a", "A")
-                        trial("b", "B")
-                        trial("repo", "check")
-                        self.retire_prefix_pair(cycle)
+            if pairs:
+                for cycle in range(1, pairs):
+                    self.pair()
+                    trial("a", "A")
+                    trial("b", "B")
+                    trial("repo", "check")
+                    self.retire_prefix_pair(cycle)
                 self.pair()
             else:
                 # A disk-only boot uses the captured boot disk but no saved memory.
                 for role in REPO_GRADERS:
                     self.disk(role, frozen_copy=True)
                     self.start_machine(role)
-        left, right = ("a", "b") if strategy in ("paired-restore", "repeat-restore") else REPO_GRADERS
+        left, right = ("a", "b") if pairs else REPO_GRADERS
         trial(left, "A")
         trial(right, "B")
         if not cold:
