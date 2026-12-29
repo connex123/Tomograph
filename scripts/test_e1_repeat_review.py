@@ -67,3 +67,17 @@ class RepeatedPairs(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "driver changed"):
             self.capture()
         self.assertFalse(self.calls)
+
+    def test_published_measurements_and_chart(self):
+        import e1_repeat_chart
+        import xml.etree.ElementTree as xml
+        report = repeat.published()
+        self.assertEqual([a["block"] for a in report["arms"]], [1, 1, 2, 2])
+        self.assertEqual([a["elapsed_us"] for a in report["arms"]],
+                         [33482699, 15232741, 15230100, 33103787])
+        self.assertEqual(report["totals"][repeat.REUSE]["cpu_us"], 25000000)
+        for arm in report["arms"]:
+            self.assertGreater(arm["driver_us"], arm["preparation_us"] + sum(arm["copy_to_check_us"]))
+        chart = e1_repeat_chart.render()
+        xml.fromstring(chart)
+        self.assertEqual(chart, (repeat.ROOT/"comparison.svg").read_text())

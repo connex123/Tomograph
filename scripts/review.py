@@ -12,6 +12,7 @@ import review_repo_fork
 import e1_summary
 import e1_phases
 import e1_series
+import e1_repeat
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -57,7 +58,7 @@ def review(case, batch):
     return dict(schema="tomo.review.v1", live_run=False,
                 recorded=dict(held=held, checkpoints=checkpoints, recovery=history,
                               repository=fork, inspected_repository=inspected,
-                              repository_controls=controls, e1=pilot, prefix=prefix),
+                              repository_controls=controls, e1=pilot, prefix=prefix, repeated=e1_repeat.published()),
                 local=dict(repository=repo, batch=None if batch is None else local_batch(batch)))
 
 
@@ -129,6 +130,13 @@ def render(report):
         lines.append(f"  {size:,} postings   |   rebuild {times['cold-replay']:.3f}s   |   "
                      f"disk copy {times['disk-copy']:.3f}s   |   paired restore {times['paired-restore']:.3f}s")
     lines.append("  Both branch digests matched in every run. All four reused parents stayed unchanged.")
+    repeated = recorded["repeated"]
+    lines.extend(["", "Recorded repeated branching   |   100,000 postings   |   three pairs per batch"])
+    for arm in repeated["arms"]:
+        label = "one shared parent" if arm["strategy"] == e1_repeat.REUSE else "three fresh parents"
+        lines.append(f"  Block {arm['block']}   {label:<19}   {arm['elapsed_us']/1e6:.3f}s elapsed   "
+                     f"{arm['cpu_us']/1e6:.2f}s host CPU")
+    lines.append("  12 parent checks passed. Two blocks on one host.")
     repo = report["local"]["repository"]
     lines.extend(["", f"Fresh local checks   {repo['path']}"])
     for name in ("before", "mask", "after", "checkout"):

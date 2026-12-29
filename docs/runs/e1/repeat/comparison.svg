@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 384" role="img" aria-labelledby="title desc">
+<title id="title">Preparing one parent versus three for six SQLite branches</title>
+<desc id="desc">Each block compares three pairs of branches. Reuse reduced setup time in both orders.</desc>
+<rect width="900" height="384" fill="#f6f9fb" rx="12"/>
+<g font-family="system-ui,sans-serif" fill="#132c40" font-size="15">
+<text x="28" y="40" font-size="24" font-weight="650">Three branch pairs per batch</text>
+<text x="872" y="39" text-anchor="end" font-size="14">100,000 SQLite postings</text>
+<rect x="28" y="65" width="14" height="14" rx="2" fill="#2362aa"/>
+<text x="49" y="78">Prepare and capture</text>
+<rect x="286" y="65" width="14" height="14" rx="2" fill="#0a8977"/>
+<text x="307" y="78">Copy through parent check</text>
+<rect x="544" y="65" width="14" height="14" rx="2" fill="#de9129"/>
+<text x="565" y="78">Retirement and overhead</text>
+<path d="M238 104v230" stroke="#cedae1"/>
+<text x="238" y="358" text-anchor="middle" font-size="13">0s</text>
+<path d="M313 104v230" stroke="#cedae1"/>
+<text x="313" y="358" text-anchor="middle" font-size="13">5s</text>
+<path d="M388 104v230" stroke="#cedae1"/>
+<text x="388" y="358" text-anchor="middle" font-size="13">10s</text>
+<path d="M463 104v230" stroke="#cedae1"/>
+<text x="463" y="358" text-anchor="middle" font-size="13">15s</text>
+<path d="M538 104v230" stroke="#cedae1"/>
+<text x="538" y="358" text-anchor="middle" font-size="13">20s</text>
+<path d="M613 104v230" stroke="#cedae1"/>
+<text x="613" y="358" text-anchor="middle" font-size="13">25s</text>
+<path d="M688 104v230" stroke="#cedae1"/>
+<text x="688" y="358" text-anchor="middle" font-size="13">30s</text>
+<path d="M763 104v230" stroke="#cedae1"/>
+<text x="763" y="358" text-anchor="middle" font-size="13">35s</text>
+<text x="28" y="133" font-weight="650">Block 1</text>
+<text x="218" y="133" text-anchor="end">Three parents</text>
+<rect x="238.000" y="112" width="401.135" height="32" fill="#2362aa"/>
+<rect x="639.135" y="112" width="79.151" height="32" fill="#0a8977"/>
+<rect x="718.286" y="112" width="21.954" height="32" fill="#de9129"/>
+<text x="750.240" y="134" font-weight="650">33.48s</text>
+<text x="218" y="186" text-anchor="end">One parent</text>
+<rect x="238.000" y="165" width="131.763" height="32" fill="#2362aa"/>
+<rect x="369.763" y="165" width="74.000" height="32" fill="#0a8977"/>
+<rect x="443.762" y="165" width="22.729" height="32" fill="#de9129"/>
+<text x="476.491" y="187" font-weight="650">15.23s</text>
+<text x="28" y="257" font-weight="650">Block 2</text>
+<text x="218" y="257" text-anchor="end">One parent</text>
+<rect x="238.000" y="236" width="131.960" height="32" fill="#2362aa"/>
+<rect x="369.960" y="236" width="73.658" height="32" fill="#0a8977"/>
+<rect x="443.618" y="236" width="22.833" height="32" fill="#de9129"/>
+<text x="476.452" y="258" font-weight="650">15.23s</text>
+<text x="218" y="310" text-anchor="end">Three parents</text>
+<rect x="238.000" y="289" width="395.731" height="32" fill="#2362aa"/>
+<rect x="633.731" y="289" width="79.237" height="32" fill="#0a8977"/>
+<rect x="712.968" y="289" width="21.588" height="32" fill="#de9129"/>
+<text x="744.557" y="311" font-weight="650">33.10s</text>
+</g></svg>

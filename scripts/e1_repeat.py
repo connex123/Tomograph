@@ -15,6 +15,8 @@ import e1_meter
 FRESH = "paired-restore"
 REUSE = "repeat-restore"
 ORDER = ((1, FRESH), (1, REUSE), (2, REUSE), (2, FRESH))
+ROOT = Path(__file__).resolve().parents[1]/"docs/runs/e1/repeat"
+PIN = "81ca5a8e33671a339d2c97547fe109de1e08e43abc8fafeff18e5d5a4c20a9c2"
 ROWS = 100000
 SCHEMA = "tomo.repeat.v1"
 require = op.require
@@ -44,6 +46,7 @@ def arm(record, block, strategy, tokens):
     metrics = e1_meter.validate(record["meter"])
     events = operations = elapsed = 0
     cycles = []
+    preparation = 0
     for bundle in runs:
         require(set(bundle) == {"schema", "rows", "summary"} and bundle["schema"] == op.SCHEMA,
                 "invalid trial")
@@ -63,11 +66,12 @@ def arm(record, block, strategy, tokens):
                   r["action"] == "copy_disk" and r["details"]["role"] == "a"]
         ends = [r["elapsed_us"] for r in rows if r["action"] == "prefix_trial"
                 and r["details"]["action"] == "check"]
+        preparation += starts[0]
         cycles.extend(b-a for a, b in zip(starts, ends, strict=True))
     require(len(cycles) == 3 and min(cycles) > 0 and 0 < elapsed <= metrics["elapsed_us"],
             "invalid pair timing")
     return dict(block=block, strategy=strategy, events=events, operations=operations,
-                driver_us=elapsed, copy_to_check_us=cycles, **metrics)
+                driver_us=elapsed, preparation_us=preparation, copy_to_check_us=cycles, **metrics)
 
 
 def replay(directory, pin=None):
@@ -83,6 +87,17 @@ def replay(directory, pin=None):
     actual = digest(dict(plan=plan_hash, arms=hashes))
     require(pin is None or pin == actual, "recording digest mismatch")
     return dict(sha256=actual, plan_sha256=plan_hash, arms=arms)
+
+
+def published():
+    report = replay(ROOT, PIN)
+    totals = {}
+    for strategy in (FRESH, REUSE):
+        group = [a for a in report["arms"] if a["strategy"] == strategy]
+        totals[strategy] = {k: sum(a[k] for a in group) for k in
+                            ("elapsed_us", "cpu_us", "preparation_us", "operations", "events")}
+    report["totals"] = totals
+    return report
 
 
 def freeze(directory, binary):
