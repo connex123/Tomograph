@@ -144,3 +144,21 @@ python3 scripts/e1_scale.py replay "$OUT" "$RECORDING_SHA256"
 Two sequential Python processes each run four batches. The first runs three fresh pairs, three shared pairs, six fresh pairs and six shared pairs. The second reverses the entire sequence. All 22 driver invocations require empty starting and ending inventories. The sessions share one host and may share warm caches. Preserve any interrupted directory and inspect inventory before starting a new experiment.
 
 Keep plan.json and all eight session-N-M.json files for offline replay. The recording digest binds them in schedule order. Replay checks journal uniqueness across both sessions and reports both individual percentage changes and the reduction calculated from summed measurements at each size. Compare elapsed time and aggregate host CPU separately. Two observations per size cannot establish tail latency or cloud billing savings.
+
+## Six pairs across Linux boots
+
+Use the same dedicated disposable lab and pinned driver on both boots. Keep the plan digest outside the lab. Each boot has one six-pair fresh batch, one six-pair shared batch and a separate repository repair fork with protected-test rejection. The order of the first two batches reverses. The repair fork runs last both times. It has no inspection or clean grading phase.
+
+```sh
+OUT=$LAB/boot-01
+PLAN=$(python3 scripts/e1_boot.py freeze "$OUT" --binary "$DRIVER")
+python3 scripts/e1_boot.py live-disposable "$OUT" "$PLAN" --binary "$DRIVER" --root "$LAB" --boot 1
+# Verify empty inventory, retain the first digest, stop and start the lab.
+# Restore the same OUT, PLAN, DRIVER, LAB and private endpoint environment.
+python3 scripts/e1_boot.py live-disposable "$OUT" "$PLAN" --binary "$DRIVER" --root "$LAB" --boot 2
+python3 scripts/e1_boot.py replay "$OUT" "$RECORDING_SHA256"
+```
+
+Check the first boot file against its saved SHA-256 before launching the second. Use the second output digest for replay with plan.json and both boot files. Each attempt consumes its own slot. Preserve partial runs separately. A changed hash of the kernel boot UUID distinguishes boots without publishing the UUID. Replay verifies distinct recorded hashes and journal identities. It cannot attest to the host.
+
+Linux getrusage samples bracket each metered batch. SELF covers the Python operator including the host sampler. CHILDREN covers waited subprocesses including inventory CLI calls and driver processes. These counters overlap aggregate host CPU and exclude independently managed provider services. They do not attribute VM cost. Persistent disks and provider caches can survive reboot.
