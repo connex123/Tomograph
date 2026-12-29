@@ -573,6 +573,7 @@ pub struct Lab {
     closed: bool,
     pub token: String,
     pub drop_boot_receipt: bool,
+    ledger_disks: Option<[String; 2]>,
 }
 
 pub(super) fn endpoint(pin: Option<&str>, supplied: &str) -> R<Api> {
@@ -741,6 +742,7 @@ impl Lab {
             frozen: None,
             closed: false,
             drop_boot_receipt: false,
+            ledger_disks: None,
             token: token.into(),
         })
     }
@@ -872,6 +874,7 @@ impl Lab {
             frozen: Some(frozen),
             closed: retire,
             drop_boot_receipt: false,
+            ledger_disks: None,
             token,
         };
         // Keep normal cleanup disarmed until the old scanner and its private
@@ -1048,6 +1051,7 @@ impl Lab {
             frozen: None,
             closed: false,
             drop_boot_receipt: false,
+            ledger_disks: None,
             token,
         };
         lab.record(
@@ -1258,25 +1262,67 @@ impl Lab {
         original: &super::grade_recovery::State,
         receipts: super::receipts::Receipts,
     ) -> R<Self> {
-        if original.cut != 18 {
-            return Err("expected pending ledger removal".into());
-        }
+        use super::native::Native;
         let state = super::grade_inspect::Expected::ledger(original)?;
-        let native = super::native::Native::open_ledger_cleanup(state.token, &receipts.text)?;
-        let id = &original.machines[1];
+        let (native, id) = match original.cut {
+            18 => (
+                Native::open_ledger_cleanup(state.token, &receipts.text)?,
+                &original.machines[1],
+            ),
+            22 => (
+                Native::open_ledger_second(state.token, &receipts.text)?,
+                &original.machines[0],
+            ),
+            _ => return Err("expected pending ledger removal".into()),
+        };
         if native.restore_dispatches()? != 0 || !native.pending_target("remove_machine", id) {
             return Err("unexpected pending ledger removal".into());
         }
-        // Two matching inventory reads must show only the left grader and
-        // both original disks. Complete the existing intent without a new RPC.
+        // Retain the two owned disks even when no machines remain. Only two
+        // identical inventories at the expected cut authorize a receipt.
         let mut lab = Self::verified_cleanup(state, receipts, native).await?;
-        lab.machines[0].seeded_role = Some(super::grade_inspect::LEDGER_ROLES[0]);
+        if let Some(left) = lab.machines.first_mut() {
+            left.seeded_role = Some(super::grade_inspect::LEDGER_ROLES[0]);
+        }
+        lab.ledger_disks = Some(original.disks.clone());
         lab.record(
             "receipt",
             "remove_machine",
             json!({"machine":id,"recovered":true,"absent_reads":2}),
         )?;
         Ok(lab)
+    }
+
+    pub(super) async fn interrupt_ledger_recovery(&mut self) -> R<()> {
+        let [left] = self.machines.as_slice() else {
+            return Err("missing sole left ledger grader".into());
+        };
+        if !cfg!(feature = "fault-drills")
+            || self.closed
+            || !self.native.settled()
+            || left.seeded_role != Some(super::grade_inspect::LEDGER_ROLES[0])
+            || self
+                .ledger_disks
+                .as_ref()
+                .is_none_or(|ids| ids.as_slice() != self.disks)
+            || self.trace.len() != 1
+            || self.trace[0]["stage"] != "receipt"
+            || self.trace[0]["action"] != "remove_machine"
+            || self.trace[0]["details"]["operation"] != 18
+            || self.trace[0]["details"]["recovered"] != true
+        {
+            return Err("unexpected ledger recovery drill state".into());
+        }
+        let left = left.clone();
+        self.closed = true;
+        self.submit_removal(&left, StopPolicy::RequireRunning)
+            .await?;
+        if self.trace.len() != 4 || !self.native.pending_target("remove_machine", &left.id) {
+            return Err("missing second ledger removal dispatch".into());
+        }
+        eprintln!("ledger-second-pending");
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        Err("missed second ledger interruption".into())
     }
 
     pub(super) async fn resume_seeded_cleanup(
@@ -1369,6 +1415,7 @@ impl Lab {
             frozen: None,
             closed: false,
             drop_boot_receipt: false,
+            ledger_disks: None,
             token: state.token.to_owned(),
         })
     }
@@ -1961,6 +2008,7 @@ impl Lab {
             frozen: Some(frozen.clone()),
             closed: true,
             drop_boot_receipt: false,
+            ledger_disks: None,
             token,
         };
         // A held worker answers a fresh challenge without accepting mutations.
@@ -2319,6 +2367,7 @@ impl Lab {
             frozen: Some(state.frozen.clone()),
             closed: false,
             drop_boot_receipt: false,
+            ledger_disks: None,
             token: state.token.clone(),
         };
         lab.record(
@@ -2433,6 +2482,7 @@ impl Lab {
             frozen: Some(state.frozen.clone()),
             closed: false,
             drop_boot_receipt: false,
+            ledger_disks: None,
             token: state.token.clone(),
         };
         lab.record(
@@ -2851,6 +2901,7 @@ impl Lab {
             frozen: state.frozen.clone(),
             closed: false,
             drop_boot_receipt: false,
+            ledger_disks: None,
             token: token.into(),
         };
         // Only the read-only inspection above may reconcile an unknown
@@ -3155,12 +3206,8 @@ impl Lab {
     async fn submit_storage_removal(&mut self, id: &str, is_point: bool) -> R<&'static str> {
         // The resumed two-file cleanup retains its original launch order.
         // Recheck both disk identity and ownership just before each dispatch.
-        if !is_point
-            && let [left] = self.machines.as_slice()
-            && left.seeded_role == Some(super::grade_inspect::LEDGER_ROLES[0])
-        {
-            let role = self
-                .disks
+        if !is_point && let Some(disks) = &self.ledger_disks {
+            let role = disks
                 .iter()
                 .position(|d| d == id)
                 .and_then(|i| super::grade_inspect::LEDGER_ROLES.get(i))

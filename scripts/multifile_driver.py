@@ -1,4 +1,4 @@
-"""Interrupt a two-file grading driver after a VM removal and reconcile its original dispatch."""
+"""Interrupt a two-file grading driver after one or both VM removals and reconcile the original dispatches."""
 import argparse
 import json
 import os
@@ -14,15 +14,19 @@ from infra.test_active_grade import check_inventory
 
 repo, require = op.repo, op.require
 SCHEMA = "tomo.ledger-driver.v1"
+DOUBLE = "tomo.ledger-driver.v2"
 
 
-def plan(driver, scanner):
+def plan(driver, scanner, *, twice=False):
+    if twice:
+        return dict(schema=DOUBLE, workload=op.plan(driver, scanner), mode="complete",
+                    pending=[18, 22], restart=[19, 23], target=["reporight", "repoleft"])
     return dict(schema=SCHEMA, workload=op.plan(driver, scanner), mode="complete",
                 pending=18, restart=19, target="reporight")
 
 
-def freeze(directory, binary, scanner_pin):
-    frozen = plan(repo.live._digest(binary.read_bytes()), scanner_pin)
+def freeze(directory, binary, scanner_pin, *, twice=False):
+    frozen = plan(repo.live._digest(binary.read_bytes()), scanner_pin, twice=twice)
     directory.mkdir(mode=0o700)
     op.publish(directory, "plan.json", frozen)
     return op.digest(frozen)
@@ -35,16 +39,18 @@ def read(directory, name, pin=None):
 
 def replay(directory, pin):
     frozen = read(directory, "plan.json")
+    twice = frozen["schema"] == DOUBLE
     workload = frozen["workload"]
     scanner = workload["scanner_sha256"]
-    require(op.digest(frozen) == op.digest(plan(workload["driver_sha256"], scanner)), "wrong driver plan")
+    require(op.digest(frozen) == op.digest(plan(workload["driver_sha256"], scanner, twice=twice)), "wrong driver plan")
     recording = read(directory, "driver.json")
     grade, rows = recording["grade"], recording["rows"]
-    pair = op.verify(dict(rows=rows, grade=grade), "complete", scanner, op.case.run(), set(), restart=19)
-    require(op.digest(recording) == op.digest(evidence(rows, grade)), "wrong driver interruption")
+    pair = op.verify(dict(rows=rows, grade=grade), "complete", scanner, op.case.run(), set(), restart=19, again=23 if twice else None)
+    require(op.digest(recording) == op.digest(evidence(rows, grade, twice=twice)), "wrong driver interruption")
     actual = op.digest(dict(plan=op.digest(frozen), recording=op.digest(recording)))
     require(actual == pin, "driver recording digest mismatch")
-    return dict(sha256=actual, pair=pair, pending=18, receipt=19, generations=2)
+    return dict(sha256=actual, pair=pair, pending=frozen["pending"], receipt=frozen["restart"],
+                generations=3 if twice else 2)
 
 
 def published(baseline):
@@ -57,22 +63,31 @@ def published(baseline):
     return report
 
 
-def evidence(rows, grade):
+def evidence(rows, grade, *, twice=False):
+    if twice:
+        return dict(schema=DOUBLE, rows=rows, grade=grade, signals=[9, 9], writers=[[1, 1], [19, 2], [23, 3]],
+                    cuts=[dict(operation=n, prefix_sha256=op.digest(grade[:n]),
+                               inventory=dict(machine=count, disk=2, network=0, point=0))
+                          for n, count in ((18, 1), (22, 0))])
     return dict(schema=SCHEMA, rows=rows, grade=grade, signal=9, writers=[[1, 1], [19, 2]],
                 prefix_sha256=op.digest(grade[:18]), inventory=dict(machine=1, disk=2, network=0, point=0))
 
 
-def interrupt(driver, lock, job, request):
+def interrupt(driver, lock, job, request, *, second=False):
+    flag = "--interrupt-ledger-recovery" if second else "--interrupt-ledger-complete"
+    marker = b"ledger-second-pending" if second else b"ledger-removal-pending"
+    log_path = job/("replacement.log" if second else "interrupt.log")
+    out_path = job/("replacement.json" if second else "interrupted.json")
     # The fault build emits the marker after the SDK call returned and
     # before the missing receipt. Preserve all files on failure.
-    with (job/"interrupt.log").open("xb") as log, (job/"interrupted.json").open("xb") as out:
-        with subprocess.Popen([driver, "--interrupt-ledger-complete"], cwd=job, pass_fds=(lock.fileno(),),
+    with log_path.open("xb") as log, out_path.open("xb") as out:
+        with subprocess.Popen([driver, flag], cwd=job, pass_fds=(lock.fileno(),),
                               stdin=subprocess.PIPE, stdout=out, stderr=log) as proc:
             proc.stdin.write(repo.compact(request))
             proc.stdin.close()
             deadline = time.monotonic()+660
             while proc.poll() is None and time.monotonic() < deadline:
-                if b"ledger-removal-pending" in (job/"interrupt.log").read_bytes().splitlines():
+                if marker in log_path.read_bytes().splitlines():
                     journal = (job/"lab.jsonl").read_bytes()
                     proc.kill()
                     require(proc.wait(timeout=10) == -signal.SIGKILL and not out.tell()
@@ -84,8 +99,14 @@ def interrupt(driver, lock, job, request):
             raise RuntimeError("driver failed to reach removal boundary")
 
 
-def preflight(job, env, request, prefix):
-    pending = repo.ledger.verify_ledger_pending(job, os.environ["VIRTAX_API"])
+def preflight(job, env, request, prefix, *, first=None):
+    if first is None:
+        pending = repo.ledger.verify_ledger_pending(job, os.environ["VIRTAX_API"])
+    else:
+        pending = repo.ledger.verify_ledger_second(job, os.environ["VIRTAX_API"])
+        original = b"".join((job/"lab.jsonl").read_bytes().splitlines(keepends=True)[:18])
+        require(repo.live._digest(original) == first, "first journal prefix changed")
+        read(job, "cleanup.json", op.digest(dict(prefix=first, request=op.digest(request))))
     require(repo.live._digest((job/"lab.jsonl").read_bytes()) == prefix, "changed interrupted journal")
     require(repo.live._read_job(job/"request.json") == repo.compact(request), "wrong grading request")
     for side, trial in zip(op.SIDES, repo.trials(pending, "repo_grade"), strict=True):
@@ -94,23 +115,27 @@ def preflight(job, env, request, prefix):
     wanted = dict(machine=[pending[5]["details"]["machine"]],
                   disk=sorted(pending[i]["details"]["disk"] for i in (2, 9)), point=[], network=[])
     prior = dict(wanted, machine=sorted(wanted["machine"]+[pending[12]["details"]["machine"]]))
+    if first is not None:
+        # The first target must remain absent even during propagation of the second removal.
+        prior, wanted = wanted, dict(wanted, machine=[])
     check_inventory(env, wanted, prior, running=True)
     return pending
 
 
-def recover(job, driver, lock, env, request, prefix):
-    pending = preflight(job, env, request, prefix)
+def recover(job, driver, lock, env, request, prefix, *, first=None):
+    pending = preflight(job, env, request, prefix, first=first)
+    flag = "--recover-ledger-complete" if first is None else "--recover-ledger-second"
+    expected_writers = [(1, 1), (19, 2)] if first is None else [(1, 1), (19, 2), (23, 3)]
     payload = dict(request, token=pending[0]["details"]["run_token"])
-    # A second uncertain failure needs separate investigation.
-    op.publish(job, "cleanup.json", dict(prefix=prefix, request=op.digest(request)))
+    op.publish(job, "cleanup.json" if first is None else "finish.json", dict(prefix=prefix, request=op.digest(request)))
     with (job/"report.json").open("xb") as out, (job/"cleanup.log").open("xb") as log:
-        subprocess.run([driver, "--recover-ledger-complete"], cwd=job, pass_fds=(lock.fileno(),),
+        subprocess.run([driver, flag], cwd=job, pass_fds=(lock.fileno(),),
                        input=repo.compact(payload), stdout=out, stderr=log, timeout=360, check=True)
     for _ in range(2):
         require(not any(repo.live.inventory(env).values()), "resources remain")
     counts, grade, writers = repo.ledger.verify_writers(job)
-    require(counts == dict(repo.GRADE, generations=2) and writers == [(1, 1), (19, 2)]
-            and op.digest(grade[:18]) == op.digest(pending), "unexpected cleanup history")
+    require(counts == dict(repo.GRADE, generations=len(expected_writers)) and writers == expected_writers
+            and op.digest(grade[:len(pending)]) == op.digest(pending), "unexpected cleanup history")
     expected = dict(schema="tomo.repo-grade.v1", inventory_empty=True, trials=repo.trials(grade, "repo_grade"))
     repo.ledger.private(job/"report.json")
     report = json.loads(repo.read_file(job/"report.json", 16384), object_pairs_hook=repo.ledger.unique)
@@ -122,8 +147,9 @@ def capture(directory, root, binary, scanner, pin, *, resume=None):
     repo.ledger.private(directory, directory=True)
     op.e1_scale.check_endpoint()
     frozen = read(directory, "plan.json", pin)
+    twice = frozen["schema"] == DOUBLE
     scanner_pin = frozen["workload"]["scanner_sha256"]
-    require(op.digest(plan(repo.live._digest(binary.read_bytes()), scanner_pin)) == pin, "wrong driver plan")
+    require(op.digest(plan(repo.live._digest(binary.read_bytes()), scanner_pin, twice=twice)) == pin, "wrong driver plan")
     local = op.case.run()
     with repo.job(root, binary, scanner, scanner_pin) as (lab, driver, tool, env, lock, work):
         start = dict(plan=pin, lab=op.identity(lab), directory=op.identity(directory))
@@ -149,13 +175,31 @@ def capture(directory, root, binary, scanner, pin, *, resume=None):
             op.publish(directory, "pending.json", cut)
             resume = op.digest(cut)
             print("pending", resume, file=sys.stderr, flush=True)
-        cut = read(directory, "pending.json", repo.ledger.hex_value(resume, 64))
+        cut = read(directory, "pending.json")
         require(op.digest(cut) == op.digest(dict(binding, prefix=cut["prefix"])), "wrong interrupted job")
-        require(not (job/"cleanup.json").exists(), "cleanup already reserved")
-        grade = recover(job, driver, lock, env, request, cut["prefix"])
+        first = None
+        prefix = cut["prefix"]
+        if twice and not (directory/"second.json").exists():
+            require(resume == op.digest(cut), "wrong first checkpoint")
+            pending = preflight(job, env, request, prefix)
+            op.publish(job, "cleanup.json", dict(prefix=prefix, request=op.digest(request)))
+            payload = dict(request, token=pending[0]["details"]["run_token"])
+            second = dict(previous=resume, prefix=interrupt(driver, lock, job, payload, second=True))
+            op.publish(directory, "second.json", second)
+            resume = op.digest(second)
+            print("second", resume, file=sys.stderr, flush=True)
+        if twice:
+            second = read(directory, "second.json", repo.ledger.hex_value(resume, 64))
+            require(second == dict(previous=op.digest(cut), prefix=second["prefix"]), "wrong second checkpoint")
+            first, prefix = prefix, second["prefix"]
+        else:
+            require(resume == op.digest(cut), "wrong first checkpoint")
+        reservation = "finish.json" if twice else "cleanup.json"
+        require(not (job/reservation).exists(), "duplicate cleanup reservation")
+        grade = recover(job, driver, lock, env, request, prefix, first=first)
         require(op.digest(repo.public_journal(work, repo.INSPECTED)) == op.digest(rows), "changed inspection")
-        recording = evidence(rows, grade)
-        op.verify(dict(rows=rows, grade=grade), "complete", scanner_pin, local, set(), restart=19)
+        recording = evidence(rows, grade, twice=twice)
+        op.verify(dict(rows=rows, grade=grade), "complete", scanner_pin, local, set(), restart=19, again=23 if twice else None)
         op.publish(directory, "driver.json", recording)
         return replay(directory, op.digest(dict(plan=pin, recording=op.digest(recording))))
 
@@ -167,13 +211,14 @@ if __name__ == "__main__":
         sub = modes.add_parser(name)
         sub.add_argument("directory", type=Path)
         if name == "freeze":
+            sub.add_argument("--twice", action="store_true", help="also interrupt the first replacement")
             sub.add_argument("--scanner-pin", required=True)
         else:
             sub.add_argument("pin")
         if name != "replay":
             sub.add_argument("--binary", type=Path, required=True)
         if name == "live-disposable":
-            sub.add_argument("--resume", help="external pending digest, only before cleanup reservation")
+            sub.add_argument("--resume", help="latest external digest, only before the next reservation")
             sub.add_argument("--root", type=Path, required=True)
             sub.add_argument("--scanner", type=Path, required=True)
     os.umask(0o077)

@@ -15,14 +15,14 @@ from unittest.mock import patch
 if __package__:
     from . import multifile_case
     from .check_native_ledger import (GRADE_IMAGE, IMAGE, PREFIX_DIGESTS, branch_snapshot, branch_snapshot_with_writers,
-                                      checkpoint_snapshot, seeded_cases, verify,
-                                      verify_branch_prefix, verify_ledger_pending, verify_records, verify_writers)
+                                      checkpoint_snapshot, seeded_cases, verify, verify_branch_prefix,
+                                      verify_ledger_pending, verify_ledger_second, verify_records, verify_writers)
     from .test_control_room import journal
 else:
     import multifile_case
     from check_native_ledger import (GRADE_IMAGE, IMAGE, PREFIX_DIGESTS, branch_snapshot, branch_snapshot_with_writers,
-                                     checkpoint_snapshot, seeded_cases, verify,
-                                     verify_branch_prefix, verify_ledger_pending, verify_records, verify_writers)
+                                     checkpoint_snapshot, seeded_cases, verify, verify_branch_prefix,
+                                     verify_ledger_pending, verify_ledger_second, verify_records, verify_writers)
     from test_control_room import journal
 
 TOKEN = "0123456789abcdef" * 2
@@ -1040,6 +1040,91 @@ class Ledger(unittest.TestCase):
         rows[18]["details"].update(recovered=True, absent_reads=2)
         for restart in (None, 18, 20):
             self.write(rows, restart=restart)
+            self.reject()
+
+    def twice_interrupted_grades(self):
+        rows = repo_graded("ef"*32, "before", "after")
+        for i in (18, 22):
+            rows[i]["details"].update(recovered=True, absent_reads=2)
+        return rows
+
+    def test_second_ledger_removal_extends_first_recovery_without_repeat(self):
+        endpoint = "http://lab:7400"
+        rows = self.twice_interrupted_grades()
+        write_fixture(self.path, rows[:18], endpoint=endpoint)
+        with self.assertRaises(ValueError):
+            verify_ledger_second(self.path, endpoint)
+        first = verify_ledger_pending(self.path, endpoint)
+        write_fixture(self.path, rows[:22], restart=19, endpoint=endpoint)
+        second = verify_ledger_second(self.path, endpoint)
+        self.assertEqual(second[:18], first)
+        self.assertEqual(second, rows[:22])
+        self.reject()
+        with self.assertRaises(ValueError):
+            verify_ledger_pending(self.path, endpoint)
+        write_fixture(self.path, rows, restart=19, again=23, endpoint=endpoint)
+        counts, closed, writers = verify_writers(self.path)
+        self.assertEqual(closed[:22], second)
+        self.assertEqual(writers, [(1, 1), (19, 2), (23, 3)])
+        self.assertEqual(counts, dict(events=28, generations=3, operations=10,
+                                      machines=2, disks=2, points=0))
+        with self.assertRaises(ValueError):
+            verify_ledger_second(self.path, endpoint)
+
+    def test_second_ledger_removal_requires_exact_writer_dispatch_and_endpoint(self):
+        endpoint = "http://lab:7400"
+        rows = self.twice_interrupted_grades()[:22]
+        write_fixture(self.path, rows, restart=19, endpoint=endpoint)
+        with self.assertRaises(ValueError):
+            verify_ledger_second(self.path, endpoint+"/wrong")
+        for restart in (None, 18, 20, 22):
+            write_fixture(self.path, rows, restart=restart, endpoint=endpoint)
+            with self.assertRaises(ValueError):
+                verify_ledger_second(self.path, endpoint)
+        for sql in ("UPDATE runs SET generation=3",
+                    "UPDATE commands SET state='pending' WHERE id=8",
+                    "UPDATE outbox SET generation=1 WHERE operation=8",
+                    "DELETE FROM outbox WHERE operation=6 AND kind='completed'",
+                    "UPDATE commands SET digest=zeroblob(32) WHERE id=8"):
+            with self.subTest(sql=sql):
+                write_fixture(self.path, rows, restart=19, endpoint=endpoint)
+                with closing(sqlite3.connect(self.db)) as db:
+                    db.execute(sql)
+                    db.commit()
+                with self.assertRaises(ValueError):
+                    verify_ledger_second(self.path, endpoint)
+
+    def test_second_ledger_removal_rejects_swapped_targets_and_unverified_first_receipt(self):
+        endpoint = "http://lab:7400"
+        for change in ("missing", "absence", "repeat_stop", "repeat_removal", "handoff"):
+            with self.subTest(change=change):
+                rows = self.twice_interrupted_grades()
+                if change == "missing":
+                    del rows[18]["details"]["recovered"]
+                elif change == "absence":
+                    rows[18]["details"]["absent_reads"] = 1
+                elif change == "handoff":
+                    rows[14]["details"]["handoff_sha256"] = "fe"*32
+                else:
+                    for i in ((19, 20) if change == "repeat_stop" else (21, 22)):
+                        rows[i]["details"]["machine"] = rows[12]["details"]["machine"]
+                write_fixture(self.path, rows[:22], restart=19, endpoint=endpoint)
+                with self.assertRaises(ValueError):
+                    verify_ledger_second(self.path, endpoint)
+                self.write(rows, restart=19, again=23)
+                self.reject()
+
+    def test_second_ledger_removal_rejects_spurious_third_writer_or_receipt(self):
+        rows = self.twice_interrupted_grades()
+        for again in (None, 20, 21, 22, 24, 25):
+            self.write(rows, restart=19, again=again)
+            self.reject()
+        for claims in (dict(recovered=True), dict(recovered=1, absent_reads=2),
+                       dict(recovered=True, absent_reads=2.0), dict(recovered=True, absent_reads=1),
+                       dict(recovered=True, absent_reads=2, extra=True)):
+            altered = deepcopy(rows)
+            altered[22]["details"] = dict(machine=rows[5]["details"]["machine"], **claims)
+            self.write(altered, restart=19, again=23)
             self.reject()
 
     def test_multifile_matching_scans_cannot_splice_files(self):

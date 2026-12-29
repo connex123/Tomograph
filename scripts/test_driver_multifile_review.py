@@ -153,3 +153,114 @@ class DriverRecovery(unittest.TestCase):
                 driver.recover(*args)
             self.assertEqual(invoke.call_count, 1)
             self.assertEqual(invoke.call_args.args[0][1], "--recover-ledger-complete")
+
+
+class DoubleInterruption(unittest.TestCase):
+    """Exercise the complete supervisor with real SQLite, including an operator restart."""
+
+    def setUp(self):
+        import test_multifile_live_review as live
+        lab = self.lab = live.LivePair()
+        self.addCleanup(lab.doCleanups)
+        lab.setUp()
+        self.out = lab.root/"twice"
+        self.plan = driver.freeze(self.out, lab.binary, lab.pin, twice=True)
+        self.endpoint = "http://lab:7400"
+        self.calls = []
+        self.observed = {}
+        for mock in (patch.dict(os.environ, VIRTAX_API=self.endpoint, VIRTAX_API_KEY="fixture"),
+                     patch.object(op.e1_scale, "check_endpoint"),
+                     patch.object(repo.live, "execute", lab.dispatch),
+                     patch.object(repo.live, "inventory", lambda env: self.observed),
+                     patch.object(driver, "interrupt", self.interrupt),
+                     patch.object(driver.subprocess, "run", self.finish)):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def interrupt(self, binary, lock, job, request, *, second=False):
+        self.job = job
+        self.calls.append("left" if second else "right")
+        if second:
+            self.assertEqual(request, dict(self.request, token=fixture.TOKEN))
+            self.grades[18]["details"].update(recovered=True, absent_reads=2)
+            fixture.write_fixture(job, self.grades[:22], restart=19, endpoint=self.endpoint)
+            self.observed["machine"] = []
+        else:
+            self.request = request
+            self.grades = fixture.repo_graded(request["handoff_sha256"], "before", "after")
+            fixture.write_fixture(job, self.grades[:18], endpoint=self.endpoint)
+            self.observed = dict(machine=[self.grades[5]["details"]["machine"]],
+                                 disk=sorted(self.grades[i]["details"]["disk"] for i in (2, 9)),
+                                 point=[], network=[])
+        return repo.live._digest((job/"lab.jsonl").read_bytes())
+
+    def finish(self, command, *, cwd, input, stdout, **kwargs):
+        self.calls.append("disks")
+        self.assertEqual(command, [self.lab.binary, "--recover-ledger-second"])
+        self.assertEqual(input, repo.compact(dict(self.request, token=fixture.TOKEN)))
+        self.grades[22]["details"].update(recovered=True, absent_reads=2)
+        fixture.write_fixture(cwd, self.grades, restart=19, again=23, endpoint=self.endpoint)
+        stdout.write(repo.compact(dict(schema="tomo.repo-grade.v1", inventory_empty=True,
+                                       trials=repo.trials(self.grades, "repo_grade"))))
+        self.observed = {}
+
+    def run_capture(self, resume=None):
+        return driver.capture(self.out, self.lab.root, self.lab.binary, self.lab.scanner, self.plan, resume=resume)
+
+    def stop_before_third(self):
+        with patch.object(driver, "recover", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+            self.run_capture()
+        self.assertEqual(self.calls, ["right", "left"])
+        return op.digest(driver.read(self.out, "second.json"))
+
+    def test_resume_with_latest_pin_only_and_no_repeat(self):
+        pin = self.stop_before_third()
+        stale = op.digest(driver.read(self.out, "pending.json"))
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            self.run_capture(stale)
+        report = self.run_capture(pin)
+        self.assertEqual(report["generations"], 3)
+        self.assertEqual(report["receipt"], [19, 23])
+        self.assertEqual(report["pair"]["operations"], 54)
+        with self.assertRaises((RuntimeError, ValueError)):
+            self.run_capture(pin)
+        self.assertEqual(self.lab.calls, ["--inspect-ledger-complete"])
+        self.assertEqual(self.calls, ["right", "left", "disks"])
+        path = self.out/"driver.json"
+        recording = driver.read(self.out, path.name)
+        path.chmod(0o600)
+        for change in ("target", "absence", "prefix", "writers"):
+            altered = deepcopy(recording)
+            if change in ("target", "absence"):
+                grade = altered["grade"]
+                if change == "target":
+                    for i in (21, 22):
+                        grade[i]["details"]["machine"] = grade[12]["details"]["machine"]
+                else:
+                    grade[22]["details"]["absent_reads"] = 1
+                altered = driver.evidence(altered["rows"], grade, twice=True)
+            elif change == "prefix":
+                altered["cuts"][1]["prefix_sha256"] = altered["cuts"][0]["prefix_sha256"]
+            else:
+                altered["writers"].pop()
+            path.write_bytes(op.archive.canonical(altered))
+            with self.subTest(change=change), self.assertRaises((ValueError, RuntimeError)):
+                driver.replay(self.out, op.digest(dict(plan=self.plan, recording=op.digest(altered))))
+
+    def test_first_target_returned_or_disk_substituted(self):
+        pin = self.stop_before_third()
+        for observed in (dict(self.observed, machine=[self.grades[12]["details"]["machine"]]),
+                         dict(self.observed, disk=["foreign", self.observed["disk"][1]])):
+            with patch.object(repo.live, "inventory", return_value=observed), self.assertRaises(RuntimeError):
+                self.run_capture(pin)
+        self.assertFalse((self.job/"finish.json").exists())
+        self.assertEqual(self.calls, ["right", "left"])
+
+    def test_second_timeout_does_not_authorize_another_cleanup(self):
+        pin = self.stop_before_third()
+        with patch.object(driver.subprocess, "run", side_effect=TimeoutError) as invoke:
+            with self.assertRaises(TimeoutError):
+                self.run_capture(pin)
+            with self.assertRaisesRegex(RuntimeError, "duplicate"):
+                self.run_capture(pin)
+            self.assertEqual(invoke.call_count, 1)

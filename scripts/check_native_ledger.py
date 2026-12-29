@@ -175,6 +175,12 @@ def cross_check(db, lines, events, token, *, open_prefix=False, pending_operatio
                     require(pending == {op: (len(commands), action, None)})
                 if again is None:
                     again = seq
+            elif events[1]["details"].get("role") == "repoleft":
+                # The second writer reconciled the right VM, stopped the
+                # left one and died with its removal still outstanding.
+                require(again is None and (restart, seq, generation, gen) == (19, 23, 2, 3))
+                require(pending == {22: (8, "remove_machine", None)})
+                again = seq
             elif events[1]["details"].get("role") == "gradeleft":
                 # Two seeded trials, then one stop and an outstanding VM
                 # removal. The next writer must close that same operation.
@@ -221,8 +227,9 @@ def cross_check(db, lines, events, token, *, open_prefix=False, pending_operatio
             outbox.append((run, len(outbox) + 1, cid, gen, kind))
     if pending_operation is not None:
         # Lifecycle binds each pending operation to the original boot receipt.
-        require(open_prefix and pending_operation == len(events) and pending_operation in (10, 18, *INSPECTOR_RETIREMENT))
-        action = {10: "capture", 18: "remove_machine", **INSPECTOR_RETIREMENT}[pending_operation]
+        allowed = {10: "capture", 18: "remove_machine", 22: "remove_machine", **INSPECTOR_RETIREMENT}
+        require(open_prefix and pending_operation == len(events) and pending_operation in allowed)
+        action = allowed[pending_operation]
         require(pending == {pending_operation: (len(commands), action, None)})
         commands[-1][-2] = "dispatching"
     else:
@@ -802,7 +809,7 @@ class Lifecycle:
     def repo_grade(self, inventory, *, pending_removal=False):
         """Two separate clean Python boots must reference the same inspection handoff."""
         require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
-        require(self.restart in (None, 19) and self.again is None)
+        require((self.restart, self.again) in ((None, None), (19, None), (19, 23)))
         handoff = None
         sources = []
         profiles = REPO_SOURCES
@@ -822,8 +829,8 @@ class Lifecycle:
             require(handoff is None or current == handoff)
             handoff = current
         if pending_removal or self.restart == 19:
-            # Only the original and full repair can reopen the right VM's
-            # removal. Both trials and the stop precede the pending dispatch.
+            # Only the original and full repair support interrupted removals.
+            # Both trials must precede the cleanup sequence.
             require(tuple(profiles[d][0] for d in sources) == ("before", "after"))
             require(all(rid.isascii() and " " not in rid for rid in self.used))
         elif profiles is REPO_SOURCES:
@@ -1075,7 +1082,7 @@ def private(path, directory=False):
 
 
 def _verify(path, *, branch_prefix=False, seeded_endpoint=None, branch_endpoint=None,
-            checkpoint_endpoint=None, ledger_endpoint=None):
+            checkpoint_endpoint=None, ledger_endpoint=None, ledger_cut=18):
     private(path, directory=True)
     ledger, log = path / "native.sqlite", path / "lab.jsonl"
     private(ledger)
@@ -1084,11 +1091,11 @@ def _verify(path, *, branch_prefix=False, seeded_endpoint=None, branch_endpoint=
         fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
         return _snapshot(path, log.read_bytes(), branch_prefix, seeded_endpoint=seeded_endpoint,
                          branch_endpoint=branch_endpoint, checkpoint_endpoint=checkpoint_endpoint,
-                         ledger_endpoint=ledger_endpoint)[:3]
+                         ledger_endpoint=ledger_endpoint, ledger_cut=ledger_cut)[:3]
 
 
 def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, branch_endpoint=None,
-              checkpoint_endpoint=None, ledger_endpoint=None):
+              checkpoint_endpoint=None, ledger_endpoint=None, ledger_cut=18):
     ledger = path / "native.sqlite"
     open_prefix = branch_prefix or any(value is not None for value in
                                        (seeded_endpoint, checkpoint_endpoint, ledger_endpoint))
@@ -1114,8 +1121,8 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, 
         events = [parse(line) for line in lines]
         pending_operation = None
         if ledger_endpoint is not None:
-            require(len(lines) == 18)
-            pending_operation = 18
+            require(len(lines) == ledger_cut and ledger_cut in (18, 22))
+            pending_operation = ledger_cut
         elif checkpoint_endpoint is not None:
             require(len(lines) == 10)
             pending_operation = 10
@@ -1145,12 +1152,19 @@ def _snapshot(path, raw, branch_prefix, endpoint=None, *, seeded_endpoint=None, 
             pending_operation=pending_operation)
     lifecycle = Lifecycle(protocol, restart, again, tuple(seq for seq, _ in writers[3:]))
     if ledger_endpoint is not None:
-        require(writers == [(1, 1)] and generations == 1 and operations == 6)
+        if ledger_cut == 18:
+            require(writers == [(1, 1)] and generations == 1 and operations == 6)
+        else:
+            require(writers == [(1, 1), (19, 2)] and generations == 2 and operations == 8)
         lifecycle.exact("observed", "inventory", **inventory)
         lifecycle.repo_grade(inventory, pending_removal=True)
-        right = lifecycle.machines["reporight"]
-        lifecycle.remove("stop", machine=right)
-        lifecycle.exact("intent", "remove_machine", machine=right)
+        target = lifecycle.machines["reporight"]
+        lifecycle.remove("stop", machine=target)
+        if ledger_cut == 22:
+            lifecycle.remove("remove_machine", machine=target)
+            target = lifecycle.machines["repoleft"]
+            lifecycle.remove("stop", machine=target)
+        lifecycle.exact("intent", "remove_machine", machine=target)
         require(lifecycle.index == len(protocol))
     elif checkpoint_endpoint is not None:
         require(writers == [(1, 1)] and operations == 3)
@@ -1302,9 +1316,18 @@ def checkpoint_snapshot(path: Path, endpoint: str) -> tuple[list, int]:
 
 def verify_ledger_pending(path: Path, endpoint: str) -> list:
     """Verify the original two-file grader's outstanding right VM removal."""
+    return _ledger_pending(path, endpoint, 18)
+
+
+def verify_ledger_second(path: Path, endpoint: str) -> list:
+    """Verify the recovered right receipt and the second writer's pending left removal."""
+    return _ledger_pending(path, endpoint, 22)
+
+
+def _ledger_pending(path: Path, endpoint: str, cut: int) -> list:
     try:
         require(type(endpoint) is str and endpoint)
-        _, rows, _ = _verify(Path(path), ledger_endpoint=endpoint)
+        _, rows, _ = _verify(Path(path), ledger_endpoint=endpoint, ledger_cut=cut)
         return rows
     except (OSError, sqlite3.Error, LookupError, ValueError, TypeError, RecursionError, OverflowError):
         raise ValueError("pending ledger removal verification failed") from None

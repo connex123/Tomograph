@@ -231,7 +231,11 @@ async fn main() -> ExitCode {
     } else if args == ["--interrupt-ledger-complete"] {
         repo_fork::interrupt_ledger().await
     } else if args == ["--recover-ledger-complete"] {
-        repo_recovery::recover().await
+        repo_recovery::recover(repo_recovery::Mode::First).await
+    } else if args == ["--interrupt-ledger-recovery"] {
+        repo_recovery::recover(repo_recovery::Mode::Interrupt).await
+    } else if args == ["--recover-ledger-second"] {
+        repo_recovery::recover(repo_recovery::Mode::Second).await
     } else if let [flag] = args.as_slice()
         && let Some(pair) = repo_fork::Pair::from_flag(flag, "--grade-")
     {

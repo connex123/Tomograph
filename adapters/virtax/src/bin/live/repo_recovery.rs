@@ -1,4 +1,4 @@
-//! Recover only the original/complete grade after the right grader's removal
+//! Recover only the original/complete grade after either grader's removal
 //! was dispatched. No guest executable or new VM is needed for this path.
 use super::{
     Lab, Result,
@@ -31,13 +31,25 @@ fn request(raw: &[u8]) -> Result<(String, String)> {
     Ok((token.to_owned(), handoff))
 }
 
-fn parse(raw: &str, token: String, handoff: &str) -> Result<(State, Vec<Value>)> {
-    if raw.len() > 32768 || !raw.ends_with('\n') || raw.lines().count() != 18 {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    First,
+    Interrupt,
+    Second,
+}
+
+fn parse(raw: &str, token: String, handoff: &str, mode: Mode) -> Result<(State, Vec<Value>)> {
+    let count = if mode == Mode::Second { 22 } else { 18 };
+    if raw.len() > 32768 || !raw.ends_with('\n') || raw.lines().count() != count {
         return Err(INVALID.into());
     }
-    let mut rows = Vec::with_capacity(18);
+    let mut rows = Vec::with_capacity(count);
     let mut elapsed = 0;
-    for line in raw.split_terminator('\n') {
+    for (index, line) in raw.split_terminator('\n').enumerate() {
+        if index == 18 {
+            // The first recovery measures elapsed time from its own start.
+            elapsed = 0;
+        }
         let row: Value = serde_json::from_str(line).map_err(|_| INVALID)?;
         let time = row["elapsed_us"].as_u64().ok_or(INVALID)?;
         if time < elapsed
@@ -133,6 +145,22 @@ fn parse(raw: &str, token: String, handoff: &str) -> Result<(State, Vec<Value>)>
         "remove_machine",
         json!({"machine":right,"operation":18}),
     )?;
+    if mode == Mode::Second {
+        expect(
+            "receipt",
+            "remove_machine",
+            json!({"machine":right,"operation":18,"recovered":true,"absent_reads":2}),
+        )?;
+        let left = &machines[0];
+        for stage in ["intent", "receipt"] {
+            expect(stage, "stop", json!({"machine":left,"operation":20}))?;
+        }
+        expect(
+            "intent",
+            "remove_machine",
+            json!({"machine":left,"operation":22}),
+        )?;
+    }
     Ok((
         State {
             token,
@@ -144,19 +172,28 @@ fn parse(raw: &str, token: String, handoff: &str) -> Result<(State, Vec<Value>)>
     ))
 }
 
-pub(super) async fn recover() -> Result<Value> {
+pub(super) async fn recover(mode: Mode) -> Result<Value> {
+    if mode == Mode::Interrupt && !cfg!(feature = "fault-drills") {
+        return Err("ledger interruption requires fault-drills".into());
+    }
     if !cfg!(feature = "virtax-021") {
         return Err("ledger recovery requires Virtax 0.1.21".into());
     }
     let (token, handoff) = request(&repo_fork::request()?)?;
     let receipts = Receipts::open(32768)?;
-    let (state, trials) = parse(&receipts.text, token, &handoff)?;
+    let (state, trials) = parse(&receipts.text, token, &handoff, mode)?;
     let mut lab = timeout(
         Duration::from_secs(60),
         Lab::resume_ledger_cleanup(&state, receipts),
     )
     .await
     .map_err(|_| "ledger recovery deadline")??;
+    if mode == Mode::Interrupt {
+        timeout(Duration::from_secs(240), lab.interrupt_ledger_recovery())
+            .await
+            .map_err(|_| "ledger interruption deadline")??;
+        return Err("missed second ledger interruption".into());
+    }
     timeout(Duration::from_secs(240), lab.cleanup())
         .await
         .map_err(|_| "ledger cleanup deadline")??;
@@ -190,7 +227,7 @@ mod tests {
     fn original_dispatch_reconstructs_both_grades_without_machine_ids() {
         let (mut rows, input) = recorded();
         let (token, handoff) = request(input.to_string().as_bytes()).unwrap();
-        let (state, trials) = parse(&projection(&rows), token, &handoff).unwrap();
+        let (state, trials) = parse(&projection(&rows), token, &handoff, Mode::First).unwrap();
         assert_eq!(state.cut, 18);
         assert_eq!(state.disks, ["r01", "r03"]);
         assert_eq!(state.machines, ["r02", "r04"]);
@@ -201,6 +238,42 @@ mod tests {
                 .remove("machine");
             assert_eq!(trials[index], rows[row]["details"]);
         }
+    }
+
+    #[test]
+    fn second_recovery_requires_previous_receipt_and_left_removal() {
+        let (mut rows, input) = recorded();
+        let (token, handoff) = request(input.to_string().as_bytes()).unwrap();
+        let decode = |rows: &[Value], mode| parse(&projection(rows), token.clone(), &handoff, mode);
+        assert!(decode(&rows, Mode::Second).is_err());
+        let (_, first) = decode(&rows, Mode::Interrupt).unwrap();
+        let evidence: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/multifile/driver/driver.json"
+        ))
+        .unwrap();
+        rows.extend_from_slice(&evidence["grade"].as_array().unwrap()[18..22]);
+        let (state, second) = decode(&rows, Mode::Second).unwrap();
+        assert_eq!(state.cut, 22);
+        assert_eq!(first, second);
+        assert!(decode(&rows, Mode::First).is_err());
+        assert!(decode(&rows, Mode::Interrupt).is_err());
+        assert!(decode(&rows[..21], Mode::Second).is_err());
+        for (index, key, value) in [
+            (18, "machine", json!("r02")),
+            (18, "recovered", json!(false)),
+            (18, "absent_reads", json!(1)),
+            (18, "operation", json!(22)),
+            (19, "machine", json!("r04")),
+            (20, "operation", json!(18)),
+            (21, "operation", json!(20)),
+            (21, "machine", json!("r04")),
+        ] {
+            let mut altered = rows.clone();
+            altered[index]["details"][key] = value;
+            assert!(decode(&altered, Mode::Second).is_err(), "{index} {key}");
+        }
+        rows[21]["elapsed_us"] = json!(0);
+        assert!(decode(&rows, Mode::Second).is_err());
     }
 
     #[test]
@@ -218,7 +291,12 @@ mod tests {
             changed[key] = value;
             assert!(
                 request(changed.to_string().as_bytes())
-                    .and_then(|(token, handoff)| parse(&projection(&rows), token, &handoff))
+                    .and_then(|(token, handoff)| parse(
+                        &projection(&rows),
+                        token,
+                        &handoff,
+                        Mode::First
+                    ))
                     .is_err(),
                 "{key}"
             );
@@ -229,7 +307,7 @@ mod tests {
     fn reject_changed_grade_create_stop_or_removal() {
         let (rows, input) = recorded();
         let (token, handoff) = request(input.to_string().as_bytes()).unwrap();
-        let reject = |raw: &str| assert!(parse(raw, token.clone(), &handoff).is_err());
+        let reject = |raw: &str| assert!(parse(raw, token.clone(), &handoff, Mode::First).is_err());
         for (index, key, value) in [
             (1, "source", json!("other")),
             (5, "machine", json!("r04")),

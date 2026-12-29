@@ -84,6 +84,7 @@ enum Mode {
     TemplateCleanup(usize),
     SeededCleanup,
     LedgerCleanup,
+    LedgerSecond,
     InspectorRemoved,
     CapturePending,
     InspectorStopPending,
@@ -167,6 +168,55 @@ fn seeded_tail(events: &[Vec<u8>]) -> Result<()> {
         return Err(ERROR.into());
     }
     super::grade_recovery::seeded_removal_tail(machine, events[15..].iter().map(Vec::as_slice))
+}
+
+// The repository parser checks the complete original pair. Independently
+// bind the second writer's four SQLite events to the original boot IDs.
+fn ledger_second_tail(events: &[Vec<u8>]) -> Result<()> {
+    if events.len() != 22 {
+        return Err(ERROR.into());
+    }
+    let boot = |i: usize, role: &str| -> Result<String> {
+        let row: Value = serde_json::from_slice(&events[i]).map_err(failed)?;
+        let details = &row["details"];
+        if row["stage"] != "receipt" || row["action"] != "boot" || details["role"] != role {
+            return Err(ERROR.into());
+        }
+        Ok(details["machine"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or(ERROR)?
+            .to_owned())
+    };
+    let left = boot(5, "repoleft")?;
+    let right = boot(12, "reporight")?;
+    if left == right {
+        return Err(ERROR.into());
+    }
+    let mut previous = 0;
+    for (bytes, (stage, action, details)) in events[18..].iter().zip([
+        (
+            "receipt",
+            "remove_machine",
+            json!({"machine":right,"operation":18,"absent_reads":2,"recovered":true}),
+        ),
+        ("intent", "stop", json!({"machine":left,"operation":20})),
+        ("receipt", "stop", json!({"machine":left,"operation":20})),
+        (
+            "intent",
+            "remove_machine",
+            json!({"machine":left,"operation":22}),
+        ),
+    ]) {
+        let row: Value = serde_json::from_slice(bytes).map_err(failed)?;
+        let elapsed = row["elapsed_us"].as_u64().ok_or(ERROR)?;
+        let exact = json!({"stage":stage,"action":action,"details":details,"elapsed_us":elapsed});
+        if elapsed < previous || elapsed >= (1 << 53) || exact.to_string().as_bytes() != bytes {
+            return Err(ERROR.into());
+        }
+        previous = elapsed;
+    }
+    Ok(())
 }
 
 // Recover writer boundaries from the private outbox. Replay below checks
@@ -310,6 +360,19 @@ impl Native {
         .map(|(native, _)| native)
     }
 
+    /// The replacement writer closed operation 18 and lost the left removal
+    /// receipt. Only a third writer may reconcile this exact two-writer history.
+    pub(super) fn open_ledger_second(token: &str, log: &str) -> Result<Self> {
+        Self::load(
+            Path::new("native.sqlite"),
+            token,
+            &std::env::var("VIRTAX_API").map_err(failed)?,
+            Some(log),
+            Mode::LedgerSecond,
+        )
+        .map(|(native, _)| native)
+    }
+
     /// Recovery stopped the right seeded grader and lost the removal reply.
     /// A newly fenced writer may only reconcile that original dispatch.
     pub fn open_seeded_cleanup(token: &str, log: &str) -> Result<Self> {
@@ -380,7 +443,10 @@ impl Native {
             pending: BTreeMap::new(),
             poisoned: false,
             needs_recovered_receipt: pending_retirement
-                || matches!(mode, Mode::CapturePending | Mode::LedgerCleanup),
+                || matches!(
+                    mode,
+                    Mode::CapturePending | Mode::LedgerCleanup | Mode::LedgerSecond
+                ),
             #[cfg(feature = "fault-drills")]
             interrupt_projection: None,
         };
@@ -392,6 +458,7 @@ impl Native {
                     Mode::Resolved
                         | Mode::TemplateCleanup(_)
                         | Mode::SeededCleanup
+                        | Mode::LedgerSecond
                         | Mode::InspectorRemoved
                 ) {
                 if ledger.run.generation() < 3 || raw.len() > 32768 {
@@ -417,6 +484,7 @@ impl Native {
                         (68, retirement_writer(&history, 70, "stop", "dispatch")?)
                     }
                     Mode::InspectorRemoved if count == 73 => (68, cleanup_generation()?),
+                    Mode::LedgerSecond if count == 22 && ledger.run.generation() == 3 => (18, 2),
                     Mode::SeededCleanup if count == 18 => (15, cleanup_generation()?),
                     Mode::Resolved if matches!(count, 15 | 16 | 20) => (14, 2),
                     Mode::TemplateCleanup(cut)
@@ -460,6 +528,8 @@ impl Native {
                     resolved_tail(&events)?;
                 } else if mode == Mode::SeededCleanup {
                     seeded_tail(&events)?;
+                } else if mode == Mode::LedgerSecond {
+                    ledger_second_tail(&events)?;
                 } else if pending_retirement || mode == Mode::InspectorRemoved {
                     let trace = events
                         .iter()
@@ -647,12 +717,14 @@ impl Native {
             }
             Mode::CapturePending
             | Mode::LedgerCleanup
+            | Mode::LedgerSecond
             | Mode::SeededCleanup
             | Mode::InspectorStopPending
             | Mode::InspectorRemovalPending
             | Mode::DiskRemovalPending => {
                 let (seq, prefix) = match mode {
                     Mode::CapturePending => (10, "capture/"),
+                    Mode::LedgerSecond => (22, "remove_machine/"),
                     Mode::SeededCleanup | Mode::LedgerCleanup => (18, "remove_machine/"),
                     Mode::InspectorStopPending => (70, "stop/"),
                     Mode::InspectorRemovalPending => (72, "remove_machine/"),
@@ -750,7 +822,9 @@ impl Native {
                     json!({"parent":parent,"point":point,"recovered":true,"inventory_reads":2})
                 }
                 71 => json!({"machine": d["machine"], "recovered": true, "stopped_reads": 2}),
-                19 | 73 => json!({"machine": d["machine"], "recovered": true, "absent_reads": 2}),
+                19 | 23 | 73 => {
+                    json!({"machine": d["machine"], "recovered": true, "absent_reads": 2})
+                }
                 75 | 77 | 79 => json!({"id": d["id"], "recovered": true, "absent_reads": 2}),
                 _ => return Err(ERROR.into()),
             };
@@ -1507,6 +1581,111 @@ mod tests {
             drop(retry);
             assert!(open().is_err());
         });
+    }
+
+    fn ledger_second_rows() -> Vec<Value> {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/runs/multifile/driver/driver.json"
+        ))
+        .unwrap();
+        fixture["grade"].as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn ledger_second_closes_left_dispatch_without_reissuing_it() {
+        for change in [
+            "none",
+            "new",
+            "wrong_id",
+            "unproved",
+            "wrong_writer",
+            "projection",
+        ] {
+            with_ledger(|mut first, f, db, log, id| {
+                let rows = ledger_second_rows();
+                for row in &rows[1..18] {
+                    first.record(f, row.clone()).unwrap();
+                }
+                drop(first);
+                let prefix = fs::read_to_string(log).unwrap();
+                if change == "wrong_writer" {
+                    drop(
+                        Native::load(db, id, "endpoint", Some(&prefix), Mode::LedgerCleanup)
+                            .unwrap(),
+                    );
+                }
+                let (mut second, _) =
+                    Native::load(db, id, "endpoint", Some(&prefix), Mode::LedgerCleanup).unwrap();
+                for row in &rows[18..22] {
+                    second.record(f, row.clone()).unwrap();
+                }
+                drop(second);
+                let mut raw = fs::read_to_string(log).unwrap();
+                if change == "projection" {
+                    raw.pop();
+                }
+                let open = || Native::load(db, id, "endpoint", Some(&raw), Mode::LedgerSecond);
+                if matches!(change, "wrong_writer" | "projection") {
+                    assert!(open().is_err());
+                    return;
+                }
+                let (mut third, _) = open().unwrap();
+                let mut receipt = rows[22].clone();
+                let left = rows[5]["details"]["machine"].as_str().unwrap();
+                assert!(third.pending_target("remove_machine", left));
+                receipt["details"]["recovered"] = json!(true);
+                receipt["details"]["absent_reads"] = json!(2);
+                match change {
+                    "new" => receipt = rows[21].clone(),
+                    "wrong_id" => {
+                        receipt["details"]["machine"] = rows[12]["details"]["machine"].clone()
+                    }
+                    "unproved" => receipt["details"]["absent_reads"] = json!(1),
+                    _ => {}
+                }
+                let result = third.record(f, receipt);
+                if change != "none" {
+                    assert!(result.is_err());
+                    return;
+                }
+                assert_eq!(result.unwrap()["details"]["operation"], 22);
+                assert!(third.settled());
+                let outbox = third.db.events_after(&third.run, 0).unwrap();
+                let last = &outbox[outbox.len() - 2..];
+                assert_eq!(last[0].kind, "dispatch");
+                assert_eq!(last[1].kind, "completed");
+                assert_eq!(last[0].operation, last[1].operation);
+                assert_eq!((last[0].generation, last[1].generation), (2, 3));
+                drop(third);
+                assert!(open().is_err());
+            });
+        }
+    }
+
+    #[test]
+    fn ledger_second_rejects_wrong_recovery_proof_and_swapped_targets() {
+        let rows = ledger_second_rows();
+        let check = |rows: &[Value]| {
+            ledger_second_tail(
+                &rows
+                    .iter()
+                    .map(|row| serde_json::to_vec(row).unwrap())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert!(check(&rows[..22]).is_ok());
+        for (i, key, value) in [
+            (18, "absent_reads", json!(1)),
+            (18, "operation", json!(22)),
+            (18, "machine", rows[5]["details"]["machine"].clone()),
+            (19, "machine", rows[12]["details"]["machine"].clone()),
+            (20, "operation", json!(21)),
+            (21, "machine", rows[12]["details"]["machine"].clone()),
+        ] {
+            let mut altered = rows[..22].to_vec();
+            altered[i]["details"][key] = value;
+            assert!(check(&altered).is_err());
+        }
     }
 
     #[test]

@@ -109,6 +109,8 @@ def protocol(rows, expected, restart=None, again=None, *more):
             if restart == 69 and i-1 in ledger.INSPECTOR_RETIREMENT:
                 require(pending == {i-1: (ledger.INSPECTOR_RETIREMENT[i-1], None)},
                         "wrong pending inspector operation")
+            elif (restart, i) == (19, 23) and len(rows) == 28 and rows[1]["details"].get("role") == "repoleft":
+                require(pending == {22: ("remove_machine", None)}, "wrong pending left removal")
             elif (restart, i) == (69, 74):
                 require(not pending, "operation spans retirement restart")
             else:

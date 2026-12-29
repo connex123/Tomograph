@@ -53,6 +53,7 @@ impl<'a> Expected<'a> {
         let count = match state.cut {
             15 => 2, // before the drill
             18 => 1, // after the right removal, awaiting its receipt
+            22 => 0, // after the left removal, awaiting its receipt
             _ => return Err(CONFLICT.into()),
         };
         Ok(Self {
@@ -264,7 +265,18 @@ mod tests {
         assert!(slots(expected.machines, ["right"].into_iter()).is_err());
         assert!(slots(expected.disks, ["d1"].into_iter()).is_err());
         assert!(slots(expected.disks, ["d1", "foreign"].into_iter()).is_err());
-        for cut in [14, 16, 17, 19] {
+        state.cut = 22;
+        let expected = Expected::ledger(&state).unwrap();
+        assert!(expected.boots().is_empty());
+        assert!(slots(expected.machines, ["left"].into_iter()).is_err());
+        assert!(slots(expected.machines, ["right"].into_iter()).is_err());
+        assert!(slots(expected.disks, ["d1"].into_iter()).is_err());
+        assert!(slots(expected.disks, ["d1", "foreign"].into_iter()).is_err());
+        assert_eq!(
+            slots(expected.disks, ["d2", "d1"].into_iter()).unwrap(),
+            [1, 0]
+        );
+        for cut in [14, 16, 17, 19, 20, 21, 23] {
             state.cut = cut;
             assert!(Expected::ledger(&state).is_err());
         }
