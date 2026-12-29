@@ -14,6 +14,8 @@ require, digest = repo.require, e1_repeat.digest
 # Reverse the workflows and the two fresh submissions in the second block.
 ORDER = (("mask", "repair"), ("shared",), ("shared",), ("repair", "mask"))
 SOURCES = repo.VERSIONS
+ROOT = Path(__file__).resolve().parents[1]/"docs/runs/e1/candidates"
+PIN = "1f14c6321594abfac82eb180421110e7a86bbfe8a85e5c5e41510ee180e5132a"
 
 
 def plan(driver, scanner):
@@ -96,6 +98,10 @@ def replay(directory, pin=None):
                                    by_block_pct=[100*(a-b)/a for a, b in zip(fresh, shared)],
                                    combined_pct=100*(sum(fresh)-sum(shared))/sum(fresh))
     return dict(sha256=actual, plan_sha256=plan_sha, arms=arms, comparisons=comparisons)
+
+
+def published():
+    return replay(ROOT, PIN)
 
 
 def capture(directory, root, binary, scanner, pin):

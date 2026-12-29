@@ -2,6 +2,8 @@
 
 Tomograph records what changes when you fork a running Virtax machine. Follow a retry bug from memory through two independent disk inspections to a clean grading VM.
 
+**Which patch actually fixed the bug?** In the [SQLite candidate comparison](docs/runs/e1/candidates/), one patch caught the exception but still accepted a seven-byte index. The other passed all eight tests. Reviewing both from one parent took about 26 seconds versus 53 seconds separately. Each candidate had its own clean grader. The shared workflow also avoided repeating the baseline grade.
+
 **What does reuse save?** In [two sessions on one host](docs/runs/e1/scale/), six pairs of SQLite branches took 21.61 and 21.68 seconds with one shared parent. Preparing a new parent for each pair took 66.96 and 67.72 seconds. All 72 branch outcomes and 36 parent checks matched across both batch sizes. The three-pair comparison reproduced the [earlier result](docs/runs/e1/repeat/).
 
 **After a reboot** the [six-pair comparison](docs/runs/e1/boot/) still favored reuse in both execution orders. Across two boots, elapsed time fell 67.3% and host CPU fell 62.5%. The same lab reproduced the repository repair on each boot. The timing breakdown separates parent setup from the rest of the repair.

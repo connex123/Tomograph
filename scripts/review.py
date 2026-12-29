@@ -16,6 +16,7 @@ import e1_series
 import e1_repeat
 import e1_scale
 import e1_boot
+import e1_candidates
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -63,6 +64,7 @@ def review(case, batch):
                 recorded=dict(held=held, checkpoints=checkpoints, recovery=history,
                               repository=fork, inspected_repository=inspected,
                               repository_phases=repo_phases.published(),
+                              candidates=e1_candidates.published(),
                               repository_controls=controls, e1=pilot, prefix=prefix, repeated=e1_repeat.published(),
                               scale=e1_scale.replay(e1_scale.ROOT, e1_scale.PIN),
                               boots=e1_boot.replay(ROOT/'docs/runs/e1/boot', BOOT_PIN)),
@@ -114,6 +116,19 @@ def render(report):
     phases = recorded["repository_phases"]
     lines.append(f"  Image imports {phases['import_us']/1e6:.2f}s of {phases['driver_us']/1e6:.2f}s "
                  "combined driver time   |   handoff excluded")
+    candidates = recorded["candidates"]
+    outcomes = candidates["arms"][1]["runs"][0]["outcomes"]
+    lines.extend([
+        "",
+        "Recorded candidate comparison   |   independent inspections and clean grades",
+        f"  Exception mask {outcomes['mask']['passed']}/8   |   seven-byte index still accepted",
+        f"  Full repair {outcomes['after']['passed']}/8   |   no remaining failures",
+    ])
+    elapsed = candidates["comparisons"]["elapsed_us"]
+    for block, (fresh, shared) in enumerate(zip(elapsed["fresh"], elapsed["shared"]), 1):
+        lines.append(f"  Block {block}   two separate reviews {fresh/1e6:.2f}s   |   "
+                     f"one shared review {shared/1e6:.2f}s")
+    lines.append("  The separate reviews also repeat baseline grades and inspections.")
     controls = recorded["repository_controls"]
     lines.extend([
         "",

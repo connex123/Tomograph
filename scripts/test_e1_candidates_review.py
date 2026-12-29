@@ -71,6 +71,20 @@ class Candidates(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "repeated candidate journal"):
             lab.replay(self.out)
 
+    def test_pinned_workflows_and_chart(self):
+        import e1_candidate_chart
+        import xml.etree.ElementTree as xml
+        report = lab.published()
+        self.assertEqual([a["events"] for a in report["arms"]], [288, 144, 144, 288])
+        self.assertEqual([a["elapsed_us"] for a in report["arms"]],
+                         [53251839, 26397051, 26489694, 53045824])
+        for arm in report["arms"]:
+            scores = {k: v["passed"] for run in arm["runs"] for k, v in run["outcomes"].items()}
+            self.assertEqual((scores["mask"], scores["after"]), (7, 8))
+        chart = e1_candidate_chart.render()
+        xml.fromstring(chart)
+        self.assertEqual(chart, (lab.ROOT/"comparison.svg").read_text())
+
     def test_interruption_and_driver_substitution(self):
         self.driver.write_bytes(b"other")
         with self.assertRaisesRegex(RuntimeError, "driver"):
