@@ -8,6 +8,8 @@ import e1_archive as archive
 import e1_meter
 import e1_repeat
 import e1_scale
+import matched_operator
+import matched_verify
 import review_repo_fork as repo
 
 require, digest = repo.require, e1_repeat.digest
@@ -18,20 +20,29 @@ ROOT = Path(__file__).resolve().parents[1]/"docs/runs/e1/candidates"
 PIN = "1f14c6321594abfac82eb180421110e7a86bbfe8a85e5c5e41510ee180e5132a"
 
 
-def plan(driver, scanner):
-    return dict(schema="tomo.candidates.v1", order=ORDER, sources=SOURCES,
+def grade_order(index, mode):
+    return matched_verify.ORDERS[(index-1)//2] if mode == "shared" else (mode,)
+
+
+def plan(driver, scanner, *, matched=False):
+    frozen = dict(schema="tomo.candidates.v1", order=ORDER, sources=SOURCES,
                 driver_sha256=repo.ledger.hex_value(driver, 64),
                 scanner_sha256=repo.ledger.hex_value(scanner, 64),
                 image=repo.ledger.GRADE_IMAGE, sampling_ns=e1_meter.INTERVAL_NS,
                 before=repo.repo_case.BEFORE, mask=repo.ledger.REPO_MASK, after=repo.repo_case.AFTER)
+    if matched:
+        frozen.update(schema="tomo.candidates.matched.v1",
+                      grades=[[grade_order(i, mode) for mode in modes]
+                              for i, modes in enumerate(ORDER, 1)])
+    return frozen
 
 
-def driver_plan(binary, scanner_pin):
-    return plan(hashlib.sha256(binary.read_bytes()).hexdigest(), scanner_pin)
+def driver_plan(binary, scanner_pin, *, matched=False):
+    return plan(hashlib.sha256(binary.read_bytes()).hexdigest(), scanner_pin, matched=matched)
 
 
-def freeze(directory, binary, scanner_pin):
-    frozen = driver_plan(binary, scanner_pin)
+def freeze(directory, binary, scanner_pin, *, matched=False):
+    frozen = driver_plan(binary, scanner_pin, matched=matched)
     directory.mkdir(mode=0o700)
     e1_repeat.publish(directory, "plan.json", frozen)
     return digest(frozen)
@@ -57,14 +68,29 @@ def verify_run(bundle, mode, scanner_pin, tokens):
                 fork_us=rows[-1]["elapsed_us"], grade_us=grade[-1]["elapsed_us"])
 
 
-def verify_arm(record, index, scanner_pin, tokens):
+def verify_matched(bundle, mode, scanner_pin, tokens, index):
+    require(set(bundle) == {"rows", "grades"}, "incomplete matched review")
+    rows, grades = bundle["rows"], bundle["grades"]
+    result = matched_verify.check(rows, grades, scanner_pin, mode, grade_order(index, mode))
+    for journal in (rows, *grades):
+        token = journal[0]["details"]["run_token"]
+        require(token not in tokens, "repeated candidate journal")
+        tokens.add(token)
+    return result
+
+
+def verify_arm(record, index, scanner_pin, tokens, *, matched=False):
     modes = ORDER[index-1]
     require(set(record) == {"index", "runs", "meter"} and type(record["index"]) is int
             and record["index"] == index and type(record["runs"]) is list
             and len(record["runs"]) == len(modes), "wrong candidate slot")
     metrics = e1_meter.validate(record["meter"])
-    runs = [verify_run(bundle, mode, scanner_pin, tokens)
-            for bundle, mode in zip(record["runs"], modes, strict=True)]
+    runs = []
+    for bundle, mode in zip(record["runs"], modes, strict=True):
+        if matched:
+            runs.append(verify_matched(bundle, mode, scanner_pin, tokens, index))
+        else:
+            runs.append(verify_run(bundle, mode, scanner_pin, tokens))
     totals = {k: sum(run[k] for run in runs) for k in
               ("events", "operations", "machines", "preparation_us", "fork_us", "grade_us")}
     require(0 < totals["fork_us"] + totals["grade_us"] <= metrics["elapsed_us"],
@@ -73,18 +99,18 @@ def verify_arm(record, index, scanner_pin, tokens):
                 runs=runs, **totals, **metrics)
 
 
-def replay(directory, pin=None):
+def replay(directory, pin=None, *, matched=False):
     tokens, hashes, arms = set(), [], []
     with archive._directory(directory) as fd:
         frozen = archive._read(fd, "plan.json", compact=True)
         scanner = frozen["scanner_sha256"]
         plan_sha = digest(frozen)
-        require(plan_sha == digest(plan(frozen["driver_sha256"], scanner)), "wrong candidate plan")
+        require(plan_sha == digest(plan(frozen["driver_sha256"], scanner, matched=matched)), "wrong candidate plan")
         previous = 0
         for index in range(1, len(ORDER)+1):
             record = archive._read(fd, f"arm-{index}.json", compact=True)
             hashes.append(digest(record))
-            arms.append(verify_arm(record, index, scanner, tokens))
+            arms.append(verify_arm(record, index, scanner, tokens, matched=matched))
             samples = record["meter"]["samples"]
             require(previous <= samples[0][1], "host CPU counter reset")
             previous = samples[-1][1]
@@ -104,22 +130,26 @@ def published():
     return replay(ROOT, PIN)
 
 
-def capture(directory, root, binary, scanner, pin):
+def capture(directory, root, binary, scanner, pin, *, matched=False):
     repo.ledger.private(directory, directory=True)
     e1_scale.check_endpoint()
     with archive._directory(directory) as fd:
         frozen = archive._read(fd, "plan.json", pin, compact=True)
     scanner_pin = frozen["scanner_sha256"]
-    require(digest(driver_plan(binary, scanner_pin)) == pin, "driver or schedule changed")
+    require(digest(driver_plan(binary, scanner_pin, matched=matched)) == pin, "driver or schedule changed")
     e1_repeat.publish(directory, "started.json", dict(plan_sha256=pin))
     tokens = set()
     for index, modes in enumerate(ORDER, 1):
         with e1_meter.Meter(root) as meter:
-            runs = [repo.capture(root, binary, scanner, scanner_pin, mode=mode) for mode in modes]
+            if matched:
+                runs = [matched_operator.capture(root, binary, scanner, scanner_pin, mode=mode,
+                                                 order=grade_order(index, mode)) for mode in modes]
+            else:
+                runs = [repo.capture(root, binary, scanner, scanner_pin, mode=mode) for mode in modes]
         record = dict(index=index, runs=runs, meter=meter.report())
         e1_repeat.publish(directory, f"arm-{index}.json", record)
-        verify_arm(record, index, scanner_pin, tokens)
-    return replay(directory)
+        verify_arm(record, index, scanner_pin, tokens, matched=matched)
+    return replay(directory, matched=matched)
 
 
 if __name__ == "__main__":
@@ -128,6 +158,8 @@ if __name__ == "__main__":
     for name in ("freeze", "live-disposable", "replay"):
         sub = modes.add_parser(name)
         sub.add_argument("directory", type=Path)
+        sub.add_argument("--matched", action="store_true",
+                         help="grade a clean baseline alongside each candidate in both workflows")
         if name != "freeze":
             sub.add_argument("pin")
         else:

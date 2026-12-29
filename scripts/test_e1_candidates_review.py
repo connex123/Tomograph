@@ -71,6 +71,41 @@ class Candidates(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "repeated candidate journal"):
             lab.replay(self.out)
 
+    def test_matched_order_and_rejection_of_legacy_recording(self):
+        def simulate(root, binary, scanner, scanner_pin, *, mode, order):
+            self.calls.append(order)
+            pair = {"repair": ("baseline", "repair"), "mask": ("baseline", "mask"),
+                    "shared": ("mask", "repair")}[mode]
+            rows = fixtures.repo_inspected(*pair)
+            for scan in lab.repo.branch.details(rows, "file_check"):
+                scan["scanner_sha256"] = scanner_pin
+            offset = 3*len(self.calls)
+            rows = self.public(rows, offset)
+            requests = lab.matched_verify.requests(rows, scanner_pin, mode, order)
+            grades = [self.public(fixtures.repo_graded(request["handoff_sha256"], "baseline", name), offset+i)
+                      for i, (request, name) in enumerate(zip(requests, order), 1)]
+            return dict(rows=rows, grades=grades)
+
+        directory = self.root/"matched"
+        pin = lab.freeze(directory, self.driver, lab.repo.SCANNER_PIN, matched=True)
+        self.assertNotEqual(pin, self.pin)
+        meters = [dict(schema=lab.e1_meter.SCHEMA, ticks_per_second=100, cpu_us=10000,
+                       elapsed_us=100000, peak_memory_bytes=0, peak_storage_bytes=0,
+                       samples=[[0, i, 0, 0], [100000000, i+1, 0, 0]]) for i in range(4)]
+        with patch.object(lab.e1_scale, "check_endpoint"), \
+                patch.object(lab.matched_operator, "capture", simulate), \
+                patch.object(lab.e1_meter.Meter, "report", side_effect=meters):
+            report = lab.capture(directory, self.root, self.driver, self.root/"scanner", pin, matched=True)
+        self.assertEqual(self.calls, [("mask",), ("repair",), ("mask", "repair"),
+                                      ("repair", "mask"), ("repair",), ("mask",)])
+        self.assertEqual([a["machines"] for a in report["arms"]], [16, 10, 10, 16])
+        for a in report["arms"]:
+            self.assertEqual(sum(len(r["outcomes"]) for r in a["runs"]), 2)
+        with self.assertRaisesRegex(RuntimeError, "wrong candidate plan"):
+            lab.replay(directory)
+        with self.assertRaisesRegex(RuntimeError, "wrong candidate plan"):
+            lab.replay(lab.ROOT, matched=True)
+
     def test_pinned_workflows_and_chart(self):
         import e1_candidate_chart
         import xml.etree.ElementTree as xml

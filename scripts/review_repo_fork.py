@@ -4,6 +4,7 @@ Replay rechecks the recorded lifecycle and the pinned local regression. It
 does not independently authenticate the host or the reported guest execution.
 """
 import argparse
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -189,10 +190,9 @@ def inspected_capture(root, lock, env, binary, work, scanner, pin, *, mode="repa
     return dict(schema=GRADED, rows=rows, grade=grade, summary=summary)
 
 
-def capture(root, binary, scanner=None, scanner_pin=None, *, controls=False, mode="repair"):
-    require(mode in VERSIONS and (mode == "repair" or scanner is not None),
-            "candidate modes require inspected grading")
-    require(not controls or scanner is None, "controls must run separately from inspected grading")
+@contextmanager
+def job(root, binary, scanner, scanner_pin):
+    """Validate the operator inputs and hold the exclusive lab lock across every dispatch."""
     root, binary = root.resolve(strict=True), binary.resolve(strict=True)
     ledger.private(root, directory=True)
     require((scanner is None) == (scanner_pin is None), "scanner and digest must be supplied together")
@@ -212,6 +212,14 @@ def capture(root, binary, scanner=None, scanner_pin=None, *, controls=False, mod
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         work = Path(tempfile.mkdtemp(prefix="repo-fork-", dir=root))
         print(f"Private repository job {work.name}", file=sys.stderr, flush=True)
+        yield root, binary, scanner, env, lock, work
+
+
+def capture(root, binary, scanner=None, scanner_pin=None, *, controls=False, mode="repair"):
+    require(mode in VERSIONS and (mode == "repair" or scanner is not None),
+            "candidate modes require inspected grading")
+    require(not controls or scanner is None, "controls must run separately from inspected grading")
+    with job(root, binary, scanner, scanner_pin) as (root, binary, scanner, env, lock, work):
         if scanner is None:
             flag = "--control-repo-fork" if controls else "--live-repo-fork"
             live.execute(root, lock, env, [binary, flag], work=work)

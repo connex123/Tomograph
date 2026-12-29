@@ -177,3 +177,16 @@ python3 scripts/e1_candidates.py replay "$OUT" "$RECORDING_SHA256"
 Each block compares the same two fixed changes. The exception mask still accepts a seven-byte index. The repair passes all eight cases. Two fresh reviews pair each change with the original. A shared review restores the mask and repair from one Point, then checks that the parent retains both original failures. Every review includes an unapproved source control, two separate inspections of both captured disks and two clean VM grades. Graders reconstruct the pinned revisions and require their hashes to match the inspected bytes. Neither candidate supplies executable code to a clean grader.
 
 The first block runs fresh then shared. The second reverses the workflows and the order of fresh submissions. A shared review performs fewer baseline checks, inspection rounds and clean baseline grades. Compare complete workflow costs and report driver phases separately. Do not attribute the entire difference to the parent capture. Keep interrupted runs separate. Offline review requires plan.json, four arm files and the final recording digest.
+
+### Matching the clean grades
+
+Keep the driver and scanner fixed. Use a new results directory for the matched protocol. The original recording and matched recording use distinct plans and cannot substitute for each other.
+
+```sh
+OUT=$LAB/matched-01
+PLAN=$(python3 scripts/e1_candidates.py freeze --matched "$OUT" --binary "$DRIVER" --scanner-pin "$SCANNER_SHA256")
+python3 scripts/e1_candidates.py live-disposable --matched "$OUT" "$PLAN" --binary "$DRIVER" --root "$LAB" --scanner "$SCANNER"
+python3 scripts/e1_candidates.py replay --matched "$OUT" "$RECORDING_SHA256"
+```
+
+Each candidate gets a freshly booted baseline grader and a freshly booted candidate grader. Both workflows grade the mask before the repair in block one, then reverse grade order in block two. The shared fork still executes B before A. Every handoff binds the full inspected journal digest, mode, order, candidate side and both pinned sources. Each grade must match the corresponding handoff. The shared fork verifies the original on the parent and reconstructs it from the pinned fixture for grading. Its two inspectors read the two candidate disks. Separate reviews additionally inspect the baseline child twice per candidate. These differing inspection and control costs limit claims about parent preparation alone.
