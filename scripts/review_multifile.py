@@ -2,6 +2,8 @@
 import argparse
 import hashlib
 import os
+import re
+import sys
 from pathlib import Path
 
 import e1_archive as archive
@@ -99,7 +101,66 @@ def published():
     return replay(ROOT, PIN)
 
 
-def capture(directory, root, binary, scanner, pin):
+PHASES = tuple((mode, stage) for mode in PAIRS for stage in ("inspected", "graded"))
+
+
+def identity(path):
+    meta = path.stat()
+    return [meta.st_dev, meta.st_ino]
+
+
+def advance(head, phase, record):
+    return digest(dict(previous=head, phase=phase, evidence=digest(record)))
+
+
+def history(directory, lab, start, scanner_pin, local):
+    """Rebuild the closed prefix. Even one unpaired intent blocks all retries."""
+    names = {"plan.json", "started.json"}
+    head = digest(start)
+    tokens = set()
+    inspection = None
+    with archive._directory(directory) as fd:
+        present = set(os.listdir(fd))
+        archive._read(fd, "plan.json", start["plan"], compact=True)
+        archive._read(fd, "started.json", head, compact=True)
+        closed = 0
+        for mode, stage in PHASES:
+            phase = mode+"-"+stage
+            intent = phase+"-intent.json"
+            evidence = phase+".json" if stage == "inspected" else mode+".json"
+            if intent not in present:
+                break
+            require(evidence in present, "unclosed dispatch requires manual reconciliation")
+            names.update((intent, evidence))
+            marker = archive._read(fd, intent, compact=True)
+            parent = marker["work"]
+            require(re.fullmatch(r"repo-fork-[a-z0-9_]+", parent)
+                    and marker == dict(previous=head, phase=phase, work=parent), "wrong dispatch intent")
+            repo.ledger.private(lab/parent, directory=True)
+            job = lab/parent/phase
+            record = archive._read(fd, evidence, compact=True)
+            if stage == "inspected":
+                rows = record["rows"]
+                request = admit(rows, mode, scanner_pin, local)
+                require(digest(repo.public_journal(job, repo.INSPECTED)) == digest(rows),
+                        "private inspection changed")
+                require(rows[0]["details"]["run_token"] not in tokens, "duplicate ledger journal")
+                require(digest(record) == digest(dict(rows=rows, request=request)), "changed grading request")
+                inspection = record
+            else:
+                require(digest(record["rows"]) == digest(inspection["rows"]), "changed inspection")
+                require(digest(repo.public_journal(job, repo.GRADE)) == digest(record["grade"])
+                        and repo.live._read_job(job/"request.json") == repo.compact(inspection["request"]),
+                        "private grade changed")
+                verify(record, mode, scanner_pin, local, tokens)
+                inspection = None
+            head = advance(head, phase, record)
+            closed += 1
+        require(names == present, "unexpected state or duplicate capture")
+    return closed, head, inspection
+
+
+def capture(directory, root, binary, scanner, pin, *, resume=None, checkpoint=None):
     repo.ledger.private(directory, directory=True)
     e1_scale.check_endpoint()
     with archive._directory(directory) as fd:
@@ -107,25 +168,51 @@ def capture(directory, root, binary, scanner, pin):
     scanner_pin = frozen["scanner_sha256"]
     require(digest(plan(hashlib.sha256(binary.read_bytes()).hexdigest(), scanner_pin)) == pin,
             "driver or ledger plan changed")
-    local, tokens = case.run(), set()
-    publish(directory, "started.json", dict(plan_sha256=pin))
-    for mode in PAIRS:
-        with repo.job(root, binary, scanner, scanner_pin) as (lab, driver, tool, env, lock, work):
-            repo.live.execute(lab, lock, env, [driver, "--inspect-ledger-"+mode, tool, scanner_pin], work=work)
-            rows = repo.public_journal(work, repo.INSPECTED)
-            require(rows[0]["details"]["run_token"] not in tokens, "duplicate ledger journal")
-            payload = repo.compact(admit(rows, mode, scanner_pin, local))
-            require(repo.live.publish(work, "request.json", payload), "duplicate grading request")
-            grading = work/"grade"
-            grading.mkdir(mode=0o700)
-            repo.live.execute(lab, lock, env, [driver, "--grade-ledger-"+mode], payload, work=grading)
-            grade = repo.public_journal(grading, repo.GRADE)
-            require(digest(repo.public_journal(work, repo.INSPECTED)) == digest(rows)
-                    and repo.live._read_job(work/"request.json") == payload, "inspection changed during grading")
-            bundle = dict(rows=rows, grade=grade)
-            verify(bundle, mode, scanner_pin, local, tokens)
-            publish(directory, mode+".json", bundle)
-    return replay(directory, None)
+    local = case.run()
+    with repo.job(root, binary, scanner, scanner_pin) as (lab, driver, tool, env, lock, work):
+        start = dict(schema="tomo.ledger-resume.v1", plan=pin, lab=identity(lab), output=identity(directory))
+        if resume is None:
+            require(not (directory/"started.json").exists(), "duplicate capture")
+            start["nonce"] = os.urandom(16).hex()
+            publish(directory, "started.json", start)
+        else:
+            with archive._directory(directory) as fd:
+                start["nonce"] = archive._read(fd, "started.json", compact=True)["nonce"]
+
+        closed, head, inspection = history(directory, lab, start, scanner_pin, local)
+        require((resume is None and closed == 0) or (closed > 0 and resume == head),
+                "stale or missing recovery checkpoint")
+        for index, (mode, stage) in enumerate(PHASES[closed:], closed):
+            phase = mode+"-"+stage
+            job = work/phase
+            job.mkdir(mode=0o700)
+            publish(directory, phase+"-intent.json", dict(previous=head, phase=phase, work=work.name))
+            if stage == "inspected":
+                repo.live.execute(lab, lock, env, [driver, "--inspect-ledger-"+mode, tool, scanner_pin], work=job)
+                rows = repo.public_journal(job, repo.INSPECTED)
+                record = dict(rows=rows, request=admit(rows, mode, scanner_pin, local))
+                name = phase+".json"
+            else:
+                payload = repo.compact(inspection["request"])
+                require(repo.live.publish(job, "request.json", payload), "duplicate grading request")
+                repo.live.execute(lab, lock, env, [driver, "--grade-ledger-"+mode], payload, work=job)
+                record = dict(rows=inspection["rows"], grade=repo.public_journal(job, repo.GRADE))
+                require(repo.live._read_job(job/"request.json") == payload, "changed request")
+                verify(record, mode, scanner_pin, local, set())
+                name = mode+".json"
+            publish(directory, name, record)
+            expected = advance(head, phase, record)
+            count, head, inspection = history(directory, lab, start, scanner_pin, local)
+            require(count == index+1 and head == expected, "history changed during dispatch")
+            if checkpoint:
+                checkpoint(phase, head)
+        result = replay(directory, None)
+        publish(directory, "done.json", dict(checkpoint=head, recording=result["sha256"]))
+        return result
+
+
+def receipt(phase, head):
+    print(phase, head, file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":
@@ -141,6 +228,8 @@ if __name__ == "__main__":
         if name != "replay":
             sub.add_argument("--binary", type=Path, required=True)
         if name == "live-disposable":
+            sub.set_defaults(checkpoint=receipt)
+            sub.add_argument("--resume", help="latest checkpoint digest saved outside the run directory")
             sub.add_argument("--root", type=Path, required=True)
             sub.add_argument("--scanner", type=Path, required=True)
     os.umask(0o077)
