@@ -53,8 +53,12 @@ def replay(directory, pin):
                 generations=3 if twice else 2)
 
 
-def published(baseline):
-    report = replay(op.ROOT/"driver", "c562b554eecd4275d0f30dcb23632e2f92559ba6f930cf1af03d65eb07f374bf")
+def published(baseline, *, twice=False):
+    if twice:
+        report = replay(op.ROOT/"twice", "54eec1059d6ceb28623070de89196da0371a636e343a6e3b4af33fe40758cc86")
+    else:
+        report = replay(op.ROOT/"driver", "c562b554eecd4275d0f30dcb23632e2f92559ba6f930cf1af03d65eb07f374bf")
+    require(report["generations"] == (3 if twice else 2), "wrong driver schedule")
     prior = next(pair for pair in baseline["pairs"] if pair["mode"] == "complete")
     recovered = report["pair"]
     require(prior["results"] == recovered["results"]

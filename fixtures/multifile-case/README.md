@@ -57,3 +57,15 @@ python3 scripts/multifile_driver.py live-disposable "$OUT" "$PLAN" --binary "$DR
 ```
 
 Save the pending digest printed to stderr outside the run directory. The supervisor normally completes recovery itself. If it exits after printing that digest and before reserving cleanup, repeat the live command with `--resume "$PENDING"` using the saved digest. Keep the original lab root, endpoint, binaries and private directories. If the digest is unavailable or cleanup has already been reserved, preserve the journals and reconcile manually. Never clear an intent to retry. Only `plan.json` and `driver.json` belong in the [public recording](../../docs/runs/multifile/driver/).
+
+### Two successive driver deaths
+
+Use a fresh private directory and freeze the two-interruption schedule explicitly. The live command reads that schedule from the pinned plan.
+
+```sh
+OUT=$LAB/ledger-driver-02
+PLAN=$(python3 scripts/multifile_driver.py freeze "$OUT" --twice --binary "$DRIVER" --scanner-pin "$SCANNER_SHA256")
+python3 scripts/multifile_driver.py live-disposable "$OUT" "$PLAN" --binary "$DRIVER" --scanner "$SCANNER" --root "$LAB"
+```
+
+The supervisor kills the original driver after removing the right VM. It then kills the first replacement after removing the left VM. Keep both stderr receipts in a trusted log. If the supervisor itself stops after printing a receipt, use only the latest digest with `--resume`. The `pending` digest can authorize the first recovery before its reservation. The `second` digest binds the earlier checkpoint and can authorize final cleanup before its reservation. After either reservation without a corresponding result, preserve all private evidence and investigate. Never delete a reservation to force a retry.

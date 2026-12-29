@@ -70,6 +70,7 @@ def review(case, batch):
                 recorded=dict(multifile=ledger, ledger_drill=multifile_drill.published(ledger),
                               ledger_active=multifile_active.published(ledger),
                               ledger_driver=multifile_driver.published(ledger),
+                              ledger_twice=multifile_driver.published(ledger, twice=True),
                               held=held, checkpoints=checkpoints, recovery=history,
                               repository=fork, inspected_repository=inspected,
                               repository_phases=repo_phases.published(),
@@ -123,7 +124,9 @@ def render(report):
                   f"  Active VM drill   {len(recorded['ledger_active']['phases'])} operator kills during jobs"
                   "   |   original drivers finished and grades matched",
                   f"  Driver loss   removal {recorded['ledger_driver']['pending']} confirmed by a new writer"
-                  f" at event {recorded['ledger_driver']['receipt']}   |   no repeat dispatch"])
+                  f" at event {recorded['ledger_driver']['receipt']}   |   no repeat dispatch",
+                  f"  Two driver losses   {recorded['ledger_twice']['generations']} writers"
+                  "   |   both VM removals confirmed once   |   grades unchanged"])
     fork = recorded["repository"]
     lines.extend([
         "",
