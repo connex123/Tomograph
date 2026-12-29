@@ -66,6 +66,7 @@ def review(case, batch):
                               repository=fork, inspected_repository=inspected,
                               repository_phases=repo_phases.published(),
                               candidates=e1_candidates.published(),
+                              matched=e1_candidates.published_matched(),
                               repository_controls=controls, e1=pilot, prefix=prefix, repeated=e1_repeat.published(),
                               scale=e1_scale.replay(e1_scale.ROOT, e1_scale.PIN),
                               boots=e1_boot.replay(ROOT/'docs/runs/e1/boot', BOOT_PIN)),
@@ -131,6 +132,13 @@ def render(report):
         lines.append(f"  Block {block}   two separate reviews {fresh/1e6:.2f}s   |   "
                      f"one shared review {shared/1e6:.2f}s")
     lines.append("  The separate reviews also repeat baseline grades and inspections.")
+    matched = recorded["matched"]["comparisons"]
+    lines.extend(["", "Recorded comparison with equal grading   |   four clean VMs per workflow"])
+    for index, (fresh, shared) in enumerate(zip(matched["elapsed_us"]["fresh"],
+                                                 matched["elapsed_us"]["shared"]), 1):
+        lines.append(f"  Block {index}   separate {fresh/1e6:.2f}s   |   shared {shared/1e6:.2f}s")
+    lines.append(f"  Shared review saved {matched['elapsed_us']['combined_pct']:.1f}% elapsed "
+                 f"and {matched['cpu_us']['combined_pct']:.1f}% host CPU. Inspection counts still differ.")
     controls = recorded["repository_controls"]
     lines.extend([
         "",

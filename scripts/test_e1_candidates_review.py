@@ -120,6 +120,19 @@ class Candidates(unittest.TestCase):
         xml.fromstring(chart)
         self.assertEqual(chart, (lab.ROOT/"comparison.svg").read_text())
 
+    def test_matched_published_grades_and_chart(self):
+        import e1_candidate_chart
+        import xml.etree.ElementTree as xml
+        report = lab.published_matched()
+        self.assertEqual(sum(a["events"] for a in report["arms"]), 920)
+        self.assertEqual(sum(a["operations"] for a in report["arms"]), 344)
+        for arm in report["arms"]:
+            outcomes = [g for r in arm["runs"] for g in r["outcomes"]]
+            self.assertEqual(sorted((g["baseline"], g["passed"]) for g in outcomes), [(6, 7), (6, 8)])
+        chart = e1_candidate_chart.render(matched=True)
+        xml.fromstring(chart)
+        self.assertEqual(chart, (lab.MATCHED_ROOT/"comparison.svg").read_text())
+
     def test_interruption_and_driver_substitution(self):
         self.driver.write_bytes(b"other")
         with self.assertRaisesRegex(RuntimeError, "driver"):

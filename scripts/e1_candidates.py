@@ -20,6 +20,10 @@ ROOT = Path(__file__).resolve().parents[1]/"docs/runs/e1/candidates"
 PIN = "1f14c6321594abfac82eb180421110e7a86bbfe8a85e5c5e41510ee180e5132a"
 
 
+MATCHED_ROOT = ROOT.parent/"matched"
+MATCHED_PIN = "eaedba6bf12bfa631c82495bc1649b670d048f46a0dec09ac764a11b96fad9d9"
+
+
 def grade_order(index, mode):
     return matched_verify.ORDERS[(index-1)//2] if mode == "shared" else (mode,)
 
@@ -124,6 +128,10 @@ def replay(directory, pin=None, *, matched=False):
                                    by_block_pct=[100*(a-b)/a for a, b in zip(fresh, shared)],
                                    combined_pct=100*(sum(fresh)-sum(shared))/sum(fresh))
     return dict(sha256=actual, plan_sha256=plan_sha, arms=arms, comparisons=comparisons)
+
+
+def published_matched():
+    return replay(MATCHED_ROOT, MATCHED_PIN, matched=True)
 
 
 def published():

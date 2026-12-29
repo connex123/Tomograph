@@ -2,7 +2,9 @@
 
 Tomograph records what changes when you fork a running Virtax machine. Follow a retry bug from memory through two independent disk inspections to a clean grading VM.
 
-**Which patch actually fixed the bug?** In the [SQLite candidate comparison](docs/runs/e1/candidates/), one patch caught the exception but still accepted a seven-byte index. The other passed all eight tests. Reviewing both from one parent took about 26 seconds versus 53 seconds separately. Each candidate had its own clean grader. The shared workflow also avoided repeating the baseline grade.
+**Which patch fixed the bug?** One change caught an exception but still accepted a seven-byte SQLite index. The full repair passed all eight cases. In the [comparison with equal grading](docs/runs/e1/matched/), each patch got its own fresh baseline and candidate graders. Sharing a prepared parent saved 31.3% elapsed time across two blocks on one host. Separate reviews also repeated inspections and controls.
+
+The [local two-file ledger case](fixtures/multifile-case/) shows why a score alone can mislead. Two partial repairs each pass six tests and leave different bugs. The offline reviewer runs both and checks the complete repair.
 
 **What does reuse save?** In [two sessions on one host](docs/runs/e1/scale/), six pairs of SQLite branches took 21.61 and 21.68 seconds with one shared parent. Preparing a new parent for each pair took 66.96 and 67.72 seconds. All 72 branch outcomes and 36 parent checks matched across both batch sizes. The three-pair comparison reproduced the [earlier result](docs/runs/e1/repeat/).
 

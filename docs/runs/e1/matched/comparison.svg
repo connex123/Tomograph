@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 432" role="img" aria-labelledby="title desc">
+<title id="title">Two candidate patches for a SQLite index bug</title>
+<desc id="desc">Clean graders found a remaining failure in the exception mask. The full repair passed every case. Bars show elapsed time by workflow and phase.</desc>
+<rect width="900" height="432" fill="#f5f8fb" rx="12"/>
+<g font-family="system-ui,sans-serif" fill="#163247" font-size="15">
+<text x="28" y="41" font-size="24" font-weight="650">Same clean grades, different workflows</text>
+<text x="872" y="40" text-anchor="end">SQLite   /   8 regression cases</text>
+<text x="28" y="83" font-weight="600">Original</text>
+<text x="290" y="83" text-anchor="end" fill="#50667c" font-weight="700">6/8</text>
+<rect x="28" y="98" width="30" height="12" rx="2" fill="#50667c"/>
+<rect x="61" y="98" width="30" height="12" rx="2" fill="#50667c"/>
+<rect x="94" y="98" width="30" height="12" rx="2" fill="#50667c"/>
+<rect x="127" y="98" width="30" height="12" rx="2" fill="#50667c"/>
+<rect x="160" y="98" width="30" height="12" rx="2" fill="#50667c"/>
+<rect x="193" y="98" width="30" height="12" rx="2" fill="#50667c"/>
+<rect x="226" y="98" width="30" height="12" rx="2" fill="#d5e0e8"/>
+<rect x="259" y="98" width="30" height="12" rx="2" fill="#d5e0e8"/>
+<text x="315" y="83" font-weight="600">Exception mask</text>
+<text x="577" y="83" text-anchor="end" fill="#99520b" font-weight="700">7/8</text>
+<rect x="315" y="98" width="30" height="12" rx="2" fill="#99520b"/>
+<rect x="348" y="98" width="30" height="12" rx="2" fill="#99520b"/>
+<rect x="381" y="98" width="30" height="12" rx="2" fill="#99520b"/>
+<rect x="414" y="98" width="30" height="12" rx="2" fill="#99520b"/>
+<rect x="447" y="98" width="30" height="12" rx="2" fill="#99520b"/>
+<rect x="480" y="98" width="30" height="12" rx="2" fill="#99520b"/>
+<rect x="513" y="98" width="30" height="12" rx="2" fill="#99520b"/>
+<rect x="546" y="98" width="30" height="12" rx="2" fill="#d5e0e8"/>
+<text x="602" y="83" font-weight="600">Full repair</text>
+<text x="864" y="83" text-anchor="end" fill="#087360" font-weight="700">8/8</text>
+<rect x="602" y="98" width="30" height="12" rx="2" fill="#087360"/>
+<rect x="635" y="98" width="30" height="12" rx="2" fill="#087360"/>
+<rect x="668" y="98" width="30" height="12" rx="2" fill="#087360"/>
+<rect x="701" y="98" width="30" height="12" rx="2" fill="#087360"/>
+<rect x="734" y="98" width="30" height="12" rx="2" fill="#087360"/>
+<rect x="767" y="98" width="30" height="12" rx="2" fill="#087360"/>
+<rect x="800" y="98" width="30" height="12" rx="2" fill="#087360"/>
+<rect x="833" y="98" width="30" height="12" rx="2" fill="#087360"/>
+<text x="28" y="142">Each patch gets a fresh baseline grader and a fresh candidate grader in both workflows.</text>
+<path d="M28 167H872" stroke="#cfdae1"/>
+<rect x="28" y="191" width="14" height="14" rx="2" fill="#2866ac"/>
+<text x="49" y="204">Prepare parent</text>
+<rect x="257" y="191" width="14" height="14" rx="2" fill="#128374"/>
+<text x="278" y="204">Fork and inspect</text>
+<rect x="478" y="191" width="14" height="14" rx="2" fill="#754998"/>
+<text x="499" y="204">Clean grading</text>
+<rect x="674" y="191" width="14" height="14" rx="2" fill="#cd801d"/>
+<text x="695" y="204">Other overhead</text>
+<text x="28" y="247" font-weight="650">Block 1</text>
+<text x="205" y="247" text-anchor="end">Separate</text>
+<rect x="224.000" y="228" width="191.536" height="28" fill="#2866ac"/>
+<rect x="415.536" y="228" width="164.335" height="28" fill="#128374"/>
+<rect x="579.870" y="228" width="204.163" height="28" fill="#754998"/>
+<rect x="784.034" y="228" width="4.966" height="28" fill="#cd801d"/>
+<text x="799.000" y="247" font-weight="650">54.35s</text>
+<text x="205" y="288" text-anchor="end">Shared</text>
+<rect x="224.000" y="269" width="93.431" height="28" fill="#2866ac"/>
+<rect x="317.431" y="269" width="84.396" height="28" fill="#128374"/>
+<rect x="401.827" y="269" width="214.190" height="28" fill="#754998"/>
+<rect x="616.017" y="269" width="3.058" height="28" fill="#cd801d"/>
+<text x="629.076" y="288" font-weight="650">38.00s</text>
+<text x="28" y="342" font-weight="650">Block 2</text>
+<text x="205" y="342" text-anchor="end">Shared</text>
+<rect x="224.000" y="323" width="86.730" height="28" fill="#2866ac"/>
+<rect x="310.730" y="323" width="83.552" height="28" fill="#128374"/>
+<rect x="394.282" y="323" width="204.970" height="28" fill="#754998"/>
+<rect x="599.251" y="323" width="3.684" height="28" fill="#cd801d"/>
+<text x="612.936" y="342" font-weight="650">36.45s</text>
+<text x="205" y="383" text-anchor="end">Separate</text>
+<rect x="224.000" y="364" width="187.533" height="28" fill="#2866ac"/>
+<rect x="411.533" y="364" width="163.192" height="28" fill="#128374"/>
+<rect x="574.725" y="364" width="205.995" height="28" fill="#754998"/>
+<rect x="780.720" y="364" width="5.432" height="28" fill="#cd801d"/>
+<text x="796.152" y="383" font-weight="650">54.07s</text>
+</g></svg>
