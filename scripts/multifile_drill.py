@@ -38,6 +38,15 @@ def verify(directory, pin):
     return dict(sha256=pin, phases=[cut["phase"] for cut in cuts], recording=result)
 
 
+def published(baseline):
+    report = verify(op.ROOT/"recovery", "9a8c9ead220a2600ac5daf63d07b0082f846a0fc3381c36a1dcd05e82c92b90e")
+    for prior, recovered in zip(baseline["pairs"], report["recording"]["pairs"], strict=True):
+        op.require(prior["results"] == recovered["results"]
+                   and prior["handoff_sha256"] != recovered["handoff_sha256"],
+                   "expected matching grades from independent forks")
+    return report
+
+
 def drill(directory, **kwargs):
     args = dict(directory=directory, **kwargs)
     ctx = multiprocessing.get_context("fork")

@@ -70,6 +70,13 @@ class Recovery(unittest.TestCase):
         self.lab.out = shutil.copytree(self.lab.out, self.lab.root/"copy")
         self.reject(pin)
 
+    def test_changed_private_report_blocks_grade_despite_intact_checkpoint(self):
+        pin = self.interrupt("complete-inspected")
+        report, = self.lab.root.glob("repo-fork-*/complete-inspected/report.json")
+        report.chmod(0o600)
+        report.write_bytes(b"{}")
+        self.reject(pin)
+
     def test_earlier_valid_pin_cannot_authorize_next_job(self):
         stale = self.interrupt("complete-inspected")
         current = self.interrupt("partials-inspected")

@@ -19,6 +19,7 @@ import e1_boot
 import e1_candidates
 import multifile_case
 import review_multifile
+import multifile_drill
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -62,8 +63,10 @@ def review(case, batch):
     prefix = e1_series.replay(ROOT/"docs/runs/e1/prefix", PREFIX_PIN)
     pilot = e1_summary.review()
     pilot["phases"] = e1_phases.summarize()
+    ledger = review_multifile.published()
     return dict(schema="tomo.review.v1", live_run=False,
-                recorded=dict(multifile=review_multifile.published(), held=held, checkpoints=checkpoints, recovery=history,
+                recorded=dict(multifile=ledger, ledger_drill=multifile_drill.published(ledger),
+                              held=held, checkpoints=checkpoints, recovery=history,
                               repository=fork, inspected_repository=inspected,
                               repository_phases=repo_phases.published(),
                               candidates=e1_candidates.published(),
@@ -110,7 +113,9 @@ def render(report):
                                          ("reader_only", "reader only"), ("after", "both"))),
                   f"  Writer only   missing ledger returned {grades['writer_only']['failed']['absent_ledger']['balance']} "
                   "cents instead of 0",
-                  "  Reader only   a reused request ID dropped a valid debit in another ledger"])
+                  "  Reader only   a reused request ID dropped a valid debit in another ledger",
+                  f"  Recovery drill   {len(recorded['ledger_drill']['phases'])} operator kills at closed jobs"
+                  "   |   all four grades matched"])
     fork = recorded["repository"]
     lines.extend([
         "",

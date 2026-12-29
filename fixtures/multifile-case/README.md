@@ -35,3 +35,11 @@ python3 scripts/review_multifile.py replay "$OUT" "$RECORDING_SHA256"
 ```
 
 The first fork compares the original and full repair. The second compares writer-only and reader-only changes. Each grader reconstructs one pinned revision in a clean VM. The handoff binds the complete fork history and protected cases to both inspected manifests. Only plan.json, complete.json and partials.json are needed for public replay. Retain the private journals separately. Preserve any interrupted attempt and reconcile lab resources before another run.
+
+### Recovering the operator
+
+Keep the latest phase name and digest printed to stderr in a separate trusted log. After an operator interruption, repeat the same live command with `--resume DIGEST` using the latest saved value. Retain the original private results directory, lab root, journals, driver and scanner. Recovery checks the records under the exclusive lab lock. A completed run can be replayed offline.
+
+An intent without matching evidence means the job may already have run. Stop and reconcile the private journals and lab inventory manually. Never delete the intent, derive a replacement receipt from the run directory or issue the same job again on the assumption that an empty lab means it never ran.
+
+To exercise four deliberate process deaths, freeze a fresh plan and substitute `scripts/multifile_drill.py` for `scripts/review_multifile.py` in the live command only. The Linux supervisor retains each receipt across child deaths. Use only on a dedicated disposable lab.
