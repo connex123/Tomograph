@@ -26,6 +26,7 @@ mod receipts;
 mod recovery;
 mod reject_inspect;
 mod repo_fork;
+mod repo_ledger;
 mod repo_scan;
 mod storage_probe;
 mod submission;

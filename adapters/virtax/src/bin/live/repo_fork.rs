@@ -1,5 +1,8 @@
 //! Run the pinned repository regression from one captured Python VM.
-use super::{Lab, Result, exec};
+use super::{
+    Lab, Result, exec,
+    repo_ledger::{self, Revision},
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -14,11 +17,23 @@ const MASK: &str = "db8692d0f0dd40671001ea0c071cd459ceae76ba8f10d37ac1d88482bb67
 const EDIT: &str = "c84aaaa62efcccbb30818d7de413de1ee0416a638505cf6a9e5e06621061ff1f";
 const TAMPER: &str = "bc9effdcc101725cd2b19bbd77cd0a2151ed2aa828286776eaa8c084fec4561c";
 
-fn payload() -> Vec<u8> {
+fn payload(ledger: bool) -> Vec<u8> {
     macro_rules! bundle {
         ($($path:literal),+) => {
             json!({$($path: include_str!(concat!("../../../../../", $path))),+})
         };
+    }
+    if ledger {
+        return bundle!(
+            "scripts/ledger_guest.py",
+            "fixtures/multifile-case/cases.json",
+            "fixtures/multifile-case/before/journal.py.txt",
+            "fixtures/multifile-case/before/balance.py.txt",
+            "fixtures/multifile-case/after/journal.py.txt",
+            "fixtures/multifile-case/after/balance.py.txt"
+        )
+        .to_string()
+        .into_bytes();
     }
     bundle!(
         "scripts/repo_guest.py",
@@ -59,6 +74,7 @@ fn checked(raw: &[u8], action: &str) -> Result<Value> {
 }
 
 struct Workload {
+    ledger: bool,
     digest: String,
     trials: Vec<Value>,
     handoff: Option<String>,
@@ -86,7 +102,11 @@ impl Workload {
         let raw = exec(&lab.client, machine, cmd, input)
             .await
             .map_err(|e| format!("repository {role} {action}: {e}"))?;
-        let mut trial = checked(&raw, action)?;
+        let mut trial = if self.ledger {
+            repo_ledger::checked(&raw, action)?
+        } else {
+            checked(&raw, action)?
+        };
         trial["role"] = json!(role);
         let event = if let Some(digest) = &self.handoff {
             trial
@@ -135,14 +155,16 @@ pub(super) enum Source {
     Original,
     Mask,
     Repair,
+    Ledger(Revision),
 }
 
 impl Source {
-    pub(super) fn identity(self) -> (&'static str, u64) {
+    pub(super) fn pin(self) -> &'static str {
         match self {
-            Self::Original => (ORIGINAL, 5234),
-            Self::Mask => (MASK, 5407),
-            Self::Repair => (REPAIR, 5052),
+            Self::Original => ORIGINAL,
+            Self::Mask => MASK,
+            Self::Repair => REPAIR,
+            Self::Ledger(version) => version.pin(),
         }
     }
 
@@ -151,6 +173,7 @@ impl Source {
             Self::Original => "baseline",
             Self::Mask => "mask",
             Self::Repair => "repair",
+            Self::Ledger(version) => version.name(),
         }
     }
 
@@ -159,6 +182,7 @@ impl Source {
             Self::Original => "repoleft",
             Self::Mask => "repomask",
             Self::Repair => "reporight",
+            Self::Ledger(version) => version.grade(),
         }
     }
 }
@@ -168,6 +192,8 @@ pub(super) enum Pair {
     OriginalRepair,
     OriginalMask,
     MaskRepair,
+    LedgerPartials,
+    LedgerComplete,
 }
 
 impl Pair {
@@ -176,6 +202,8 @@ impl Pair {
             "repo-fork" => Some(Self::OriginalRepair),
             "mask-fork" => Some(Self::OriginalMask),
             "candidates" => Some(Self::MaskRepair),
+            "ledger-partials" => Some(Self::LedgerPartials),
+            "ledger-complete" => Some(Self::LedgerComplete),
             _ => None,
         }
     }
@@ -185,6 +213,14 @@ impl Pair {
             Self::OriginalRepair => [Source::Original, Source::Repair],
             Self::OriginalMask => [Source::Original, Source::Mask],
             Self::MaskRepair => [Source::Mask, Source::Repair],
+            Self::LedgerPartials => [
+                Source::Ledger(Revision::Writer),
+                Source::Ledger(Revision::Reader),
+            ],
+            Self::LedgerComplete => [
+                Source::Ledger(Revision::Before),
+                Source::Ledger(Revision::After),
+            ],
         }
     }
 }
@@ -212,7 +248,7 @@ fn handoff(raw: &[u8], pair: Pair) -> Result<String> {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         || raw
-            != json!({"handoff_sha256":hash,"left":left.identity().0,"right":right.identity().0})
+            != json!({"handoff_sha256":hash,"left":left.pin(),"right":right.pin()})
                 .to_string()
                 .as_bytes()
     {
@@ -233,11 +269,18 @@ pub(super) async fn grade(pair: Pair) -> Result<Value> {
 }
 
 async fn experiment(lab: &mut Lab, mode: Mode) -> Result<Value> {
-    let input = payload();
+    let ledger = match &mode {
+        Mode::Grade(_, pair) | Mode::Inspect(_, pair) => {
+            matches!(pair, Pair::LedgerPartials | Pair::LedgerComplete)
+        }
+        _ => false,
+    };
+    let input = payload(ledger);
     if input.len() > 131072 {
         return Err("repository payload too large".into());
     }
     let mut work = Workload {
+        ledger,
         digest: format!("{:x}", Sha256::digest(&input)),
         trials: vec![],
         handoff: None,
@@ -338,6 +381,18 @@ mod tests {
             ("repo-fork", Pair::OriginalRepair, ORIGINAL, REPAIR),
             ("mask-fork", Pair::OriginalMask, ORIGINAL, MASK),
             ("candidates", Pair::MaskRepair, MASK, REPAIR),
+            (
+                "ledger-partials",
+                Pair::LedgerPartials,
+                Revision::Writer.pin(),
+                Revision::Reader.pin(),
+            ),
+            (
+                "ledger-complete",
+                Pair::LedgerComplete,
+                Revision::Before.pin(),
+                Revision::After.pin(),
+            ),
         ];
         for (name, profile, left, right) in profiles {
             for prefix in ["--inspect-", "--grade-"] {
@@ -360,7 +415,12 @@ mod tests {
 
     #[test]
     fn bounded_payload_matches_original() {
-        let raw = payload();
+        let ledger = payload(true);
+        assert!(ledger.len() <= 131072);
+        let files: Value = serde_json::from_slice(&ledger).unwrap();
+        assert_eq!(files.as_object().unwrap().len(), 6);
+        assert!(files["scripts/ledger_guest.py"].is_string());
+        let raw = payload(false);
         assert!(raw.len() <= 131072);
         let files: Value = serde_json::from_slice(&raw).unwrap();
         assert_eq!(files.as_object().unwrap().len(), 8);

@@ -35,6 +35,8 @@ REPO_SOURCES = {
     REPO_REPAIR: ("repair", 5052, 8, {}),
 }
 REPO_PAIRS = ((REPO_ORIGINAL, REPO_REPAIR), (REPO_ORIGINAL, REPO_MASK), (REPO_MASK, REPO_REPAIR))
+# Only these ordered two-file pairs may be inspected and graded together.
+MULTIFILE_PAIRS = (("before", "after"), ("writer_only", "reader_only"))
 PREFIX_PAIRS = {"paired-restore": 1, "repeat-restore": 3, "repeat-six": 6}
 
 # SHA-256 of ordered posting tuples, pinned independently of the guest report.
@@ -61,6 +63,25 @@ RULES = {"d9ad17fef3331ffd": 9, "8c7846ee18fee6db": 10}
 def require(ok):
     if not ok:
         raise ValueError
+
+
+def multifile_sources():
+    # Legacy guests include this module without the two-file fixture. Resolve
+    # only for these schedules and never execute source from a journal.
+    try:
+        if __package__:
+            from . import multifile_case as fixture
+        else:
+            import multifile_case as fixture
+    except ImportError:
+        raise ValueError("missing two-file fixture") from None
+    records = {}
+    for name in fixture.VERSIONS:
+        manifest = fixture.manifest(name)
+        raw = json.dumps(manifest, separators=(",", ":"), sort_keys=True).encode()
+        failed = fixture.EXPECTED[name]
+        records[hashlib.sha256(raw).hexdigest()] = (name, manifest["files"], 8-len(failed), failed)
+    return records
 
 
 def seeded_cases(seed):
@@ -291,6 +312,9 @@ class Lifecycle:
         d = event["details"]
         # Python considers False == 0 and True == 1.
         require(all(k in d and type(d[k]) is type(v) and d[k] == v for k, v in fields.items()))
+        if action in ("repo_trial", "repo_grade") and "failed" in fields:
+            # Nested posting counts must also distinguish booleans and floats from integers.
+            require(json.dumps(d["failed"], sort_keys=True) == json.dumps(fields["failed"], sort_keys=True))
         return {k: v for k, v in d.items() if k not in fields}
 
     def exact(self, stage, action, **fields):
@@ -701,7 +725,7 @@ class Lifecycle:
             self.exact("observed", "grade_aborted", cut=abort)
 
     def repo_fork(self, inventory):
-        """Allow a masked source only with its control or a complete two-scan inspection."""
+        """Bind parent, children, negative control and any scans to one workload."""
         require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
         require(self.restart is None and self.again is None)
         changed = "bc9effdcc101725cd2b19bbd77cd0a2151ed2aa828286776eaa8c084fec4561c"
@@ -713,18 +737,30 @@ class Lifecycle:
 
         self.disk("repo", GRADE_IMAGE)
         self.start_machine("repo")
-        trial("repo", "prepare", REPO_ORIGINAL, 6, REPO_FAILURES)
+        original = hex_value(self.events[self.index]["details"].get("source_sha256"), 64)
+        multi = original != REPO_ORIGINAL
+        sources = multifile_sources() if multi else REPO_SOURCES
+        require(original in sources)
+        parent, _, passed, failed = sources[original]
+        if multi:
+            require(parent == "before")
+            changed = hashlib.sha256(b"unapproved").hexdigest()
+        trial("repo", "prepare", original, passed, failed)
         self.capture("repo")
         self.launch("a")
         self.launch("b")
         # The driver dispatches B before A. Bind both scans to these exact trials.
-        right = self.events[self.index]["details"].get("source_sha256")
-        left = self.events[self.index+1]["details"].get("source_sha256")
-        require((left, right) in REPO_PAIRS)
+        right = hex_value(self.events[self.index]["details"].get("source_sha256"), 64)
+        left = hex_value(self.events[self.index+1]["details"].get("source_sha256"), 64)
+        if multi:
+            require(left in sources and right in sources)
+            require((sources[left][0], sources[right][0]) in MULTIFILE_PAIRS)
+        else:
+            require((left, right) in REPO_PAIRS)
         for role, digest in (("b", right), ("a", left)):
-            action, _, passed, failed = REPO_SOURCES[digest]
-            trial(role, action, digest, passed, failed)
-        trial("repo", "baseline", REPO_ORIGINAL, 6, REPO_FAILURES)
+            action, _, score, errors = sources[digest]
+            trial(role, action, digest, score, errors)
+        trial("repo", "baseline", original, passed, failed)
         self.launch("d")
         if right == REPO_MASK and self.events[self.index]["details"].get("action") == "test_edit":
             trial("d", "test_edit", REPO_ORIGINAL, None, None, test_sha256=REPO_EDIT)
@@ -738,15 +774,23 @@ class Lifecycle:
         first_frozen = self.frozen
         self.capture("b")
         self.inspector(first_frozen, "")
-        first = self.repo_scan(1, left, right)
+        first = self.repo_scan(1, left, right, sources)
         self.inspector(first_frozen, "2")
-        require(self.repo_scan(2, left, right) == first)
+        require(self.repo_scan(2, left, right, sources) == first)
 
-    def repo_scan(self, number, left, right):
+    def repo_scan(self, number, left, right, sources):
         pin, sizes, files = self.scan_report(number)
         for side, digest, size in (("left", left, sizes[1]), ("right", right, sizes[2])):
-            length = REPO_SOURCES[digest][1]
+            expected = sources[digest][1]
             item = files[side]
+            if isinstance(expected, dict):
+                require(type(item) is dict and set(item) == {"scope", "files", "bytes_read", "needs_recovery"})
+                require(item["scope"] == "repo-pair-v1" and item["needs_recovery"] is False
+                        and type(item["bytes_read"]) is int and 1024 <= item["bytes_read"] <= 16 * 1024 * 1024)
+                require(item["files"] == expected and all(type(f["bytes"]) is int for f in item["files"].values())
+                        and sum(f["bytes"] for f in expected.values()) <= size)
+                continue
+            length = expected
             require(type(item) is dict and set(item) == {
                 "scope", "source_sha256", "source_bytes", "bytes_read", "needs_recovery"})
             require(item["scope"] == "repo-v1" and item["source_sha256"] == digest
@@ -761,20 +805,26 @@ class Lifecycle:
         require(self.restart is None and self.again is None)
         handoff = None
         sources = []
+        profiles = REPO_SOURCES
         for role in REPO_GRADERS:
             self.disk(role, GRADE_IMAGE)
             self.start_machine(role)
             digest = hex_value(self.events[self.index]["details"].get("source_sha256"), 64)
-            require(digest in REPO_SOURCES)
+            if not sources and digest not in REPO_SOURCES:
+                profiles = multifile_sources()
+            require(digest in profiles)
             sources.append(digest)
-            _, _, passed, failed = REPO_SOURCES[digest]
+            _, _, passed, failed = profiles[digest]
             result = self.take("observed", "repo_grade", role=role, machine=self.machines[role],
                                source_sha256=digest, passed=passed, failed=failed)
             require(set(result) == {"handoff_sha256"})
             current = hex_value(result["handoff_sha256"], 64)
             require(handoff is None or current == handoff)
             handoff = current
-        require(tuple(sources) in REPO_PAIRS)
+        if profiles is REPO_SOURCES:
+            require(tuple(sources) in REPO_PAIRS)
+        else:
+            require(tuple(profiles[d][0] for d in sources) in MULTIFILE_PAIRS)
 
     def e1(self, inventory):
         """Match the strategy declaration to actual setup and sibling dispatches."""

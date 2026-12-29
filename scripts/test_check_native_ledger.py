@@ -13,11 +13,13 @@ from itertools import combinations
 from unittest.mock import patch
 
 if __package__:
+    from . import multifile_case
     from .check_native_ledger import (GRADE_IMAGE, IMAGE, PREFIX_DIGESTS, branch_snapshot, branch_snapshot_with_writers,
                                       checkpoint_snapshot, seeded_cases, verify,
                                       verify_branch_prefix, verify_records, verify_writers)
     from .test_control_room import journal
 else:
+    import multifile_case
     from check_native_ledger import (GRADE_IMAGE, IMAGE, PREFIX_DIGESTS, branch_snapshot, branch_snapshot_with_writers,
                                      checkpoint_snapshot, seeded_cases, verify,
                                      verify_branch_prefix, verify_records, verify_writers)
@@ -36,6 +38,7 @@ def trace(mode="continuity", reverse=False):
 
 def repo_fork(*, controls=False, left="baseline", right="repair"):
     base = trace()
+    multi = multifile_case.run() if left in multifile_case.VERSIONS or right in multifile_case.VERSIONS else None
     rows = [base[0]]
 
     def log(stage, event, **fields):
@@ -67,6 +70,11 @@ def repo_fork(*, controls=False, left="baseline", right="repair"):
         elif action == "tamper":
             source = hashlib.sha256(b"raise RuntimeError(42)\n").hexdigest()
             passed = failed = None
+        if multi and action == "tamper":
+            source = hashlib.sha256(b"unapproved").hexdigest()
+        elif multi and (role == "repo" or action in multifile_case.VERSIONS):
+            revision = multi["before" if role == "repo" else action]
+            source, passed, failed = revision["manifest_sha256"], revision["passed"], revision["failed"]
         log("observed", "repo_trial", role=role, machine="vm-"+role, action=action,
             source_sha256=source, passed=passed, failed=failed)
 
@@ -190,8 +198,12 @@ def repo_inspected(left="baseline", right="repair"):
         d["attachment"]["expected_copy_bytes"] = [16384, 16384]
         for sample in d["attachment"]["readings"]:
             sample["left"]["bytes"] = sample["right"]["bytes"] = 16384
-        for side, index, size in (("left", 24, lengths[left]), ("right", 23, lengths[right])):
-            d["files"][side] = dict(scope="repo-v1", source_bytes=size, bytes_read=8192,
+        for side, index, name in (("left", 24, left), ("right", 23, right)):
+            if name in multifile_case.VERSIONS:
+                d["files"][side] = dict(scope="repo-pair-v1", files=multifile_case.manifest(name)["files"],
+                                        bytes_read=8192, needs_recovery=False)
+                continue
+            d["files"][side] = dict(scope="repo-v1", source_bytes=lengths[name], bytes_read=8192,
                                     source_sha256=fork[index]["details"]["source_sha256"],
                                     needs_recovery=False)
     # Capture and inspect, then remove inspectors before the original
@@ -930,6 +942,65 @@ class Ledger(unittest.TestCase):
                     rows = repo_inspected(left, right)
                     for i in (51, 64):
                         rows[i]["details"]["files"][side].update(fields)
+                    self.write(rows)
+                    self.reject()
+
+    def test_multifile_pairs_require_two_inspections_and_exact_order(self):
+        for pair in (("before", "after"), ("writer_only", "reader_only")):
+            with self.subTest(pair=pair):
+                self.write(repo_inspected(*pair))
+                self.assertEqual(verify(self.path)["events"], 116)
+                self.write(repo_graded("ef"*32, *pair))
+                self.assertEqual(verify(self.path)["events"], 28)
+                self.write(repo_fork(left=pair[0], right=pair[1]))
+                self.reject()
+        for pair in (("after", "before"), ("reader_only", "writer_only"), ("before", "reader_only"),
+                     ("writer_only", "after"), ("baseline", "after"), ("before", "repair")):
+            with self.subTest(pair=pair):
+                self.write(repo_inspected(*pair))
+                self.reject()
+                self.write(repo_graded("ef"*32, *pair))
+                self.reject()
+
+    def test_multifile_matching_scans_cannot_splice_files(self):
+        original = repo_inspected("writer_only", "reader_only")
+        for change in ("missing", "extra", "spliced", "float", "legacy", "dirty", "budget"):
+            with self.subTest(change=change):
+                rows = deepcopy(original)
+                for index in (51, 64):
+                    sides = rows[index]["details"]["files"]
+                    left = sides["left"]
+                    files = left["files"]
+                    if change == "missing":
+                        del files["journal.py"]
+                    elif change == "extra":
+                        files["extra.py"] = files["balance.py"]
+                    elif change == "spliced":
+                        files["balance.py"] = sides["right"]["files"]["balance.py"]
+                    elif change == "float":
+                        files["journal.py"]["bytes"] *= 1.0
+                    elif change == "legacy":
+                        left["scope"] = "repo-v1"
+                    elif change == "dirty":
+                        left["needs_recovery"] = True
+                    else:
+                        left["bytes_read"] = (16 << 20) + 1
+                self.write(rows)
+                self.reject()
+
+    def test_multifile_same_score_requires_exact_failure_evidence(self):
+        pair = ("writer_only", "reader_only")
+        for original, left, right in ((repo_inspected(*pair), 24, 23), (repo_graded("ef"*32, *pair), 7, 14)):
+            for change in ("swapped", "float", "boolean"):
+                with self.subTest(change=change, events=len(original)):
+                    rows = deepcopy(original)
+                    failed = rows[left]["details"]["failed"]
+                    if change == "swapped":
+                        rows[left]["details"]["failed"] = rows[right]["details"]["failed"]
+                    elif change == "float":
+                        failed["absent_ledger"]["balance"] = 700.0
+                    else:
+                        failed["absent_ledger"]["inserted"] = [True]
                     self.write(rows)
                     self.reject()
 

@@ -22,3 +22,16 @@ The [scanner](../../crates/inspector/src/bin/tomo-scan.rs) accepts `tomo-scan DE
 A successful report has scope `repo-pair-v1`, a `files` object keyed by both filenames with `sha256` and `bytes` for each, a shared `bytes_read` counter and `needs_recovery` set to false. The scanner measures bytes without running them. A well-formed report alone cannot authorize grading.
 
 Run `cargo test --locked -p tomo-inspector --bin tomo-scan` with e2fsprogs installed. Tests build real ext4 images at two block sizes, scan the complete repair snapshots and check the serialized report and rejection cases. They exercise the filesystem reader locally. Live grading still needs two independent scans per branch, agreement on the entire pair and a handoff binding the approved manifest and protected case digest to clean grading. Keep the protected cases outside the writable candidate tree.
+
+## Run the inspected ledger profiles
+
+Follow the [dedicated lab setup](../repo-case/README.md) with a current driver and a reviewed static scanner supporting `--repo-pair`. Keep the plan digest independently before starting.
+
+```sh
+OUT=$LAB/ledger-pairs-01
+PLAN=$(python3 scripts/review_multifile.py freeze "$OUT" --binary "$DRIVER" --scanner-pin "$SCANNER_SHA256")
+python3 scripts/review_multifile.py live-disposable "$OUT" "$PLAN" --binary "$DRIVER" --scanner "$SCANNER" --root "$LAB"
+python3 scripts/review_multifile.py replay "$OUT" "$RECORDING_SHA256"
+```
+
+The first fork compares the original and full repair. The second compares writer-only and reader-only changes. Each grader reconstructs one pinned revision in a clean VM. The handoff binds the complete fork history and protected cases to both inspected manifests. Only plan.json, complete.json and partials.json are needed for public replay. Retain the private journals separately. Preserve any interrupted attempt and reconcile lab resources before another run.

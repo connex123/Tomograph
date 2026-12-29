@@ -28,11 +28,16 @@ struct Scan {
 }
 
 fn verify(raw: &[u8], source: Source) -> Result<Value> {
-    let (hash, size) = source.identity();
+    let size = match source {
+        Source::Ledger(version) => return super::repo_ledger::verify(raw, version),
+        Source::Original => 5234,
+        Source::Mask => 5407,
+        Source::Repair => 5052,
+    };
     let file: Scan =
         serde_json::from_slice(raw).map_err(|_| "invalid repository scanner report")?;
     if file.scope != "repo-v1"
-        || file.source_sha256 != hash
+        || file.source_sha256 != source.pin()
         || file.source_bytes != size
         || !(size..=16 * 1024 * 1024).contains(&file.bytes_read)
         || file.needs_recovery
@@ -54,10 +59,14 @@ async fn scan(lab: &mut Lab, id: &str, scanner: &[u8], round: u8, pair: Pair) ->
             .ok_or("missing disk size")?
             .to_string();
         let path = format!("/dev/{device}");
+        let scope = match source {
+            Source::Ledger(_) => "--repo-pair",
+            _ => "--repo",
+        };
         let raw = exec(
             &lab.client,
             id,
-            Exec::new(["/tomo-worker", &path, side, &size, "--repo"]),
+            Exec::new(["/tomo-worker", &path, side, &size, scope]),
             vec![],
         )
         .await
@@ -108,7 +117,7 @@ fn bind_digest_to_slot_and_require_clean_disk() {
     assert!(check(&file, Source::Repair).is_err());
     assert!(check(&file, Source::Mask).is_err());
     let mut mask = file.clone();
-    mask["source_sha256"] = json!(Source::Mask.identity().0);
+    mask["source_sha256"] = json!(Source::Mask.pin());
     assert!(check(&mask, Source::Mask).is_err());
     mask["source_bytes"] = json!(5407);
     assert!(check(&mask, Source::Mask).is_ok());

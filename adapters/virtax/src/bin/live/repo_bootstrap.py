@@ -1,4 +1,4 @@
-"""Only the parent receives the repository files. Restores check inherited bytes."""
+"""Only parents and clean graders receive files. Restores check inherited bytes."""
 import hashlib
 import json
 import os
@@ -9,7 +9,8 @@ import sys
 root = Path("/tomo-repository")
 action, expected = sys.argv[1:]
 os.umask(0o022)
-if action in ("prepare", "repoleft", "reporight", "repomask"):
+ledger_grades = ("grade_before", "grade_writer_only", "grade_reader_only", "grade_after")
+if action in ("prepare", "repoleft", "reporight", "repomask", *ledger_grades):
     raw = sys.stdin.buffer.read(131073)
     if len(raw) > 131072 or hashlib.sha256(raw).hexdigest() != expected:
         raise ValueError("wrong repository payload")
@@ -38,6 +39,9 @@ def verified():
 
 if not verified():
     raise ValueError("staged source mismatch")
+guest = "scripts/ledger_guest.py" if "scripts/ledger_guest.py" in names else "scripts/repo_guest.py"
+if guest not in names:
+    raise ValueError("missing guest entry point")
 if action == "test_edit":
     # Inject one known fault on disposable D before any staged Python is imported.
     path = root/"scripts/repo_case.py"
@@ -61,4 +65,4 @@ os.setgroups([])
 os.setgid(65534)
 os.setuid(65534)
 os.chdir(root)
-os.execve(sys.executable, [sys.executable, "-I", "-S", "-B", "scripts/repo_guest.py", action], {})
+os.execve(sys.executable, [sys.executable, "-I", "-S", "-B", guest, action], {})
