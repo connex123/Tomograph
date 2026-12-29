@@ -77,6 +77,11 @@ def evidence(rows, grade, *, twice=False):
                 prefix_sha256=op.digest(grade[:18]), inventory=dict(machine=1, disk=2, network=0, point=0))
 
 
+def private_output(path):
+    # Library callers may have a more permissive umask than the CLI.
+    return open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600))
+
+
 def interrupt(driver, lock, job, request, *, second=False):
     flag = "--interrupt-ledger-recovery" if second else "--interrupt-ledger-complete"
     marker = b"ledger-second-pending" if second else b"ledger-removal-pending"
@@ -84,7 +89,7 @@ def interrupt(driver, lock, job, request, *, second=False):
     out_path = job/("replacement.json" if second else "interrupted.json")
     # The fault build emits the marker after the SDK call returned and
     # before the missing receipt. Preserve all files on failure.
-    with log_path.open("xb") as log, out_path.open("xb") as out:
+    with private_output(log_path) as log, private_output(out_path) as out:
         with subprocess.Popen([driver, flag], cwd=job, pass_fds=(lock.fileno(),),
                               stdin=subprocess.PIPE, stdout=out, stderr=log) as proc:
             proc.stdin.write(repo.compact(request))
@@ -132,7 +137,7 @@ def recover(job, driver, lock, env, request, prefix, *, first=None):
     expected_writers = [(1, 1), (19, 2)] if first is None else [(1, 1), (19, 2), (23, 3)]
     payload = dict(request, token=pending[0]["details"]["run_token"])
     op.publish(job, "cleanup.json" if first is None else "finish.json", dict(prefix=prefix, request=op.digest(request)))
-    with (job/"report.json").open("xb") as out, (job/"cleanup.log").open("xb") as log:
+    with private_output(job/"report.json") as out, private_output(job/"cleanup.log") as log:
         subprocess.run([driver, flag], cwd=job, pass_fds=(lock.fileno(),),
                        input=repo.compact(payload), stdout=out, stderr=log, timeout=360, check=True)
     for _ in range(2):

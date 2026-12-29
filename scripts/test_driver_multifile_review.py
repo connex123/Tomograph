@@ -130,6 +130,17 @@ class DriverRecovery(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises((ValueError, RuntimeError)):
                 driver.replay(self.out, self.pin(altered))
 
+    def test_private_output_is_exclusive_even_with_permissive_umask(self):
+        path = self.job/"private.log"
+        previous = os.umask(0)
+        try:
+            with driver.private_output(path) as stream:
+                self.assertEqual(os.fstat(stream.fileno()).st_mode & 0o777, 0o600)
+            with self.assertRaises(FileExistsError):
+                driver.private_output(path)
+        finally:
+            os.umask(previous)
+
     def test_only_the_explicit_boundary_triggers_sigkill(self):
         binary = self.root/"fake-driver"
         binary.write_text("#!/bin/sh\ncat >/dev/null\necho ledger-removal-pending >&2\nexec sleep 10\n")
