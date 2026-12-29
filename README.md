@@ -2,7 +2,7 @@
 
 Tomograph records what changes when you fork a running Virtax machine. Follow a retry bug from memory through two independent disk inspections to a clean grading VM.
 
-**What does reuse save?** In [two recorded blocks](docs/runs/e1/repeat/), each batch created three pairs of branches from a 100,000-row SQLite database. Sharing a prepared parent took 15.23 seconds per batch. Preparing a new parent per pair took 33.48 and 33.10 seconds. All 24 branch outcomes and 12 parent checks matched. Most of the difference came from avoiding repeated setup on this one host.
+**What does reuse save?** In [two sessions on one host](docs/runs/e1/scale/), six pairs of SQLite branches took 21.61 and 21.68 seconds with one shared parent. Preparing a new parent for each pair took 66.96 and 67.72 seconds. All 72 branch outcomes and 36 parent checks matched across both batch sizes. The three-pair comparison reproduced the [earlier result](docs/runs/e1/repeat/).
 
 ## Try the experiment offline
 

@@ -132,7 +132,7 @@ Each batch has a continuous host sampling window covering all three pairs, inclu
 
 ## Three versus six pairs
 
-Use the same dedicated lab and driver as above. Freeze the schedule before execution.
+Use the same dedicated lab and driver as above. Set `VIRTAX_API` to the full `http://<private IPv4>:7400` URL pinned at build time. The CLI accepts a bare address, but the driver requires the URL. Keep the dedicated key in the private lab environment. Freeze the schedule before execution.
 
 ```sh
 OUT=$LAB/scale-01

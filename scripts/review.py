@@ -13,6 +13,7 @@ import e1_summary
 import e1_phases
 import e1_series
 import e1_repeat
+import e1_scale
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -58,7 +59,8 @@ def review(case, batch):
     return dict(schema="tomo.review.v1", live_run=False,
                 recorded=dict(held=held, checkpoints=checkpoints, recovery=history,
                               repository=fork, inspected_repository=inspected,
-                              repository_controls=controls, e1=pilot, prefix=prefix, repeated=e1_repeat.published()),
+                              repository_controls=controls, e1=pilot, prefix=prefix, repeated=e1_repeat.published(),
+                              scale=e1_scale.replay(e1_scale.ROOT, e1_scale.PIN)),
                 local=dict(repository=repo, batch=None if batch is None else local_batch(batch)))
 
 
@@ -137,6 +139,13 @@ def render(report):
         lines.append(f"  Block {arm['block']}   {label:<19}   {arm['elapsed_us']/1e6:.3f}s elapsed   "
                      f"{arm['cpu_us']/1e6:.2f}s host CPU")
     lines.append("  12 parent checks passed. Two blocks on one host.")
+    lines.extend(["", "Recorded batch comparison   |   two operator sessions on one host",
+                  "  Savings from sharing one parent   |   session 1   |   session 2   |   combined"])
+    for row in recorded["scale"]["comparisons"]:
+        first, second = row["savings_pct"]
+        metric = "elapsed" if row["metric"] == "elapsed_us" else "host CPU"
+        lines.append(f"  {row['pairs']} pairs   {metric:<22}   {first:5.1f}%         {second:5.1f}%         "
+                     f"{row['combined_pct']:5.1f}%")
     repo = report["local"]["repository"]
     lines.extend(["", f"Fresh local checks   {repo['path']}"])
     for name in ("before", "mask", "after", "checkout"):

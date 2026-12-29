@@ -1,11 +1,16 @@
 """Compare three and six pairs in two isolated operator processes on one lab."""
 import hashlib
+import ipaddress
 import multiprocessing
+import os
+from pathlib import Path
 
 import e1_repeat as repeat
 
 archive, op, require = repeat.archive, repeat.op, repeat.require
 FRESH, THREE, SIX = repeat.FRESH, repeat.REUSE, "repeat-six"
+ROOT = Path(__file__).resolve().parents[1]/"docs/runs/e1/scale"
+PIN = "fe275c237a4a13efe0013cd9851c4f14dce38d25136a04bdfceeb48f87336c84"
 FIRST = ((3, FRESH), (3, THREE), (6, FRESH), (6, SIX))
 SESSIONS = (FIRST, FIRST[::-1])
 
@@ -65,11 +70,27 @@ def session_run(directory, root, binary, pin, session):
         repeat.arm(record, session, strategy, tokens, pairs)
 
 
+def check_endpoint():
+    # The CLI accepts a bare address. The live driver requires the full URL
+    # and independently checks it against its compile-time private IP pin.
+    endpoint = os.environ.get("VIRTAX_API", "")
+    message = "set VIRTAX_API to http://<private IPv4>:7400"
+    try:
+        address = ipaddress.IPv4Address(endpoint.removeprefix("http://").removesuffix(":7400"))
+    except ValueError:
+        raise RuntimeError(message) from None
+    require(endpoint == f"http://{address}:7400" and any(
+        address in ipaddress.IPv4Network(net)
+        for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")), message)
+    require(os.environ.get("VIRTAX_API_KEY"), "missing dedicated lab credentials")
+
+
 def capture(directory, root, binary, pin):
     op.ledger.private(directory, directory=True)
     require(repeat.digest(driver_plan(binary)) == pin, "driver changed")
     with archive._directory(directory) as fd:
         archive._read(fd, "plan.json", pin, compact=True)
+    check_endpoint()
     repeat.publish(directory, "started.json", dict(plan_sha256=pin))
     for session in range(1, len(SESSIONS)+1):
         worker = multiprocessing.get_context("spawn").Process(

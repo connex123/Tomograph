@@ -50,6 +50,21 @@ class Scale(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "repeated journal"):
             scale.replay(self.directory)
 
+    def test_published_scale(self):
+        report = scale.replay(scale.ROOT, scale.PIN)
+        self.assertEqual(sum(a["events"] for a in report["arms"]), 1434)
+        self.assertEqual(sum(a["operations"] for a in report["arms"]), 514)
+        self.assertEqual([round(r["combined_pct"], 1) for r in report["comparisons"]],
+                         [54.1, 50.1, 67.9, 62.2])
+
+    def test_bad_endpoint_does_not_consume_attempt(self):
+        for value in ("10.0.0.1", "http://127.0.0.1:7400", "https://10.0.0.1:7400",
+                      "http://10.0.0.1:7400/", "http://172.32.0.1:7400"):
+            with patch.dict("os.environ", VIRTAX_API=value), self.assertRaisesRegex(RuntimeError, "VIRTAX_API"):
+                scale.capture(self.directory, self.root, self.binary, self.pin)
+        self.assertFalse((self.directory/"started.json").exists())
+
+    @patch.dict("os.environ", VIRTAX_API="http://10.0.0.1:7400", VIRTAX_API_KEY="unused")
     def test_failed_worker_prevents_second_session_and_retry(self):
         with patch.object(scale.multiprocessing, "get_context") as context:
             context.return_value.Process.return_value.exitcode = 1
