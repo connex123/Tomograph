@@ -95,6 +95,44 @@ def repo_fork(*, controls=False):
     return rows + [base[-1]]
 
 
+def e1(strategy, reverse=False):
+    fork = repo_fork()
+    rows = [fork[0], dict(stage="observed", action="e1_start", details=dict(strategy=strategy))]
+    if strategy == "cold-replay":
+        # Reuse the two fresh grader boots and their matching teardown.
+        fresh = repo_graded("ef"*32)
+        for start in (1, 8):
+            rows.extend(fresh[start:start+6])
+            trial = deepcopy(fork[7])
+            for field in ("role", "machine"):
+                trial["details"][field] = fresh[start+6]["details"][field]
+            rows.append(trial)
+        for original, boot in ((24, 7), (23, 14)):
+            trial = fork[original]
+            for field in ("role", "machine"):
+                trial["details"][field] = fresh[boot]["details"][field]
+            rows.append(trial)
+        return rows + fresh[15:]
+
+    rows.extend(fork[1:11])
+    if strategy == "tomograph":
+        # Two disk copies, two intents, either receipt order, then readiness in A/B order.
+        a, b = fork[11:17], fork[17:23]
+        receipts = [a[4], b[4]]
+        if reverse:
+            receipts.reverse()
+        rows.extend(a[:3] + b[:3] + [a[3], b[3]] + receipts + [a[5], b[5]])
+    else:
+        rows.extend(fork[11:23])
+    rows.extend([fork[24], fork[23]])
+    # Cleanup reverses receipt order for machines and copy order for disks.
+    if reverse:
+        rows.extend(fork[41:45] + fork[37:41])
+    else:
+        rows.extend(fork[37:45])
+    return rows + fork[45:49] + fork[51:]
+
+
 def repo_inspected():
     fork, scans = repo_fork(), file_inspection()
     for index, role in ((7, "a"), (10, "b")):
@@ -586,6 +624,41 @@ class Ledger(unittest.TestCase):
         self.log.write_bytes(raw[:-1])
         with self.assertRaises(ValueError):
             verify_records(self.path)
+
+    def test_e1_binds_setup_and_cleanup_to_each_strategy(self):
+        for strategy, reverse in (("cold-replay", False), ("direct-virtax", False),
+                                  ("tomograph", False), ("tomograph", True)):
+            with self.subTest(strategy=strategy, reverse=reverse):
+                rows = e1(strategy, reverse)
+                self.write(rows)
+                counts, verified = verify_records(self.path)
+                cold = strategy == "cold-replay"
+                self.assertEqual(counts, dict(events=31 if cold else 47, operations=10 if cold else 17,
+                                              generations=1, machines=2 if cold else 3,
+                                              disks=2 if cold else 3, points=0 if cold else 1))
+                self.assertEqual(verified, rows)
+
+    def test_e1_rejects_relabelling_and_mismatched_verdicts(self):
+        strategies = ("cold-replay", "direct-virtax", "tomograph")
+        for strategy in strategies:
+            for other in (*strategies, "unknown"):
+                if strategy != other:
+                    rows = e1(strategy)
+                    rows[1]["details"]["strategy"] = other
+                    self.write(rows)
+                    self.reject()
+            for row_index, trial in enumerate(e1(strategy)):
+                if trial["action"] == "repo_trial":
+                    for field, value in (("machine", "unknown"), ("source_sha256", "ef"*32),
+                                         ("failed", None), ("passed", 0), ("action", "other")):
+                        rows = e1(strategy)
+                        rows[row_index]["details"][field] = value
+                        self.write(rows)
+                        self.reject()
+            self.write(e1(strategy), restart=9)
+            self.reject()
+        self.write(e1("tomograph", reverse=True), swap=True)
+        self.reject()
 
     def test_repo_fork_preserves_verifier_identity_and_negative_control(self):
         rows = repo_fork()

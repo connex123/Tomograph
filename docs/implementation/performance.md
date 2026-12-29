@@ -65,3 +65,25 @@ The collector must write a JSON object containing `plan_sha256` and `trials`. Co
 | `metrics` | Integer `elapsed_us`, `cpu_us`, `setup_us`, `cleanup_us`, `peak_memory_bytes`, `peak_storage_bytes`. Use null for missing measurements on unsuccessful runs |
 
 Elapsed time and CPU include setup through cleanup. Preserve raw phase measurements, clock sources and attribution limits in the evidence log. A valid coverage report can include incomplete blocks and unclean trials. Check both lists and counts before analysis. The checker verifies structure and consistency. It cannot verify external log contents, launch a workload or establish a speedup.
+
+## E1 SQLite scheduling pilot
+
+This pilot tests one short prefix on a warm host. The driver builds a pinned SQLite fixture and runs all eight baseline checks. Each strategy must then produce the original's six passes and two specific failures on the left and eight repair passes on the right. All arms use the same durable journal, ownership checks, guest image, CLI inventory checks and teardown.
+
+- `cold-replay` boots two fresh guests and repeats preparation on each.
+- `direct-virtax` captures one prepared guest and calls the Virtax SDK for each copy and restore in sequence. This is a journaled sequential baseline.
+- `tomograph` captures the same prefix and prepares both copies in sequence. It records both restore intents before submitting the pair concurrently. The verifier accepts either receipt order and checks reverse-order cleanup.
+
+Run once on a dedicated [Virtax 0.1.21 lab](../../fixtures/repo-case/#run-the-same-cases-on-virtax) with the adapter and environment described there. Use a new private directory for every attempt. Keep the plan digest outside the lab before dispatch.
+
+```sh
+DRIVER=adapters/virtax/target/debug/live
+OUT=$LAB/pilot-01
+PIN=$(python3 scripts/e1_repo.py freeze "$OUT" --binary "$DRIVER")
+python3 scripts/e1_repo.py live-disposable "$OUT" "$PIN" --root "$LAB" --binary "$DRIVER"
+python3 scripts/e1_repo.py replay "$OUT" "$PIN"
+```
+
+The collector warms each strategy once, then runs one seeded cycle of 18 trials. Replaying the archive verifies every public journal, recomputes the ordered outcome and derives measurements from samples. Private dispatch intents and provider journals stay in the lab. An interrupted dispatch leaves the plan incomplete. Retain the attempt, reconcile the lab and report the interruption before starting another plan. Zero CPU or incremental memory produces a failed measurement even if both outputs matched.
+
+The outer clock includes CLI inventory reads, driver startup, VM work and cleanup. Setup spans the driver's initial inventory event through first running VM readiness. Cleanup spans the last guest verdict through final inventory. The Linux sampler measures aggregate busy CPU and incremental peaks in host memory use and allocated blocks on the lab filesystem at roughly 100 ms intervals. Page reclaim, filesystem preallocation and unrelated host activity can distort those values. They cannot measure per-VM consumption or thin-pool usage. This pilot does not isolate journal overhead, grade untrusted patches or establish a general speedup.

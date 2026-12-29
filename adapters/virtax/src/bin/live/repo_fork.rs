@@ -104,7 +104,33 @@ impl Workload {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Strategy {
+    Cold,
+    Serial,
+    Pair,
+}
+
+impl Strategy {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Cold => "cold-replay",
+            Self::Serial => "direct-virtax",
+            Self::Pair => "tomograph",
+        }
+    }
+}
+
+pub(super) async fn benchmark(name: &str) -> Result<Value> {
+    let strategy = [Strategy::Cold, Strategy::Serial, Strategy::Pair]
+        .into_iter()
+        .find(|s| s.name() == name)
+        .ok_or("unknown E1 strategy")?;
+    run(Mode::Benchmark(strategy)).await
+}
+
 pub(super) enum Mode {
+    Benchmark(Strategy),
     Baseline,
     Controls,
     Inspect(Vec<u8>),
@@ -155,6 +181,36 @@ async fn experiment(lab: &mut Lab, mode: Mode) -> Result<Value> {
         trials: vec![],
         handoff: None,
     };
+    if let Mode::Benchmark(strategy) = mode {
+        lab.record("observed", "e1_start", json!({"strategy":strategy.name()}))?;
+        let (a, b, left, right) = if strategy == Strategy::Cold {
+            let a = lab.e1_boot("repoleft").await?;
+            work.trial(lab, &a, "repoleft", "prepare", input.clone())
+                .await?;
+            let b = lab.e1_boot("reporight").await?;
+            work.trial(lab, &b, "reporight", "prepare", input).await?;
+            (a, b, "repoleft", "reporight")
+        } else {
+            let parent = lab.e1_boot("repo").await?;
+            work.trial(lab, &parent, "repo", "prepare", input).await?;
+            lab.capture(&parent).await?;
+            // Both Point strategies share ownership checks and durable receipts.
+            let (a, b) = if strategy == Strategy::Pair {
+                lab.pair().await?
+            } else {
+                (
+                    lab.child("A", true, "").await?,
+                    lab.child("B", true, "").await?,
+                )
+            };
+            (a, b, "a", "b")
+        };
+        work.trial(lab, &a, left, "baseline", vec![]).await?;
+        work.trial(lab, &b, right, "repair", vec![]).await?;
+        return Ok(
+            json!({"schema":"tomo.e1.repo.v1","strategy":strategy.name(),"trials":work.trials}),
+        );
+    }
     if let Mode::Grade(digest) = mode {
         work.handoff = Some(digest);
         for role in ["repoleft", "reporight"] {

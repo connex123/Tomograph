@@ -1379,6 +1379,34 @@ impl Lab {
         self.launch(role, false, "exec sleep 1200").await
     }
 
+    pub(super) async fn e1_boot(&mut self, role: &str) -> R<String> {
+        let valid = match role {
+            "repo" | "repoleft" => {
+                self.trace.len() == 2
+                    && self.machines.is_empty()
+                    && self.trace[1]["action"] == "e1_start"
+            }
+            "reporight" => {
+                self.trace.len() == 9
+                    && self.machines.len() == 1
+                    && self.trace[1]["details"]["strategy"] == "cold-replay"
+                    && self.trace[8]["details"]["machine"] == self.machines[0].id
+                    && self.trace[8]["details"]["action"] == "prepare"
+            }
+            _ => false,
+        };
+        if !valid
+            || self.closed
+            || self.point.is_some()
+            || self.frozen.is_some()
+            || !self.native.settled()
+            || self.disks.len() != self.machines.len()
+        {
+            return Err("unexpected E1 boot sequence".into());
+        }
+        self.launch(role, false, "exec sleep 1200").await
+    }
+
     pub(super) async fn repo_parent(&mut self) -> R<String> {
         if self.closed || !self.native.settled() || !self.disks.is_empty() || self.trace.len() != 1
         {

@@ -747,10 +747,43 @@ class Lifecycle:
             require(handoff is None or current == handoff)
             handoff = current
 
+    def e1(self, inventory):
+        """Match the strategy declaration to actual setup and sibling dispatches."""
+        require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
+        require(self.restart is None and self.again is None)
+        strategy = self.events[self.index]["details"]["strategy"]
+        require(strategy in ("cold-replay", "direct-virtax", "tomograph"))
+        self.exact("observed", "e1_start", strategy=strategy)
+
+        def original(role, action):
+            result = self.take("observed", "repo_trial", role=role, machine=self.machines[role],
+                               source_sha256=REPO_ORIGINAL, passed=6, failed=REPO_FAILURES)
+            require(result == {"action": action})
+
+        cold = strategy == "cold-replay"
+        for role in REPO_GRADERS if cold else ("repo",):
+            self.disk(role, GRADE_IMAGE)
+            self.start_machine(role)
+            original(role, "prepare")
+        left, right = REPO_GRADERS if cold else ("a", "b")
+        if not cold:
+            self.capture("repo")
+            if strategy == "direct-virtax":
+                self.launch(left)
+                self.launch(right)
+            else:
+                self.pair()
+        original(left, "baseline")
+        result = self.take("observed", "repo_trial", role=right, machine=self.machines[right],
+                           source_sha256=REPO_REPAIR, passed=8, failed={})
+        require(result == {"action": "repair"})
+
     def check(self, inventory):
         self.exact("observed", "inventory", **inventory)
         role = self.events[self.index]["details"].get("role")
-        if role == "repo":
+        if self.next_is("e1_start"):
+            self.e1(inventory)
+        elif role == "repo":
             self.repo_fork(inventory)
         elif role == "repoleft":
             self.repo_grade(inventory)
