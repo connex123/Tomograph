@@ -39,6 +39,6 @@ python3 scripts/e1_candidates.py replay --matched docs/runs/e1/matched eaedba6bf
 
 The [collector](https://github.com/connex123/Tomograph/commit/1a3e06620bdc8950cae405c81844ea4525935589) ran the [matched procedure](../../../implementation/performance.md#matching-the-clean-grades) with the previous single-file driver and scanner on one dedicated m7i.xlarge running Virtax 0.1.21. Two blocks cannot establish cross-host reproducibility, a latency distribution or AWS billing savings. Replay checks the recorded evidence without authenticating the host. The [local two-file fixture](../../../../fixtures/multifile-case/) is a separate experiment.
 
-## What still needs testing
+## Follow-up
 
-The separate workflow ran first only when the mask was graded first. The [four-block follow-up](../../../implementation/performance.md#balanced-matched-pilot) adds the two missing combinations. This recording remains the original two-block result.
+The separate workflow ran first only when the mask was graded first. The [four-block follow-up](../balanced/) tested the two missing combinations. This recording remains the original two-block result.

@@ -1,0 +1,18 @@
+{
+  "scope": "Aggregate observations only. Host replay passed. Raw journals remain private.",
+  "collector": "028485dcf74c4b3df9893b527e94bfcea3063abb",
+  "plan_sha256": "40eda60b58524221e2f2cc83cc98e6a266f10870dcafdde4950b07591d07a109",
+  "recording_sha256": "22141659506f68a7ace399b28f6aca74e33f993346bb091845d3854f6870db5e",
+  "fresh": {
+    "elapsed_us": [52960276, 52695151, 51638950, 53455403],
+    "cpu_us": [39400000, 39950000, 39790000, 40870000],
+    "preparation_us": 70499776, "fork_us": 130869941, "grade_us": 77811780,
+    "machines": 64, "operations": 432, "events": 1152
+  },
+  "shared": {
+    "elapsed_us": [35959571, 36059580, 37567626, 36267151],
+    "cpu_us": [26450000, 26790000, 26660000, 26640000],
+    "preparation_us": 35060179, "fork_us": 66106638, "grade_us": 78542814,
+    "machines": 40, "operations": 256, "events": 688
+  }
+}

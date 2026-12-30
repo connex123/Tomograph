@@ -117,3 +117,21 @@ class Balanced(unittest.TestCase):
         target.write_bytes(lab.archive.canonical(record))
         with self.assertRaises(RuntimeError):
             lab.replay(self.out, balanced=True)
+
+
+class AggregateArithmetic(unittest.TestCase):
+    def test_summary_preserves_all_pairs_and_phase_totals(self):
+        import e1_balanced_summary as summary
+        data = json.loads((summary.ROOT/"summary.json").read_bytes())
+        result = summary.summarize(data)
+        self.assertEqual(result["elapsed_us"]["differences"], [17000705, 16635571, 14071324, 17188252])
+        self.assertEqual(round(result["elapsed_us"]["combined_pct"], 1), 30.8)
+        self.assertEqual(round(result["cpu_us"]["combined_pct"], 1), 33.4)
+        for key, phases in result["phases_us"].items():
+            self.assertEqual(sum(phases.values()), sum(data[key]["elapsed_us"]))
+        data["shared"]["grade_us"] = 10**9
+        with self.assertRaisesRegex(RuntimeError, "phase"):
+            summary.summarize(data)
+        data["fresh"]["elapsed_us"].pop()
+        with self.assertRaisesRegex(RuntimeError, "four-block"):
+            summary.summarize(data)
