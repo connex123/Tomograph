@@ -1,7 +1,9 @@
 //! Exercise the durable wall deadline with a real stopped child and lost reply.
 #[path = "containment.rs"]
 pub mod containment;
-use super::{Worker, require};
+#[path = "replacement.rs"]
+pub mod replacement;
+use super::{Reading, Worker, read, require};
 
 use sha2::{Digest, Sha256};
 use std::{
@@ -11,7 +13,8 @@ use std::{
     path::PathBuf,
 };
 use tomo_controller::deadline::{
-    DeadlineGuard, Observation, Phase, Provider, Schedule, Status, Target,
+    DeadlineGuard, Observation, Phase, Provider, ProviderError, ProviderResult, Schedule, Status,
+    Target,
 };
 
 pub fn now() -> Result<u64> {
@@ -40,16 +43,35 @@ impl Local<'_> {
         Ok(Target {
             machine: format!("child-{}", self.worker.child.id()),
             worker: "local".into(),
-            generation: self.worker.reading()?.start,
+            generation: self.worker.binding.pid_start_ticks,
             host_boot,
         })
+    }
+
+    fn check_target(&self, target: &Target) -> ProviderResult<Reading> {
+        if self.identity()? != *target {
+            return Err(ProviderError::IdentityChanged);
+        }
+        let state = read(self.worker.child.id())?;
+        if state.start != target.generation {
+            return Err(ProviderError::IdentityChanged);
+        }
+        Ok(state)
+    }
+
+    // Only the owned pidfd is signalled. Check the clock after procfs reads.
+    fn preflight(&self, target: &Target, until_us: Option<u64>) -> ProviderResult<()> {
+        self.check_target(target)?;
+        if let Some(cutoff) = until_us {
+            require(now()? < cutoff, "intervention window closed")?;
+        }
+        Ok(())
     }
 }
 
 impl Provider for Local<'_> {
-    fn inspect(&mut self, _: &Target) -> Result<Observation> {
-        let target = self.identity()?;
-        let state = self.worker.reading()?;
+    fn inspect(&mut self, target: &Target) -> ProviderResult<Observation> {
+        let state = self.check_target(target)?;
         let observed_us = now()?;
         let receipt = Sha256::new()
             .chain_update(target.host_boot)
@@ -61,7 +83,7 @@ impl Provider for Local<'_> {
             .finalize()
             .into();
         Ok(Observation {
-            target,
+            target: target.clone(),
             observed_us,
             receipt,
             phase: if state.stopped {
@@ -72,14 +94,11 @@ impl Provider for Local<'_> {
         })
     }
 
-    fn pause(&mut self, target: &Target) -> Result<()> {
-        require(self.identity()? == *target, "local identity changed")?;
+    fn pause(&mut self, target: &Target, until_us: Option<u64>) -> ProviderResult<()> {
+        self.preflight(target, until_us)?;
         self.calls += 1;
         self.worker.pause()?;
-        Err(Error::new(
-            std::io::ErrorKind::TimedOut,
-            "simulated lost pause reply",
-        ))
+        Err(Error::new(std::io::ErrorKind::TimedOut, "simulated lost pause reply").into())
     }
 }
 
@@ -96,6 +115,19 @@ pub fn exercise(worker: &Worker, deadline_us: u64) -> Result<()> {
         target: local.identity()?,
         deadline_us,
     };
+    let mut stale = schedule.target.clone();
+    stale.generation ^= 1;
+    require(
+        matches!(
+            local.pause(&stale, None),
+            Err(ProviderError::IdentityChanged)
+        ) && matches!(
+            local.pause(&schedule.target, Some(now()?)),
+            Err(ProviderError::Io(_))
+        ) && local.calls == 0
+            && !worker.reading()?.stopped,
+        "adapter did not reject stale or expired pause",
+    )?;
     let path = env::temp_dir().join(format!(
         "tomo-pause-{}-{}",
         std::process::id(),

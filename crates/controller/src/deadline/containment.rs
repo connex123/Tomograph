@@ -1,8 +1,8 @@
 //! Opt-in, fixed-window escalation. One journal per immutable plan.
 //! Provider calls must be bounded by the adapter. No background retries.
-use super::{Observation, Phase, Provider, Schedule, Target, fence};
+use super::{Observation, Phase, Provider, ProviderResult, Schedule, Target, fence};
 use sha2::{Digest, Sha256};
-use std::{io, path::Path};
+use std::path::Path;
 use tomo_journal::{Command, Error, Journal, Result, Run};
 
 const DOMAIN: &str = "tomo.containment.v1";
@@ -40,9 +40,9 @@ pub struct Snapshot {
 
 pub trait Actuator: Provider {
     /// Read only. Return the observed identity and time, not a cached sample.
-    fn capture(&mut self, target: &Target, until_us: u64) -> io::Result<Snapshot>;
+    fn capture(&mut self, target: &Target, until_us: u64) -> ProviderResult<Snapshot>;
     /// Stop only this incarnation and never retry internally.
-    fn stop(&mut self, target: &Target, until_us: u64) -> io::Result<()>;
+    fn stop(&mut self, target: &Target, until_us: u64) -> ProviderResult<()>;
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -204,7 +204,7 @@ impl Containment {
                 let fresh = fence.inspect(provider, target)?;
                 if fresh.phase == Phase::Running && fresh.observed_us < self.plan.stop_us {
                     // A successful reply and a lost reply both require readback.
-                    let _ = provider.pause(target);
+                    fence.attempt(provider.pause(target, Some(self.plan.stop_us)))?;
                 }
                 Ok(())
             })??;
@@ -226,7 +226,7 @@ impl Containment {
                 if fresh.phase != Phase::Paused || fresh.observed_us >= cutoff {
                     return Ok(None);
                 }
-                Ok(provider.capture(target, cutoff).ok())
+                fence.attempt(provider.capture(target, cutoff))
             })??;
             if let Some(sample) = &sample {
                 // A late result cannot authorize a stop against a changed target.
@@ -274,7 +274,7 @@ impl Containment {
             self.db.dispatch(&self.run, cmd.id, || -> Result<()> {
                 let fresh = fence.inspect(provider, target)?;
                 if fresh.phase != Phase::Stopped && fresh.observed_us < until {
-                    let _ = provider.stop(target, until);
+                    fence.attempt(provider.stop(target, until))?;
                 }
                 Ok(())
             })??;

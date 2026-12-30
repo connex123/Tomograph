@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 use tomo_controller::deadline::{
-    DeadlineGuard, Observation, Phase, Provider, Schedule, Status, Target,
+    DeadlineGuard, Observation, Phase, Provider, ProviderResult, Schedule, Status, Target,
 };
 
 fn schedule() -> Schedule {
@@ -33,7 +33,7 @@ struct Fixture {
 }
 
 impl Provider for Fixture {
-    fn inspect(&mut self, target: &Target) -> io::Result<Observation> {
+    fn inspect(&mut self, target: &Target) -> ProviderResult<Observation> {
         assert_eq!(target, &schedule().target);
         self.reads += 1;
         Ok(Observation {
@@ -48,7 +48,8 @@ impl Provider for Fixture {
         })
     }
 
-    fn pause(&mut self, target: &Target) -> io::Result<()> {
+    fn pause(&mut self, target: &Target, until_us: Option<u64>) -> ProviderResult<()> {
+        assert_eq!(until_us, None);
         assert_eq!(target, &schedule().target);
         // The marker survives writer death. Even a retry that fails to change
         // provider state must fail the test instead of waiting on stdin again.
@@ -194,10 +195,10 @@ impl Sim {
 }
 
 impl Provider for Sim {
-    fn inspect(&mut self, _: &Target) -> io::Result<Observation> {
+    fn inspect(&mut self, _: &Target) -> ProviderResult<Observation> {
         self.reads += 1;
         if self.timeout_at == Some(self.reads) {
-            return Err(io::ErrorKind::TimedOut.into());
+            return Err(io::Error::from(io::ErrorKind::TimedOut).into());
         }
         let target = match &self.replacement {
             Some((at, replacement)) if self.reads == *at => replacement,
@@ -210,11 +211,12 @@ impl Provider for Sim {
             receipt: self.observation.receipt,
         })
     }
-    fn pause(&mut self, target: &Target) -> io::Result<()> {
+    fn pause(&mut self, target: &Target, until_us: Option<u64>) -> ProviderResult<()> {
+        assert_eq!(until_us, None);
         assert_eq!(target, &self.observation.target);
         self.calls += 1;
         if self.lose_reply {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "lost reply"));
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "lost reply").into());
         }
         Ok(())
     }

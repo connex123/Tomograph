@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 use tomo_controller::deadline::{
-    Observation, Phase, Provider, Schedule, Target,
+    Observation, Phase, Provider, ProviderError, ProviderResult, Schedule, Target,
     containment::{Actuator, Containment, Outcome, Plan, Snapshot},
 };
 
@@ -53,13 +53,16 @@ impl Trial<'_> {
 }
 
 impl Provider for Trial<'_> {
-    fn inspect(&mut self, target: &Target) -> Result<Observation> {
+    fn inspect(&mut self, target: &Target) -> ProviderResult<Observation> {
+        if *target != self.target {
+            return Err(ProviderError::IdentityChanged);
+        }
         // Once stop is sent, wait only for the kernel's exit notification.
         // A zombie has no usable running-state procfs counters.
         if self.stops > 0 {
             // Withhold even an immediate exit notification from the first writer.
             if !self.recovering || !self.exited()? {
-                return Err(Error::from(std::io::ErrorKind::WouldBlock));
+                return Err(Error::from(std::io::ErrorKind::WouldBlock).into());
             }
             self.exit_reads += 1;
             let observed_us = now()?;
@@ -79,24 +82,25 @@ impl Provider for Trial<'_> {
         self.local.inspect(target)
     }
 
-    fn pause(&mut self, target: &Target) -> Result<()> {
-        require(self.local.identity()? == *target, "pause target changed")?;
+    fn pause(&mut self, target: &Target, until_us: Option<u64>) -> ProviderResult<()> {
+        self.local.preflight(target, until_us)?;
         self.local.calls += 1;
         if self.fault == Fault::Pause {
-            return Err(Error::other("simulated pause failure"));
+            return Err(Error::other("simulated pause failure").into());
         }
-        self.local.worker.signal(libc::SIGSTOP)
+        self.local.worker.signal(libc::SIGSTOP)?;
+        Ok(())
     }
 }
 
 impl Actuator for Trial<'_> {
-    fn capture(&mut self, target: &Target, until_us: u64) -> Result<Snapshot> {
+    fn capture(&mut self, target: &Target, until_us: u64) -> ProviderResult<Snapshot> {
         self.captures += 1;
         if self.fault == Fault::Capture {
-            return Err(Error::other("simulated capture failure"));
+            return Err(Error::other("simulated capture failure").into());
         }
         let observation = self.inspect(target)?;
-        let state = self.local.worker.reading()?;
+        let state = self.local.check_target(target)?;
         require(state.stopped && now()? < until_us, "missed snapshot")?;
         Ok(Snapshot {
             observation,
@@ -104,14 +108,11 @@ impl Actuator for Trial<'_> {
         })
     }
 
-    fn stop(&mut self, target: &Target, until_us: u64) -> Result<()> {
-        require(
-            self.local.identity()? == *target && now()? < until_us,
-            "stop target or window changed",
-        )?;
+    fn stop(&mut self, target: &Target, until_us: u64) -> ProviderResult<()> {
+        self.local.preflight(target, Some(until_us))?;
         self.local.worker.signal(libc::SIGKILL)?;
         self.stops += 1;
-        Err(Error::other("simulated lost stop reply"))
+        Err(Error::other("simulated lost stop reply").into())
     }
 }
 
@@ -137,23 +138,45 @@ fn exercise(index: usize, fault: Fault) -> Result<Value> {
     fs::DirBuilder::new().mode(0o700).create(&dir)?;
     let temp = Temp(dir);
     let db = temp.0.join("plan.db");
-    let start = now()?;
-    let plan = Plan {
-        schedule: Schedule {
-            target: target.clone(),
-            deadline_us: start + 60_000,
-        },
-        stop_us: start + 500_000,
-        expires_us: start + 3_000_000,
-    };
     let mut provider = Trial {
         local,
-        target,
+        target: target.clone(),
         fault,
         captures: 0,
         stops: 0,
         recovering: false,
         exit_reads: 0,
+    };
+    // Exercise the adapter directly before starting the plan. These refusals
+    // must leave the owned worker running and consume no signal attempts.
+    let mut stale = target.clone();
+    stale.generation ^= 1;
+    let closed = now()?;
+    require(
+        matches!(
+            provider.pause(&stale, None),
+            Err(ProviderError::IdentityChanged)
+        ) && matches!(
+            provider.stop(&stale, u64::MAX),
+            Err(ProviderError::IdentityChanged)
+        ) && matches!(
+            provider.pause(&target, Some(closed)),
+            Err(ProviderError::Io(_))
+        ) && matches!(provider.stop(&target, closed), Err(ProviderError::Io(_)))
+            && provider.local.calls == 0
+            && provider.stops == 0
+            && !provider.exited()?
+            && !provider.local.worker.reading()?.stopped,
+        "adapter did not reject stale or expired action",
+    )?;
+    let start = now()?;
+    let plan = Plan {
+        schedule: Schedule {
+            target,
+            deadline_us: start + 60_000,
+        },
+        stop_us: start + 500_000,
+        expires_us: start + 3_000_000,
     };
     let mut guard = Containment::create(&db, plan.clone()).map_err(Error::other)?;
     loop {

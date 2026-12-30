@@ -1,6 +1,6 @@
 //! A definite identity change disqualifies this plan for its entire lifetime.
 //! An unavailable observation is different: the next poll may try reading again.
-use super::{Observation, Provider, Target};
+use super::{Observation, Provider, ProviderError, ProviderResult, Target};
 use tomo_journal::{Error, Event, Journal, Result, Run};
 
 const RETIRED: &str = "target-retired";
@@ -22,12 +22,33 @@ impl Fence {
         Ok(())
     }
 
+    pub fn resolve<T>(&mut self, reply: ProviderResult<T>) -> Result<T> {
+        match reply {
+            Ok(value) => Ok(value),
+            Err(ProviderError::Io(error)) => Err(Error::Io(error)),
+            Err(ProviderError::IdentityChanged) => {
+                self.retired = true;
+                Err(Error::InvalidTransition)
+            }
+        }
+    }
+
+    // Lost action replies require readback. A target conflict must propagate
+    // before any readback, capture or escalation can occur.
+    pub fn attempt<T>(&mut self, reply: ProviderResult<T>) -> Result<Option<T>> {
+        match self.resolve(reply) {
+            Ok(value) => Ok(Some(value)),
+            Err(Error::Io(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn inspect(
         &mut self,
         provider: &mut impl Provider,
         target: &Target,
     ) -> Result<Observation> {
-        let obs = provider.inspect(target).map_err(Error::Io)?;
+        let obs = self.resolve(provider.inspect(target))?;
         self.validate(target, &obs.target)?;
         if obs.receipt == [0; 32] || obs.observed_us < self.last {
             return Err(Error::InvalidTransition);

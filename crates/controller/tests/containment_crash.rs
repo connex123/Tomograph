@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 use tomo_controller::deadline::{
-    Observation, Phase, Provider, Schedule, Target,
+    Observation, Phase, Provider, ProviderResult, Schedule, Target,
     containment::{Actuator, Containment, Outcome, Plan, Snapshot},
 };
 
@@ -63,7 +63,7 @@ impl Fixture<'_> {
 }
 
 impl Provider for Fixture<'_> {
-    fn inspect(&mut self, target: &Target) -> io::Result<Observation> {
+    fn inspect(&mut self, target: &Target) -> ProviderResult<Observation> {
         assert_eq!(target, &plan().schedule.target);
         self.now += 1;
         let phase = if self.dir.join("stopped").try_exists()? {
@@ -83,15 +83,18 @@ impl Provider for Fixture<'_> {
         })
     }
 
-    fn pause(&mut self, target: &Target) -> io::Result<()> {
+    fn pause(&mut self, target: &Target, until_us: Option<u64>) -> ProviderResult<()> {
+        assert_eq!(until_us, Some(plan().stop_us));
+        assert!((plan().schedule.deadline_us..plan().stop_us).contains(&self.now));
         assert_eq!(target, &plan().schedule.target);
-        self.mark("paused")
+        self.mark("paused")?;
+        Ok(())
     }
 }
 
 impl Actuator for Fixture<'_> {
-    fn capture(&mut self, target: &Target, until_us: u64) -> io::Result<Snapshot> {
-        assert!(self.now < until_us && until_us <= plan().stop_us);
+    fn capture(&mut self, target: &Target, until_us: u64) -> ProviderResult<Snapshot> {
+        assert!(self.now < until_us && until_us == plan().stop_us);
         let observation = self.inspect(target)?;
         assert_eq!(observation.phase, Phase::Paused);
         self.mark("capture_called")?;
@@ -102,11 +105,12 @@ impl Actuator for Fixture<'_> {
         })
     }
 
-    fn stop(&mut self, target: &Target, until_us: u64) -> io::Result<()> {
+    fn stop(&mut self, target: &Target, until_us: u64) -> ProviderResult<()> {
         assert_eq!(target, &plan().schedule.target);
-        assert!(self.now >= plan().stop_us && self.now < until_us && until_us <= plan().expires_us);
+        assert!(self.now >= plan().stop_us && self.now < until_us && until_us == plan().expires_us);
         self.mark("stopped")?;
-        self.park(Cut::Stop)
+        self.park(Cut::Stop)?;
+        Ok(())
     }
 }
 

@@ -92,3 +92,22 @@ cargo run --locked -p tomo-controller --example budget_drill -- --containment
 ```
 
 The crash tests kill the controller against a simulated provider. The Linux drill alternates two owned children as targets and exercises normal capture, failed pause and failed capture. It withholds the stop reply and exit observation from the first writer, then reopens the temporary journal. The replacement checks pidfd readiness before reaping the target and verifies sibling CPU progress. The drill checks SIGKILL exit status and removes its temporary journal. It never signals a Virtax worker.
+
+## Protect the last provider call
+
+A VM can restart between a successful inspection and a pause. The [provider slot](src/deadline/slot.rs) serializes calls and replacement when a single process owns all lifecycle changes for one logical machine. Give each controller a shared reference to the same slot. Bind the provider to an immutable resource handle and retain the current generation outside this process. To replace the provider, supply the expected current target, the same machine with a strictly higher generation, and its new provider.
+
+* If replacement wins, the slot rejects the old target before calling the new provider. The controller records retirement, even when the provider cannot return an observation.
+* If an action wins, replacement waits for the call to return. The provider must enforce the cutoff after acquiring the lock and keep the effect bound to the original resource through completion. Never queue an action that will resolve the machine name again later.
+* The slot rejects calls after a panic poisons its lock. Calls are synchronous. Bound provider work and avoid re-entering the slot. A permanently blocked call also blocks replacement.
+
+Provider implementations now return `ProviderResult`. Use `IdentityChanged` for a definite conflict and `Io` for transport errors. Only the latter can be treated as a lost reply. A containment pause receives the exclusive stop cutoff. A wall-only pause receives `None`.
+
+```sh
+cargo test --locked -p tomo-controller --test provider_race
+cargo run --locked -p tomo-controller --example budget_drill -- --replacement
+```
+
+The [concurrency tests](tests/provider_race.rs) place a second writer at six request boundaries. The [Linux drill](examples/budget_drill/replacement.rs) switches a logical machine between two owned child processes after the original plan's final inspection. Both children must advance by at least three CPU ticks after the rejection. The old journal must recover retired. A new plan must pause only the successor, confirmed after a lost reply.
+
+This guarantee ends at the process boundary. It cannot cover external lifecycle writers, an unobserved scheduler migration or a remote API that only accepts a machine ID. Automatic Virtax actions remain disabled.

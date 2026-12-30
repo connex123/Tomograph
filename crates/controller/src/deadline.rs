@@ -7,6 +7,7 @@ use tomo_journal::{Command, Error, Journal, Result, Run};
 
 pub mod containment;
 mod fence;
+pub mod slot;
 
 const DOMAIN: &str = "tomo.deadline.v1";
 const REQUEST: &str = "pause";
@@ -19,6 +20,23 @@ pub struct Target {
     pub host_boot: [u8; 16],
 }
 
+impl Target {
+    fn validate(&self) -> io::Result<()> {
+        if self.generation == 0
+            || self.host_boot == [0; 16]
+            || [&self.machine, &self.worker].iter().any(|name| {
+                name.is_empty() || name.len() > 256 || !name.bytes().all(|c| c.is_ascii_graphic())
+            })
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid target",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Schedule {
     pub target: Target,
@@ -29,14 +47,11 @@ pub struct Schedule {
 impl Schedule {
     fn digest(&self) -> Result<[u8; 32]> {
         let t = &self.target;
-        if t.generation == 0 || t.host_boot == [0; 16] || self.deadline_us == 0 {
+        if t.validate().is_err() || self.deadline_us == 0 {
             return Err(Error::InvalidTransition);
         }
         let mut hash = Sha256::new().chain_update(DOMAIN);
         for name in [&t.machine, &t.worker] {
-            if name.is_empty() || name.len() > 256 || !name.bytes().all(|c| c.is_ascii_graphic()) {
-                return Err(Error::InvalidTransition);
-            }
             hash.update((name.len() as u64).to_be_bytes());
             hash.update(name.as_bytes());
         }
@@ -63,11 +78,49 @@ pub struct Observation {
     pub receipt: [u8; 32],
 }
 
+/// Only a definitive incarnation conflict retires the plan. Transport errors
+/// can hide a successful action and must be reconciled by observation.
+#[derive(Debug)]
+pub enum ProviderError {
+    IdentityChanged,
+    Io(io::Error),
+}
+
+impl From<io::Error> for ProviderError {
+    fn from(err: io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
+impl std::fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::IdentityChanged => f.write_str("provider target changed"),
+            Self::Io(err) => err.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ProviderError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(err) => Some(err),
+            Self::IdentityChanged => None,
+        }
+    }
+}
+
+pub type ProviderResult<T> = std::result::Result<T, ProviderError>;
+
 /// Return a fresh, authoritative read or fail on unknown or moving targets.
+/// Providers must bind actions to an immutable handle or serialize identity
+/// validation and mutation with all lifecycle changes. Report a rejected
+/// incarnation as IdentityChanged even when no fresh observation is available.
 /// Pause must target the exact incarnation and never retry internally.
 pub trait Provider {
-    fn inspect(&mut self, target: &Target) -> io::Result<Observation>;
-    fn pause(&mut self, target: &Target) -> io::Result<()>;
+    fn inspect(&mut self, target: &Target) -> ProviderResult<Observation>;
+    /// Check the exclusive monotonic cutoff at dispatch when supplied.
+    fn pause(&mut self, target: &Target, until_us: Option<u64>) -> ProviderResult<()>;
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -201,7 +254,7 @@ impl DeadlineGuard {
                 if fresh.phase != Phase::Running {
                     return Err(Error::InvalidTransition);
                 }
-                provider.pause(target).map_err(Error::Io)
+                self.fence.resolve(provider.pause(target, None))
             })?;
             if reply.is_err() {
                 return Ok(Status::Uncertain);

@@ -1,7 +1,7 @@
 //! Exercise half-open intervention windows under an operator-controlled clock.
 use std::{env, fs, io, os::unix::fs::DirBuilderExt, path::PathBuf};
 use tomo_controller::deadline::{
-    Observation, Phase, Provider, Schedule, Target,
+    Observation, Phase, Provider, ProviderResult, Schedule, Target,
     containment::{Actuator, Containment, Outcome, Plan, Snapshot},
 };
 
@@ -43,7 +43,7 @@ struct Lab {
 }
 
 impl Provider for Lab {
-    fn inspect(&mut self, target: &Target) -> io::Result<Observation> {
+    fn inspect(&mut self, target: &Target) -> ProviderResult<Observation> {
         self.reads += 1;
         if self.reads == self.advance_on {
             self.now = plan().expires_us;
@@ -69,15 +69,20 @@ impl Provider for Lab {
         })
     }
 
-    fn pause(&mut self, _: &Target) -> io::Result<()> {
+    fn pause(&mut self, target: &Target, until_us: Option<u64>) -> ProviderResult<()> {
+        assert_eq!(until_us, Some(plan().stop_us));
+        assert!((plan().schedule.deadline_us..plan().stop_us).contains(&self.now));
+        assert_eq!(target, &plan().schedule.target);
         self.calls.push("pause");
         self.paused = self.late;
-        Err(io::ErrorKind::TimedOut.into())
+        Err(io::Error::from(io::ErrorKind::TimedOut).into())
     }
 }
 
 impl Actuator for Lab {
-    fn capture(&mut self, target: &Target, until_us: u64) -> io::Result<Snapshot> {
+    fn capture(&mut self, target: &Target, until_us: u64) -> ProviderResult<Snapshot> {
+        assert_eq!(target, &plan().schedule.target);
+        assert_eq!(until_us, plan().stop_us);
         self.calls.push("capture");
         assert!(self.paused && self.now < until_us);
         let observation = self.inspect(target)?;
@@ -90,11 +95,13 @@ impl Actuator for Lab {
         })
     }
 
-    fn stop(&mut self, _: &Target, until_us: u64) -> io::Result<()> {
-        assert!((20..until_us).contains(&self.now));
+    fn stop(&mut self, target: &Target, until_us: u64) -> ProviderResult<()> {
+        assert_eq!(target, &plan().schedule.target);
+        assert_eq!(until_us, plan().expires_us);
+        assert!((plan().stop_us..until_us).contains(&self.now));
         self.calls.push("stop");
         self.stopped = self.late;
-        Err(io::ErrorKind::TimedOut.into())
+        Err(io::Error::from(io::ErrorKind::TimedOut).into())
     }
 }
 

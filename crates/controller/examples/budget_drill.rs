@@ -301,6 +301,7 @@ fn main() -> Result<()> {
             }
         }
         [arg] if arg == "--containment" => receipt::containment::run()?,
+        [arg] if arg == "--replacement" => receipt::replacement::run()?,
         [] => {
             let mut trials = Vec::new();
             for target in 0..2 {
