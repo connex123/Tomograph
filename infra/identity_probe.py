@@ -23,8 +23,11 @@ def vx(*args):
 
 def machine(ids, mid, expected):
     data = json.loads(vx("get", mid, "--json"))
+    # called_off describes a past cancellation, not an active transition.
+    transitions = ("waiting", "moving", "arriving", "held_still_at_most", "heldStillAtMost", "gently")
     if (data["id"] != mid or data["phase"] != expected or data["wanted"] != expected
-            or data.get("moving") or data.get("arriving") or (expected != "hibernated" and data.get("from"))):
+            or any(data.get(field) is not None for field in transitions)
+            or (expected != "hibernated" and data.get("from") is not None)):
         raise ValueError("unexpected machine state")
     worker = data.get("on")
     if (worker is not None and (not isinstance(worker, str) or not worker.strip())) or (

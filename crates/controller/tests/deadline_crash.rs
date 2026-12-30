@@ -59,7 +59,7 @@ impl Provider for Fixture {
         if self.after_effect {
             fs::File::create_new(self.dir.join("paused"))?.sync_all()?;
         }
-        println!("\nPAUSE_PENDING");
+        println!("\nWRITER_READY");
         io::stdout().flush()?;
         // EOF prevents a parked writer from surviving a failed parent test.
         let _ = io::stdin().read_exact(&mut [0]);
@@ -99,7 +99,7 @@ fn interrupt(test: &str, after_effect: bool) {
     fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let tmp = Temp(dir);
     let db = tmp.0.join("deadline.db");
-    kill_at_pause(test, &tmp.0, &db);
+    kill_at_boundary(test, &tmp.0, &db);
     assert_eq!(tmp.0.join("paused").exists(), after_effect);
 
     let mut provider = Fixture {
@@ -125,7 +125,7 @@ fn interrupt(test: &str, after_effect: bool) {
     assert_eq!(fs::read(tmp.0.join("calls")).unwrap(), b"pause\n");
 }
 
-fn kill_at_pause(test: &str, dir: &Path, db: &Path) {
+fn kill_at_boundary(test: &str, dir: &Path, db: &Path) {
     let mut writer = Writer(
         Command::new(env::current_exe().unwrap())
             .args(["--exact", test, "--nocapture"])
@@ -140,14 +140,14 @@ fn kill_at_pause(test: &str, dir: &Path, db: &Path) {
     thread::spawn(move || {
         for line in io::BufReader::new(stdout.take(4096)).lines() {
             let Ok(line) = line else { break };
-            if line == "PAUSE_PENDING" {
+            if line == "WRITER_READY" {
                 let _ = tx.send(());
                 break;
             }
         }
     });
     rx.recv_timeout(Duration::from_secs(15))
-        .expect("writer did not reach pause");
+        .expect("writer did not reach boundary");
     assert!(
         DeadlineGuard::recover(db, schedule()).is_err(),
         "concurrent writer admitted"
@@ -170,7 +170,8 @@ struct Sim {
     observation: Observation,
     calls: usize,
     reads: usize,
-    transition_at: Option<usize>,
+    replacement: Option<(usize, Target)>,
+    timeout_at: Option<usize>,
     lose_reply: bool,
 }
 
@@ -185,7 +186,8 @@ impl Sim {
             },
             calls: 0,
             reads: 0,
-            transition_at: None,
+            replacement: None,
+            timeout_at: None,
             lose_reply: false,
         }
     }
@@ -194,11 +196,15 @@ impl Sim {
 impl Provider for Sim {
     fn inspect(&mut self, _: &Target) -> io::Result<Observation> {
         self.reads += 1;
-        if self.transition_at == Some(self.reads) {
-            self.observation.target.generation += 1;
+        if self.timeout_at == Some(self.reads) {
+            return Err(io::ErrorKind::TimedOut.into());
         }
+        let target = match &self.replacement {
+            Some((at, replacement)) if self.reads == *at => replacement,
+            _ => &self.observation.target,
+        };
         Ok(Observation {
-            target: self.observation.target.clone(),
+            target: target.clone(),
             phase: self.observation.phase,
             observed_us: self.observation.observed_us,
             receipt: self.observation.receipt,
@@ -251,17 +257,76 @@ fn pending_survives_restart_but_changed_schedule_cannot_resume() {
 }
 
 #[test]
-fn replacement_after_commit_blocks_dispatch_and_retries() {
-    let tmp = private_dir("replacement");
+fn one_mismatched_read_permanently_retires_the_deadline() {
+    // Inspect before dispatch, after the commit, and after the provider call.
+    for at in 1..=3 {
+        for field in ["machine", "worker", "generation", "host_boot"] {
+            let tmp = private_dir(&format!("replacement-{at}-{field}"));
+            let db = tmp.0.join("test.db");
+            let mut guard = DeadlineGuard::create(&db, schedule()).unwrap();
+            let mut sim = Sim::new();
+            let mut replacement = schedule().target;
+            match field {
+                "machine" => replacement.machine.push('x'),
+                "worker" => replacement.worker.push('x'),
+                "generation" => replacement.generation += 1,
+                "host_boot" => replacement.host_boot = [99; 16],
+                _ => unreachable!(),
+            }
+            sim.replacement = Some((at, replacement));
+            assert!(guard.step(&mut sim).is_err());
+            assert!(guard.is_retired());
+            // A subsequent read would show the original identity again.
+            // Even a paused observation cannot confirm the old request.
+            if at > 1 {
+                sim.observation.phase = Phase::Paused;
+            }
+            assert!(guard.step(&mut sim).is_err());
+            drop(guard);
+            let mut recovered = DeadlineGuard::recover(&db, schedule()).unwrap();
+            assert!(recovered.is_retired());
+            assert!(recovered.step(&mut sim).is_err());
+            assert_eq!(sim.reads, at);
+            assert_eq!(sim.calls, usize::from(at == 3));
+        }
+    }
+}
+
+#[test]
+fn transient_inspect_error_does_not_retire_the_target() {
+    let tmp = private_dir("timeout");
     let db = tmp.0.join("test.db");
     let mut guard = DeadlineGuard::create(&db, schedule()).unwrap();
     let mut sim = Sim::new();
-    sim.transition_at = Some(2);
-    assert_eq!(guard.step(&mut sim).unwrap(), Status::Uncertain);
+    sim.timeout_at = Some(1);
     assert!(guard.step(&mut sim).is_err());
+    assert!(!guard.is_retired());
+    assert_eq!(sim.calls, 0);
     drop(guard);
-    sim.observation.target = schedule().target;
     let mut guard = DeadlineGuard::recover(&db, schedule()).unwrap();
+    assert!(!guard.is_retired());
+    assert_eq!(guard.step(&mut sim).unwrap(), Status::Uncertain);
+    assert_eq!(sim.calls, 1);
+    sim.timeout_at = Some(sim.reads + 1);
+    assert!(guard.step(&mut sim).is_err());
+    assert!(!guard.is_retired());
+    sim.observation.phase = Phase::Paused;
+    assert_eq!(guard.step(&mut sim).unwrap(), Status::Confirmed);
+    assert_eq!(sim.calls, 1);
+}
+
+#[test]
+fn timeout_after_dispatch_consumes_the_attempt_without_retirement() {
+    let tmp = private_dir("preflight-timeout");
+    let db = tmp.0.join("test.db");
+    let mut guard = DeadlineGuard::create(&db, schedule()).unwrap();
+    let mut sim = Sim::new();
+    sim.timeout_at = Some(2);
+    assert_eq!(guard.step(&mut sim).unwrap(), Status::Uncertain);
+    assert!(!guard.is_retired());
+    drop(guard);
+    let mut guard = DeadlineGuard::recover(&db, schedule()).unwrap();
+    assert!(!guard.is_retired());
     assert_eq!(guard.step(&mut sim).unwrap(), Status::Uncertain);
     assert_eq!(sim.calls, 0);
 }
@@ -272,9 +337,6 @@ fn stale_or_invalid_observations_do_not_authorize_pause() {
     let db = tmp.0.join("test.db");
     let mut guard = DeadlineGuard::create(&db, schedule()).unwrap();
     let mut sim = Sim::new();
-    sim.observation.target.worker.push('x');
-    assert!(guard.step(&mut sim).is_err());
-    sim.observation.target = schedule().target;
     sim.observation.receipt = [0; 32];
     assert!(guard.step(&mut sim).is_err());
     sim.observation.receipt = [4; 32];
@@ -297,4 +359,31 @@ fn lost_reply_and_repeated_running_reads_do_not_cause_another_call() {
         assert_eq!(guard.step(&mut sim).unwrap(), Status::Uncertain);
     }
     assert_eq!(sim.calls, 1);
+}
+
+#[test]
+fn death_after_retirement_commit() {
+    if let Some(dir) = env::var_os("TOMO_DEADLINE_TEST_DIR") {
+        let mut guard =
+            DeadlineGuard::create(&PathBuf::from(dir).join("deadline.db"), schedule()).unwrap();
+        let mut sim = Sim::new();
+        sim.observation.target.generation += 1;
+        assert!(matches!(
+            guard.step(&mut sim),
+            Err(tomo_journal::Error::InvalidTransition)
+        ));
+        assert!(guard.is_retired());
+        println!("\nWRITER_READY");
+        io::stdout().flush().unwrap();
+        let _ = io::stdin().read_exact(&mut [0]);
+        panic!("writer survived");
+    }
+    let tmp = private_dir("retired");
+    let db = tmp.0.join("deadline.db");
+    kill_at_boundary("death_after_retirement_commit", &tmp.0, &db);
+    let mut guard = DeadlineGuard::recover(&db, schedule()).unwrap();
+    let mut original = Sim::new();
+    assert!(guard.is_retired());
+    assert!(guard.step(&mut original).is_err());
+    assert_eq!((original.reads, original.calls), (0, 0));
 }

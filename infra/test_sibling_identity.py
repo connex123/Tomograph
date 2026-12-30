@@ -19,6 +19,14 @@ class Identity(unittest.TestCase):
                     self.machine | change)), self.assertRaises(ValueError):
                 probe.machine(self.ids, "mch_b", "running")
 
+    def test_transition_fields_even_when_falsey(self):
+        for field in ("moving", "arriving", "waiting", "gently", "held_still_at_most", "heldStillAtMost"):
+            for value in ("", 0, "pending"):
+                with self.subTest(field=field, value=value), patch.object(
+                        probe, "vx", return_value=json.dumps(self.machine | {field: value})), self.assertRaises(
+                        ValueError):
+                    probe.machine(self.ids, "mch_b", "running")
+
     def test_alias_persists_across_stop(self):
         stopped = dict(id="mch_b", phase="stopped", wanted="stopped")
         with patch.object(probe, "vx", side_effect=[json.dumps(self.machine), json.dumps(stopped)]):

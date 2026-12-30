@@ -218,6 +218,17 @@ impl Journal {
         Ok(tx)
     }
 
+    /// Check for a reserved request even if its digest or outbox entry is damaged.
+    /// Call lookup separately to verify the digest before trusting the command.
+    pub fn has_request(&self, run: &Run, request: &str) -> Result<bool> {
+        let tx = self.transaction(run)?;
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM commands WHERE run=?1 AND request=?2)",
+            params![run.id, request],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Read an existing command under the current generation. Unlike submit,
     /// a missing request or mismatched digest fails without emitting an intent.
     pub fn lookup(&self, run: &Run, request: &str, digest: &[u8; 32]) -> Result<Command> {

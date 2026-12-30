@@ -6,6 +6,7 @@ use std::{io, path::Path};
 use tomo_journal::{Command, Error, Journal, Result, Run};
 
 pub mod containment;
+mod fence;
 
 const DOMAIN: &str = "tomo.deadline.v1";
 const REQUEST: &str = "pause";
@@ -83,7 +84,7 @@ pub struct DeadlineGuard {
     run: Run,
     schedule: Schedule,
     key: [u8; 32],
-    last: u64,
+    fence: fence::Fence,
 }
 
 impl DeadlineGuard {
@@ -99,7 +100,7 @@ impl DeadlineGuard {
             run,
             schedule,
             key,
-            last: 0,
+            fence: fence::Fence::default(),
         })
     }
 
@@ -107,20 +108,20 @@ impl DeadlineGuard {
         let key = schedule.digest()?;
         let mut journal = crate::private::recover(path)?;
         let run = journal.resume_run(DOMAIN, REQUEST, &key)?;
-        let guard = Self {
+        let mut guard = Self {
             journal,
             run,
             schedule,
             key,
-            last: 0,
+            fence: fence::Fence::default(),
         };
-        guard.command()?;
+        guard.fence.retired = guard.command()?.1;
         Ok(guard)
     }
 
     // Require both sides of every journal transition. Never interpret missing
     // command history as permission for a new dispatch.
-    fn command(&self) -> Result<Command> {
+    fn command(&self) -> Result<(Command, bool)> {
         let cmd = self.journal.lookup(&self.run, REQUEST, &self.key)?;
         let kinds = match cmd.state.as_str() {
             "pending" => &["intent"][..],
@@ -137,7 +138,7 @@ impl DeadlineGuard {
             }
             _ => return Err(Error::InvalidTransition),
         };
-        let events = self.journal.events_after(&self.run, 0)?;
+        let (events, retired) = fence::history(&self.journal, &self.run, &self.key)?;
         let mut writer = 1;
         if events.len() != kinds.len() {
             return Err(Error::InvalidTransition);
@@ -154,29 +155,35 @@ impl DeadlineGuard {
             }
             writer = event.generation;
         }
-        Ok(cmd)
+        Ok((cmd, retired))
     }
 
-    fn inspect(&mut self, provider: &mut impl Provider) -> Result<Observation> {
-        let obs = provider.inspect(&self.schedule.target).map_err(Error::Io)?;
-        if obs.target != self.schedule.target
-            || obs.receipt == [0; 32]
-            || obs.observed_us < self.last
-        {
-            return Err(Error::InvalidTransition);
-        }
-        self.last = obs.observed_us;
-        Ok(obs)
+    /// A mismatched incarnation permanently disqualifies the plan.
+    pub fn is_retired(&self) -> bool {
+        self.fence.retired
     }
 
     /// Only a pending request can dispatch. Once marked, subsequent steps
     /// reconcile by reading the provider, including after an ambiguous error.
     pub fn step(&mut self, provider: &mut impl Provider) -> Result<Status> {
-        let cmd = self.command()?;
+        if self.is_retired() {
+            return Err(Error::InvalidTransition);
+        }
+        let result = self.advance(provider);
+        self.fence
+            .finish(&mut self.journal, &self.run, &self.key, result)
+    }
+
+    fn advance(&mut self, provider: &mut impl Provider) -> Result<Status> {
+        let (cmd, retired) = self.command()?;
+        if retired {
+            return Err(Error::InvalidTransition);
+        }
+        let target = &self.schedule.target;
         if cmd.state == "completed" {
             return Ok(Status::Confirmed);
         }
-        let mut obs = self.inspect(provider)?;
+        let mut obs = self.fence.inspect(provider, target)?;
         if obs.observed_us < self.schedule.deadline_us {
             return if cmd.state == "pending" {
                 Ok(Status::Waiting)
@@ -188,24 +195,18 @@ impl DeadlineGuard {
             if obs.phase != Phase::Running {
                 return Err(Error::InvalidTransition);
             }
-            let target = &self.schedule.target;
             let reply = self.journal.dispatch(&self.run, cmd.id, || {
                 // The durable write can stall. Revalidate after commit, before mutation.
-                let fresh = provider.inspect(target)?;
-                if fresh.target != *target
-                    || fresh.phase != Phase::Running
-                    || fresh.observed_us < obs.observed_us
-                    || fresh.receipt == [0; 32]
-                {
-                    return Err(io::Error::other("pause precondition changed"));
+                let fresh = self.fence.inspect(provider, target)?;
+                if fresh.phase != Phase::Running {
+                    return Err(Error::InvalidTransition);
                 }
-                self.last = fresh.observed_us;
-                provider.pause(target)
+                provider.pause(target).map_err(Error::Io)
             })?;
             if reply.is_err() {
                 return Ok(Status::Uncertain);
             }
-            obs = self.inspect(provider)?;
+            obs = self.fence.inspect(provider, target)?;
         }
         if obs.phase != Phase::Paused {
             return Ok(Status::Uncertain);

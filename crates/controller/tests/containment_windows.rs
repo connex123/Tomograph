@@ -33,6 +33,8 @@ struct Lab {
     now: u64,
     reads: usize,
     replace_on: usize,
+    replacement: Option<Target>,
+    timely_capture: bool,
     advance_on: usize,
     calls: Vec<&'static str>,
     paused: bool,
@@ -46,10 +48,12 @@ impl Provider for Lab {
         if self.reads == self.advance_on {
             self.now = plan().expires_us;
         }
-        let mut target = target.clone();
-        if self.reads == self.replace_on {
-            target.generation += 1;
-        }
+        // A one-read mismatch followed by the original identity simulates ABA.
+        let target = if self.reads == self.replace_on {
+            self.replacement.clone().unwrap()
+        } else {
+            target.clone()
+        };
         let phase = if self.stopped {
             Phase::Stopped
         } else if self.paused {
@@ -77,7 +81,9 @@ impl Actuator for Lab {
         self.calls.push("capture");
         assert!(self.paused && self.now < until_us);
         let observation = self.inspect(target)?;
-        self.now = until_us; // The sample predates cutoff, but its reply missed it.
+        if !self.timely_capture {
+            self.now = until_us; // The sample predates cutoff, but its reply missed it.
+        }
         Ok(Snapshot {
             observation,
             cpu_ticks: 5,
@@ -141,14 +147,103 @@ fn expired_on_entry_skips_all_actions() {
     assert!(guard.snapshot().unwrap().is_none());
 }
 
+fn assert_retired(tmp: &Temp, mut guard: Containment, lab: &mut Lab, captured: bool) {
+    let reads = lab.reads;
+    assert_eq!(reads, lab.replace_on, "read beyond identity mismatch");
+    let calls = lab.calls.clone();
+    lab.now = plan().stop_us;
+    for restart in [false, true] {
+        if restart {
+            drop(guard);
+            guard = Containment::recover(&tmp.0.join("db"), plan()).unwrap();
+        }
+        assert!(guard.is_retired());
+        assert!(guard.step(lab).is_err());
+        assert_eq!(lab.reads, reads);
+        assert_eq!(lab.calls, calls);
+        let snapshot = guard.snapshot().unwrap();
+        assert_eq!(snapshot.is_some(), captured);
+        if let Some(s) = snapshot {
+            assert_eq!(s.observation.target, plan().schedule.target);
+            assert_eq!(s.observation.observed_us, plan().schedule.deadline_us);
+            assert_eq!(s.cpu_ticks, 5);
+        }
+    }
+}
+
 #[test]
-fn replaced_target_between_stop_intent_and_call_blocks_dispatch() {
-    let (_tmp, mut guard, mut lab) = setup("replacement");
-    lab.now = 20;
-    lab.replace_on = 2;
-    assert!(guard.step(&mut lab).is_err());
-    assert_eq!(guard.step(&mut lab).unwrap(), Outcome::Uncertain);
-    assert!(lab.calls.is_empty());
+fn identity_change_retires_plan_even_if_original_identity_returns() {
+    let original = plan().schedule.target;
+    for replacement in [
+        Target {
+            machine: "other".into(),
+            ..original.clone()
+        },
+        Target {
+            worker: "elsewhere".into(),
+            ..original.clone()
+        },
+        Target {
+            generation: 2,
+            ..original.clone()
+        },
+        Target {
+            host_boot: [2; 16],
+            ..original.clone()
+        },
+    ] {
+        // First observation, pause preflight/readback, capture preflight,
+        // captured observation, capture readback. A late reply still carries
+        // identity information even though its sample cannot be committed.
+        // Late replies also trigger stop preflight and readback in the same step.
+        for (timely, reads) in [(true, 6), (false, 8)] {
+            for read in 1..=reads {
+                let (tmp, mut guard, mut lab) = setup("replacement");
+                lab.now = plan().schedule.deadline_us;
+                lab.late = true;
+                lab.timely_capture = timely;
+                lab.replace_on = read;
+                lab.replacement = Some(replacement.clone());
+                assert!(
+                    guard.step(&mut lab).is_err(),
+                    "read {read}, timely {timely}"
+                );
+                let expected: &[&str] = match read {
+                    1 | 2 => &[],
+                    3 | 4 => &["pause"],
+                    8 => &["pause", "capture", "stop"],
+                    _ => &["pause", "capture"],
+                };
+                assert_eq!(lab.calls, expected);
+                assert_retired(&tmp, guard, &mut lab, false);
+            }
+        }
+    }
+}
+
+#[test]
+fn stop_identity_change_preserves_prior_snapshot_across_recovery() {
+    for read in 1..=3 {
+        let (tmp, mut guard, mut lab) = setup("stop-replacement");
+        lab.now = plan().schedule.deadline_us;
+        lab.late = true;
+        lab.timely_capture = true;
+        assert_eq!(guard.step(&mut lab).unwrap(), Outcome::Paused);
+        assert!(!guard.is_retired());
+        lab.now = plan().stop_us;
+        lab.replace_on = lab.reads + read;
+        lab.replacement = Some(Target {
+            generation: 2,
+            ..plan().schedule.target
+        });
+        assert!(guard.step(&mut lab).is_err());
+        if read == 3 {
+            assert_eq!(lab.calls, ["pause", "capture", "stop"]);
+        } else {
+            assert_eq!(lab.calls, ["pause", "capture"]);
+        }
+        assert_retired(&tmp, guard, &mut lab, true);
+    }
 }
 
 #[test]

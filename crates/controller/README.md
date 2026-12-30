@@ -61,6 +61,16 @@ Run `cargo test --locked -p tomo-controller --test deadline_crash` for writer de
 
 The provider must supply a fresh identity, reject moving targets and bind the action to that incarnation. The journal lock protects one file. It cannot exclude unrelated lifecycle writers, authenticate receipts or detect rollback of an entire database. Virtax 0.1.21 exposes placement but no authoritative machine-to-host-PID binding in its public machine record. Its pause request lacks an incarnation precondition. This implementation does not connect the deadline guard to Virtax.
 
+## Retire a changed target
+
+Both deadline controllers compare machine, worker, generation and host boot on every observation. A mismatch retires the plan even if the provider subsequently reports the original identity. This includes a capture returned after its cutoff. The controller checks the capture identity before considering escalation. A previously committed sample remains available through `snapshot()`.
+
+The [identity check](src/deadline/fence.rs) disables the current writer immediately. Before reporting a mismatch it commits a terminal `target-retired` intent to the existing journal. Recovery verifies the marker against the plan digest and final event. A retired guard reports `is_retired()` and refuses further steps without calling the provider. Do not submit the marker to a provider. A timeout alone cannot establish a replacement. A dispatch marker still consumes its attempt if a later read times out.
+
+The provider must return the actual observed identity and issue a new generation for each new process lifetime. It must enforce that identity when acting. A change between observations can be invisible. A crash before the retirement commit can also lose the observation. On a journal write failure, quarantine the plan and reconcile externally before recovery. Never rearm a retired plan by recreating its database.
+
+The [deadline tests](tests/deadline_crash.rs) exercise 12 identity changes and kill a writer after retirement. The [containment tests](tests/containment_windows.rs) inject 59 changes during pause, capture and stop. These use simulated providers.
+
 ## Bounded escalation
 
 Use [Containment](src/deadline/containment.rs) only when the owner explicitly authorizes termination. Create a separate journal with a fixed target and three increasing absolute times on the same host boot's monotonic clock. Keep the original plan for recovery. Poll `step` on a timer even after a paused or uncertain result.

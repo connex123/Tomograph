@@ -1,6 +1,6 @@
 //! Opt-in, fixed-window escalation. One journal per immutable plan.
 //! Provider calls must be bounded by the adapter. No background retries.
-use super::{Observation, Phase, Provider, Schedule, Target};
+use super::{Observation, Phase, Provider, Schedule, Target, fence};
 use sha2::{Digest, Sha256};
 use std::{io, path::Path};
 use tomo_journal::{Command, Error, Journal, Result, Run};
@@ -59,22 +59,11 @@ pub struct Containment {
     run: Run,
     plan: Plan,
     key: [u8; 32],
-    last: u64,
+    fence: fence::Fence,
 }
 
 fn check(condition: bool) -> Result<()> {
     condition.then_some(()).ok_or(Error::InvalidTransition)
-}
-
-fn checked_read(
-    provider: &mut impl Provider,
-    target: &Target,
-    last: &mut u64,
-) -> Result<Observation> {
-    let obs = provider.inspect(target).map_err(Error::Io)?;
-    check(obs.target == *target && obs.receipt != [0; 32] && obs.observed_us >= *last)?;
-    *last = obs.observed_us;
-    Ok(obs)
 }
 
 fn encode(obs: &Observation) -> Vec<u8> {
@@ -97,7 +86,7 @@ impl Containment {
             run,
             plan,
             key,
-            last: 0,
+            fence: fence::Fence::default(),
         })
     }
 
@@ -110,12 +99,13 @@ impl Containment {
             run,
             plan,
             key,
-            last: 0,
+            fence: fence::Fence::default(),
         };
-        let commands = guard.history()?;
+        let (commands, retired) = guard.history()?;
+        guard.fence.retired = retired;
         for cmd in commands {
             if let Some(reply) = cmd.reply {
-                guard.last = u64::from_be_bytes(reply[..8].try_into().unwrap());
+                guard.fence.last = u64::from_be_bytes(reply[..8].try_into().unwrap());
             }
         }
         Ok(guard)
@@ -123,7 +113,7 @@ impl Containment {
 
     // All intents precede dispatch. The only permitted skips are an absent
     // pause or capture when their window was missed. No action may go back.
-    fn history(&self) -> Result<[Command; 3]> {
+    fn history(&self) -> Result<([Command; 3], bool)> {
         let get = |name| self.db.lookup(&self.run, name, &self.key);
         let commands = [get("pause")?, get("capture")?, get("stop")?];
         let mut expected = vec![(0, "intent"), (1, "intent"), (2, "intent")];
@@ -148,7 +138,7 @@ impl Containment {
             earliest = time;
             expected.push((i, "completed"));
         }
-        let events = self.db.events_after(&self.run, 0)?;
+        let (events, retired) = fence::history(&self.db, &self.run, &self.key)?;
         check(events.len() == expected.len())?;
         let mut writer = 1;
         for (n, (event, (i, kind))) in events.iter().zip(expected).enumerate() {
@@ -162,12 +152,12 @@ impl Containment {
             )?;
             writer = event.generation;
         }
-        Ok(commands)
+        Ok((commands, retired))
     }
 
     /// Only a committed capture counts. No inference from a dispatch marker.
     pub fn snapshot(&self) -> Result<Option<Snapshot>> {
-        let [_, capture, _] = self.history()?;
+        let ([_, capture, _], _) = self.history()?;
         Ok(capture.reply.map(|bytes| Snapshot {
             observation: Observation {
                 target: self.plan.schedule.target.clone(),
@@ -179,14 +169,27 @@ impl Containment {
         }))
     }
 
+    /// Historical snapshots remain readable after a target change.
+    pub fn is_retired(&self) -> bool {
+        self.fence.retired
+    }
+
     /// The owner polls on a timer. A late first tick skips expired stages.
     pub fn step(&mut self, provider: &mut impl Actuator) -> Result<Outcome> {
-        let [pause, capture, stop] = self.history()?;
+        check(!self.is_retired())?;
+        let result = self.advance(provider);
+        self.fence
+            .finish(&mut self.db, &self.run, &self.key, result)
+    }
+
+    fn advance(&mut self, provider: &mut impl Actuator) -> Result<Outcome> {
+        let ([pause, capture, stop], retired) = self.history()?;
+        check(!retired)?;
         if stop.state == "completed" {
             return Ok(Outcome::Stopped);
         }
         let target = &self.plan.schedule.target;
-        let mut obs = checked_read(provider, target, &mut self.last)?;
+        let mut obs = self.fence.inspect(provider, target)?;
         if obs.observed_us >= self.plan.stop_us || stop.state != "pending" {
             return self.stop(provider, stop, obs);
         }
@@ -194,18 +197,18 @@ impl Containment {
             check(pause.state == "pending")?;
             return Ok(Outcome::Waiting);
         }
-        let last = &mut self.last;
+        let fence = &mut self.fence;
         if pause.state == "pending" {
             check(obs.phase == Phase::Running)?;
             self.db.dispatch(&self.run, pause.id, || -> Result<()> {
-                let fresh = checked_read(provider, target, last)?;
+                let fresh = fence.inspect(provider, target)?;
                 if fresh.phase == Phase::Running && fresh.observed_us < self.plan.stop_us {
                     // A successful reply and a lost reply both require readback.
                     let _ = provider.pause(target);
                 }
                 Ok(())
             })??;
-            obs = checked_read(provider, target, last)?;
+            obs = fence.inspect(provider, target)?;
         }
         if obs.observed_us >= self.plan.stop_us {
             return self.stop(provider, stop, obs);
@@ -219,14 +222,18 @@ impl Containment {
         if capture.state == "pending" {
             let cutoff = self.plan.stop_us;
             let sample = self.db.dispatch(&self.run, capture.id, || -> Result<_> {
-                let fresh = checked_read(provider, target, last)?;
+                let fresh = fence.inspect(provider, target)?;
                 if fresh.phase != Phase::Paused || fresh.observed_us >= cutoff {
                     return Ok(None);
                 }
                 Ok(provider.capture(target, cutoff).ok())
             })??;
-            let capture_start = *last;
-            let after = checked_read(provider, target, last)?;
+            if let Some(sample) = &sample {
+                // A late result cannot authorize a stop against a changed target.
+                fence.validate(target, &sample.observation.target)?;
+            }
+            let capture_start = fence.last;
+            let after = fence.inspect(provider, target)?;
             if after.observed_us >= cutoff {
                 return self.stop(provider, stop, after);
             }
@@ -236,8 +243,7 @@ impl Containment {
             if let Some(sample) = sample {
                 let s = sample.observation;
                 check(
-                    s.target == *target
-                        && s.phase == Phase::Paused
+                    s.phase == Phase::Paused
                         && s.receipt != [0; 32]
                         && s.observed_us >= capture_start
                         && s.observed_us <= after.observed_us,
@@ -258,7 +264,7 @@ impl Containment {
     ) -> Result<Outcome> {
         let until = self.plan.expires_us;
         let target = &self.plan.schedule.target;
-        let last = &mut self.last;
+        let fence = &mut self.fence;
         check(obs.observed_us >= self.plan.stop_us)?;
         if cmd.state == "pending" {
             if obs.observed_us >= until {
@@ -266,13 +272,13 @@ impl Containment {
             }
             check(obs.phase != Phase::Stopped)?;
             self.db.dispatch(&self.run, cmd.id, || -> Result<()> {
-                let fresh = checked_read(provider, target, last)?;
+                let fresh = fence.inspect(provider, target)?;
                 if fresh.phase != Phase::Stopped && fresh.observed_us < until {
                     let _ = provider.stop(target, until);
                 }
                 Ok(())
             })??;
-            obs = checked_read(provider, target, last)?;
+            obs = fence.inspect(provider, target)?;
         }
         if obs.phase == Phase::Stopped {
             self.db.complete(&self.run, cmd.id, &encode(&obs))?;
