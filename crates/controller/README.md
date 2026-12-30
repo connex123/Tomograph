@@ -32,3 +32,18 @@ The local process limits do not constitute a VM sandbox. Keep PATH, working dire
 Keep the file and SQLite sidecars together on a durable local filesystem with working advisory locks. After loss or rollback of that state, quarantine the slot. An independent monotonic witness would be required to detect rollback to a consistent older snapshot. Receipt history grows with each issuance. The controller currently retains it to reject replay.
 
 [Run the SIGKILL campaign](../../docs/runs/siblings/identity/#kill-the-controller-between-identities)
+
+## Local Linux budget drill
+
+Run on Linux with procfs and pidfd support from the repository root.
+
+```sh
+cargo run --locked -p tomo-controller --example budget_drill
+cargo test --locked -p tomo-collector --test budget
+```
+
+The [drill](examples/budget_drill.rs) starts two finite CPU workers and reverses their roles. It never accepts an external PID or workload. In one trial the target has an 80 ms process CPU budget. In another, no target CPU samples enter the policy and the 250 ms wall deadline applies. Both trials run with each target. A missing CPU charge appears as JSON null. Readings of the target after intervention are used to check containment.
+
+The example uses Linux process user and system ticks, a process start time check and a pidfd opened for each owned child. The remaining binding fields are local labels. Only the target receives SIGSTOP. The supervisor verifies the stopped state and a stable CPU counter while the sibling advances by at least three ticks. It checks that polling cannot deliver a second breach, then terminates and reaps both workers. A parent-death signal protects against leaving a stopped worker behind if the supervising thread dies.
+
+This exercises the [cumulative policy](../collector/#cumulative-budgets) on processes. CPU ticks measure scheduling progress, not useful guest work. The [live Virtax trials](../../docs/runs/siblings/) still lack exclusive per-VM attribution. Do not signal KVM holders based on this example. Durable pause dispatch, recovery of a pending breach and forensic capture remain open.

@@ -13,3 +13,11 @@
 Use one `shadow::Guard` per controller slot under its writer lock. Persist the highest issued epoch before binding. Tag samples when collected. Retire the epoch on a lifecycle change, even if a guest resumes with identical memory and boot ID. After recovery start unbound with the durable high-water mark. An expired or consumed advisory cannot be used again. The controller must still provide authoritative current identity, exclusive attribution, monotonic time and budget state. The guard has no actuator or durable storage.
 
 The [wake replay](../../docs/runs/siblings/identity/) shows why two individually consistent old samples do not identify a current process.
+
+### Cumulative budgets
+
+Use [BudgetWindow](src/budget.rs) for one controller epoch. Set an absolute start and deadline in the same monotonic clock domain as the samples. The CPU limit and maximum sample interval are in microseconds. Call `observe` for every sample and `poll` on a timer with the authoritative binding even during telemetry loss.
+
+The first accepted sample establishes the baseline. Each adjacent interval is charged immediately through the first crossing. Poll frequency cannot erase a crossing. The advisory includes the excess CPU measured at that sample. Later readings do not renew its lifetime. A gap, duplicate, dropped reading, counter reset or loss of exclusivity disables CPU decisions for this window. The original wall deadline still applies. A different binding or a reversal of controller time retires the entire window. A stale epoch cannot invalidate a newer one.
+
+A poll returns at most one breach over the lifetime of the window. The deadline wins a tie. Discard the window when retiring the epoch. The caller must track time outside the observed intervals and persist budgets and action state separately before using this policy across restarts. No VM actuator is connected.

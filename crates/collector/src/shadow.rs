@@ -54,6 +54,17 @@ pub fn evaluate(
     if max_interval_us == 0 || remaining_us == 0 {
         return Err(Invalid::InvalidBudget);
     }
+    let (interval_us, cpu_us) = interval(a, b, max_interval_us)?;
+    Ok(Decision {
+        interval_us,
+        cpu_us,
+        would_pause: cpu_us >= remaining_us,
+        overshoot_us: cpu_us.saturating_sub(remaining_us),
+    })
+}
+
+/// Check continuity separately so a latched breach can still be revoked.
+pub(crate) fn interval(a: Sample, b: Sample, max_interval_us: u64) -> Result<(u64, u64), Invalid> {
     if !a.exclusive || !b.exclusive {
         return Err(Invalid::Unattributed);
     }
@@ -76,12 +87,7 @@ pub fn evaluate(
         .usage_us
         .checked_sub(a.usage_us)
         .ok_or(Invalid::CounterReset)?;
-    Ok(Decision {
-        interval_us,
-        cpu_us,
-        would_pause: cpu_us >= remaining_us,
-        overshoot_us: cpu_us.saturating_sub(remaining_us),
-    })
+    Ok((interval_us, cpu_us))
 }
 
 /// In-memory shadow policy for a single controller slot. Never actuates.

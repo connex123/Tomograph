@@ -17,6 +17,7 @@ jobs:
       - run: cargo build --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - run: cargo run --locked -p tomo-controller --example budget_drill
       - run: cargo test --locked -p tomo-journal --features fault-drills
       - run: python3 scripts/check_offline.py
       - run: python3 scripts/check_controller.py

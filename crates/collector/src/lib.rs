@@ -1,6 +1,7 @@
 //! Local Linux capability observations and a pure shadow accounting policy.
 //! There is no VM adapter, privileged loader or enforcement path in this crate.
 
+pub mod budget;
 mod capability;
 pub mod shadow;
 
