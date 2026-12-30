@@ -4,12 +4,14 @@ set -eu
 umask 077
 probe_dir=$(cd "$(dirname "$0")" && pwd)
 accounting=off
-if [[ $# == 2 && $2 == --accounting ]]; then
+probe=sibling_probe.py
+if [[ $# == 2 && ( $2 == --accounting || $2 == --identity ) ]]; then
+  if [[ $2 == --identity ]]; then probe=identity_probe.py; fi
   accounting=on
   set -- "$1"
 fi
 if [ "$#" != 1 ] || [ "$1" != "--live-disposable" ]; then
-  echo "Usage: live-smoke.sh --live-disposable [--accounting] (exclusive empty lab only)" >&2
+  echo "Usage: live-smoke.sh --live-disposable [--accounting|--identity] (exclusive empty lab only)" >&2
   exit 2
 fi
 : "${VIRTAX_API:?set the dedicated lab endpoint}"
@@ -54,7 +56,7 @@ while true; do
 done'
 sample() {
   if [[ $accounting == on ]]; then
-    timeout 120 python3 "$probe_dir/sibling_probe.py" "$@" || accounting=failed
+    timeout 120 python3 "$probe_dir/$probe" "$@" || accounting=failed
   fi
 }
 sample empty
@@ -135,11 +137,63 @@ for role in A B; do
 done
 test "$(ask "$m" read; guest "$m" 'cat /durable')" = "$(printf 'parent\nparent')"
 echo independent-writes-ok
-if [[ $accounting == on ]]; then
+b_file=B.json
+if [[ $accounting == on && $probe == identity_probe.py ]]; then
+  a=$(receipt_id A.json)
+  b=$(receipt_id B.json)
+  guest "$b" sync
+  sample before "$a" "$b"
+  if [[ $accounting == on ]]; then
+    record pause "$b"
+    timeout 120 vx machine pause "$b" >/dev/null
+    timeout 90 vx machine wait "$b" paused >/dev/null
+    sample paused "$a" "$b"
+    record resume "$b"
+    timeout 120 vx machine resume "$b" >/dev/null
+    timeout 90 vx machine wait "$b" running >/dev/null
+    sample resumed "$a" "$b"
+  fi
+  if [[ $accounting == on ]]; then
+    record hibernate "$b"
+    timeout 120 vx machine hibernate "$b" >/dev/null
+    timeout 90 vx machine wait "$b" hibernated >/dev/null
+    sample hibernated "$a" "$b"
+    record wake "$b"
+    timeout 120 vx machine wake "$b" >/dev/null
+    timeout 90 vx machine wait "$b" running >/dev/null
+    sample awake "$a" "$b"
+  fi
+  if [[ $accounting == on ]]; then
+    record stop "$b"
+    timeout 120 vx machine stop "$b" --wait >/dev/null
+    sample stopped "$a" "$b"
+    record start "$b"
+    timeout 120 vx machine start "$b" >/dev/null
+    timeout 90 vx machine wait "$b" running >/dev/null
+    sample restarted "$a" "$b"
+  fi
+  if [[ $accounting == on ]]; then
+    disk=$(receipt_id B-disk.json)
+    record replace "$b" "$disk"
+    timeout 120 vx machine stop "$b" --wait >/dev/null
+    timeout 120 vx machine remove "$b"
+    sample absent "$a" "$b"
+    b_file=replacement.json
+    record create replacement "$disk"
+    timeout 120 vx machine create "$disk" --name "$run-replacement" --memory 512M --cpus 1 --json -- sh -ec "$worker" >"$b_file"
+    replacement=$(receipt_id "$b_file")
+    record created replacement "$replacement"
+    test "$replacement" != "$b"
+    timeout 90 vx machine wait "$replacement" running >/dev/null
+    sample replacement "$a" "$replacement"
+  fi
+elif [[ $accounting == on ]]; then
   sample phases "$(receipt_id A.json)" "$(receipt_id B.json)"
 fi
 for role in cold B A; do
-  child=$(receipt_id "$role.json")
+  file=$role.json
+  if [[ $role == B ]]; then file=$b_file; fi
+  child=$(receipt_id "$file")
   disk=$(receipt_id "$role-disk.json")
   record teardown "$child" "$disk"
   timeout 120 vx machine stop "$child" --wait >/dev/null

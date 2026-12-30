@@ -7,3 +7,9 @@
 - Global pressure and available memory describe the visible procfs namespace. PSI averages are percentages over 10, 60 and 300 seconds and totals are cumulative microseconds. Missing or malformed data is null. No PSI measurement is synthesized.
 - Cgroup values refer to this process's cgroup v2 membership on the standard mount. CPU counters use microseconds, memory values use bytes, and `max` means no local limit. Ancestors can impose tighter limits. For CPU, memory, IO, cpuset and PIDs, `controllers` lists those available to enable and `subtree_control` reports those enabled for children. An empty list records no matching controllers. A null value indicates missing or invalid data. No writes are attempted to test delegation rights. Sequential reads are non-atomic.
 - `shadow::evaluate` compares adjacent samples from one independently verified exclusive binding. The caller supplies the remaining CPU budget, a maximum interval and per-sample loss counts. On invalid data discard the interval and require revalidation. A would-pause decision never changes host or guest state. The doctor snapshot alone cannot supply a verified machine binding.
+
+### Advisory lifetime
+
+Use one `shadow::Guard` per controller slot under its writer lock. Persist the highest issued epoch before binding. Tag samples when collected. Retire the epoch on a lifecycle change, even if a guest resumes with identical memory and boot ID. After recovery start unbound with the durable high-water mark. An expired or consumed advisory cannot be used again. The controller must still provide authoritative current identity, exclusive attribution, monotonic time and budget state. The guard has no actuator or durable storage.
+
+The [wake replay](../../docs/runs/siblings/identity/) shows why two individually consistent old samples do not identify a current process.

@@ -40,3 +40,13 @@ bash infra/live-smoke.sh --live-disposable --accounting
 ```
 
 This adds paired loads and host samples to the existing smoke test. Keep bindings.json, machine receipts and the journal private. Inspect samples.json before exporting. If sampling fails the script attempts normal smoke teardown and returns failure. For any interruption reconcile the journal and inspect all four inventories before another run. Do not run host-check.py during sampling because it creates an empty VM. See the [two recorded trials](../docs/runs/siblings/) for the limits of the measurements.
+
+### Machine identity
+
+Use the same private, exclusive environment as sibling accounting. On the disposable lab run
+
+```sh
+bash infra/live-smoke.sh --live-disposable --identity
+```
+
+This mode deliberately pauses, resumes, hibernates, wakes, stops and starts the B guest it created. It removes B, boots a replacement on B's retained disk and verifies A's progress throughout. It uses provider receipts for control and never targets a PID. Keep bindings.json, the journal and all raw machine and disk receipts private. Verify empty inventories after the run. On interruption reconcile the last journal intent and observed resources before attempting recovery. The public [identity recordings](../docs/runs/siblings/identity/) use aliases local to each run.

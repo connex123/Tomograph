@@ -27,6 +27,7 @@ import inspection_challenge
 import inspection_gate
 import fork_swap
 import sibling_review
+import identity_review
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -76,6 +77,7 @@ def review(case, batch):
                               ledger_gate=inspection_gate.published(),
                               ledger_swap=fork_swap.published(),
                               siblings=sibling_review.published(),
+                              identity=identity_review.published(),
                               ledger_active=multifile_active.published(ledger),
                               ledger_driver=multifile_driver.published(ledger),
                               ledger_twice=multifile_driver.published(ledger, twice=True),
@@ -147,6 +149,8 @@ def render(report):
     lines.extend(["", "Recorded sibling CPU   |   four KVM processes shared one cgroup",
                   f"  All four workload phases matched   |   {len(siblings['task_changes'])} thread-set changes"
                   "   |   per-VM enforcement disabled"])
+    wake = recorded["identity"]["wake"]
+    lines.append(f"  Hibernation   same guest boot, new KVM process   |   sibling advanced at {wake['progress']} checks")
     fork = recorded["repository"]
     lines.extend([
         "",
