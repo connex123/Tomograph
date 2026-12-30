@@ -65,6 +65,14 @@ def require(ok):
         raise ValueError
 
 
+class ManifestMismatch(ValueError):
+    """The inspector reported a different source pair from the recorded trial."""
+
+    def __init__(self, number, side):
+        self.number, self.side = number, side
+        super().__init__(f"inspection {number} on {side} differs from the trial manifest")
+
+
 def multifile_sources():
     # Legacy guests include this module without the two-file fixture. Resolve
     # only for these schedules and never execute source from a journal.
@@ -794,7 +802,9 @@ class Lifecycle:
                 require(type(item) is dict and set(item) == {"scope", "files", "bytes_read", "needs_recovery"})
                 require(item["scope"] == "repo-pair-v1" and item["needs_recovery"] is False
                         and type(item["bytes_read"]) is int and 1024 <= item["bytes_read"] <= 16 * 1024 * 1024)
-                require(item["files"] == expected and all(type(f["bytes"]) is int for f in item["files"].values())
+                if item["files"] != expected:
+                    raise ManifestMismatch(number, side)
+                require(all(type(f["bytes"]) is int for f in item["files"].values())
                         and sum(f["bytes"] for f in expected.values()) <= size)
                 continue
             length = expected

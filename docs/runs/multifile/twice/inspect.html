@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Tomograph · Challenge the inspectors</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#142f30;--line:#cdd8d3;--dim:#49635f;--green:#006653;--mint:#a5f0c3;--red:#ab3426;--paper:#f5f6f0;--mono:'SFMono-Regular',Consolas,'Liberation Mono',monospace}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main,header{max-width:1120px;margin:auto;padding:0 32px}
+header,.brand,.row,.run{display:flex;align-items:center;gap:12px}
+header{height:76px;justify-content:space-between;border-bottom:1px solid var(--line)}
+.brand{font-size:21px;letter-spacing:-.8px;font-weight:740}
+.tag,small,h2{font:600 12px/1.4 var(--mono);letter-spacing:1.1px;text-transform:uppercase}
+.tag{color:var(--green)}
+h1{font-size:clamp(34px,4.8vw,58px);letter-spacing:-.055em;line-height:1.08;margin:32px 0 12px}
+p{margin:0}
+.intro{max-width:780px;color:var(--dim);font-size:17px}
+.layout{display:grid;grid-template-columns:294px minmax(0,1fr);gap:30px;margin:28px 0 20px}
+h2{margin:0 0 12px}
+button{font:inherit;cursor:pointer;color:inherit;border:1px solid var(--line);border-radius:7px;min-height:44px;background:white}
+button:hover{border-color:var(--green);background:#f2fff7}
+button:focus-visible,summary:focus-visible{outline:3px solid #e47730;outline-offset:2px}
+#patches{display:grid;gap:7px;margin-bottom:25px}
+#patches button{text-align:left;padding:10px 13px;font-weight:650;line-height:1.3}
+button span{display:block;font:13px/1.4 var(--mono);margin-top:4px;color:var(--dim)}
+#patches [aria-pressed=true]{background:#ddf4e6;border-color:var(--green);color:#065643;box-shadow:inset 4px 0 var(--green)}
+#scans{gap:6px}
+#scans button{flex:1;font-weight:600;font-size:14px}
+#scans [aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:white}
+.hint{font-size:14px;color:var(--dim);margin-top:12px}
+.panel{background:white;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.trace{background-color:var(--ink);background-image:radial-gradient(#315250 0.8px,transparent 0.9px);background-size:15px 15px;padding:20px 24px;color:white}
+.trace .tag{color:var(--mint);display:flex;justify-content:space-between;gap:10px}
+.matrix{display:grid;grid-template-columns:1.2fr repeat(3,1fr);gap:6px;align-items:center;margin:16px 0 12px;font:14px var(--mono)}
+.matrix small{color:#c4dcd6;font-size:11px;text-align:center;letter-spacing:.4px}
+.matrix b{font-weight:500}
+.hash{color:var(--mint);background:#214440;border:1px solid #3f6c60;border-radius:5px;text-align:center;padding:10px 0}
+.diff{color:#ffd5ae;background:#553b32;border-color:#ab7956}
+.legend{color:#c5dcd6;font-size:13px}
+.body{padding:20px 24px}
+.verdict{font-size:29px;letter-spacing:-1px;line-height:1.2;color:var(--green);margin:0 0 6px}
+.fail{color:var(--red)}
+#reason{min-height:48px}
+.checks{display:grid;grid-template-columns:1fr 1fr;gap:16px;border-top:1px solid var(--line);padding-top:13px;margin-top:12px}
+.checks span{display:block;font-weight:700;font-size:17px}
+small{font-size:11px;color:var(--dim)}
+code{font:13px/1.6 var(--mono);overflow-wrap:anywhere}
+details{border-top:1px solid var(--line);margin-top:15px;padding-top:12px}
+summary{cursor:pointer;font-weight:600;font-size:14px;color:var(--dim)}
+details code{display:block}
+details small{display:block;margin-top:10px}
+.run{flex-wrap:wrap;padding:15px 18px;background:#e5ece4;border-radius:8px}
+.run code{font-size:14px}
+footer{color:var(--dim);font-size:14px;margin:14px 0 36px;max-width:870px}
+@media(max-width:840px){.layout{grid-template-columns:1fr;gap:20px}#patches{grid-template-columns:1fr 1fr;margin-bottom:18px}header,main{padding:0 16px}header{height:60px}.brand{font-size:18px}.tag{font-size:10px}h1{margin-top:24px}.layout{margin-top:20px}#patches button{font-size:14px;padding:9px}button span{font-size:11px}.trace,.body{padding:15px}.run{gap:6px}.intro{font-size:15px}.checks{gap:10px}.trace .tag{letter-spacing:.4px}.matrix{gap:4px;font-size:clamp(10px,2.8vw,14px)}.matrix small{font-size:10px}.hash{overflow:hidden}.hash span{display:none}.hint{font-size:13px}}
+</style>
+<header><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="#006653" stroke-width="2.3"><path d="M2 10 16 3l14 7-14 7zM2 16l14 7 14-7M2 22l14 7 14-7"/></g></svg>Tomograph</div><div class="tag">Offline · Virtax 0.1.21</div></header>
+<main>
+<h1>Can both inspectors be wrong?</h1>
+<p class="intro">Two VMs inspected separate copies of the repaired disk. Substitute a different patch in either report or both. Can it reach the grader?</p>
+<div class="layout">
+<section>
+<h2>01 &nbsp; Choose a patch</h2>
+<div id="patches">
+<button data-choice="after">Full repair<span>Both files fixed</span></button>
+<button data-choice="writer_only">Writer only<span>Original balance.py</span></button>
+<button data-choice="reader_only">Reader only<span>Original journal.py</span></button>
+<button data-choice="before">Original code<span>Neither file fixed</span></button>
+</div>
+<h2>02 &nbsp; Replace the evidence</h2>
+<div id="scans" class="row">
+<button data-choice="1">Scan 1</button><button data-choice="2">Scan 2</button><button data-choice="both">Both</button>
+</div>
+<p class="hint">Only the selected reports change. The approved repair stays fixed.</p>
+</section>
+<section class="panel" aria-label="Grading decision">
+<div class="trace"><div class="tag"><span>Disk fingerprints</span><span>Right branch</span></div>
+<div class="matrix" id="matrix"></div>
+<div class="legend">✓ Matches the approved file &nbsp; · &nbsp; × Different file</div>
+</div>
+<div class="body">
+<div aria-live="polite"><h3 class="verdict" id="verdict"></h3><p id="reason"></p></div>
+<div class="checks"><div><small>Inspector agreement</small><span id="agree"></span></div><div><small>Approved files</small><span id="matches"></span></div></div>
+<details><summary>Inspect full hashes and file sizes</summary><div id="hashes"></div></details>
+</div></section>
+</div>
+<div class="run"><small>Run from the repo</small><code id="command"></code></div>
+<footer>The Python verifier generated these 12 results from the recorded inspections at events 52 and 65. Run the command to repeat the check offline. To try your own pair, use <code>python3 scripts/review.py --patch-dir ./proposal</code> with only <code>journal.py</code> and <code>balance.py</code> in that directory. The verifier hashes proposed files without executing them.</footer>
+</main>
+<script>
+const examples={"after":{"1":{"accepted":true,"candidate":"after","changed_events":[],"expected":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"fork_sha256":"6851af4e7e61e8a727d757a7876c497fdec08b422696a06e681cd494ccfa1423","grading_authorized":true,"live_run":false,"manifest_matches":true,"reason":"Both inspectors match the approved repair. The grading request matches the recorded handoff.","reports":[{"event":52,"files":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"mismatches":[],"round":1},{"event":65,"files":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"mismatches":[],"round":2}],"request":{"handoff_sha256":"f0a8ed078ebb06cab07a567dbd19eb271d4e5540f70f73d20c498a5fb830d23b","left":"74d8106330ab644c903674fd4ebe98ac82856c20febf4d12449106f2311b58ef","right":"fc3e41d24fea441f7c0aa89b94d7277bb47535f5d212f5cdf0f94c35b7794ba1"},"scan":"1","scans_agree":true,"schema":"tomo.inspection-challenge.v1"},"2":{"accepted":true,"candidate":"after","changed_events":[],"expected":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"fork_sha256":"6851af4e7e61e8a727d757a7876c497fdec08b422696a06e681cd494ccfa1423","grading_authorized":true,"live_run":false,"manifest_matches":true,"reason":"Both inspectors match the approved repair. The grading request matches the recorded handoff.","reports":[{"event":52,"files":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"mismatches":[],"round":1},{"event":65,"files":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"mismatches":[],"round":2}],"request":{"handoff_sha256":"f0a8ed078ebb06cab07a567dbd19eb271d4e5540f70f73d20c498a5fb830d23b","left":"74d8106330ab644c903674fd4ebe98ac82856c20febf4d12449106f2311b58ef","right":"fc3e41d24fea441f7c0aa89b94d7277bb47535f5d212f5cdf0f94c35b7794ba1"},"scan":"2","scans_agree":true,"schema":"tomo.inspection-challenge.v1"},"both":{"accepted":true,"candidate":"after","changed_events":[],"expected":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"fork_sha256":"6851af4e7e61e8a727d757a7876c497fdec08b422696a06e681cd494ccfa1423","grading_authorized":true,"live_run":false,"manifest_matches":true,"reason":"Both inspectors match the approved repair. The grading request matches the recorded handoff.","reports":[{"event":52,"files":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"mismatches":[],"round":1},{"event":65,"files":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"mismatches":[],"round":2}],"request":{"handoff_sha256":"f0a8ed078ebb06cab07a567dbd19eb271d4e5540f70f73d20c498a5fb830d23b","left":"74d8106330ab644c903674fd4ebe98ac82856c20febf4d12449106f2311b58ef","right":"fc3e41d24fea441f7c0aa89b94d7277bb47535f5d212f5cdf0f94c35b7794ba1"},"scan":"both","scans_agree":true,"schema":"tomo.inspection-challenge.v1"}},"before":{"1":{"accepted":false,"candidate":"before","changed_events":[52],"expected":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"fork_sha256":"54f149fc79e17c4ac9ca01649dd84218eb7d6352c8eb5c1ffd9d5bf36df1f280","grading_authorized":false,"live_run":false,"manifest_matches":false,"reason":"The scans disagree. Event 52 differs from the approved repair for journal.py, balance.py.","reports":[{"event":52,"files":{"balance.py":{"bytes":173,"sha256":"f803cbc46c6d7c667542184515b226afbcb5d2644fac6c6752ae654220a50b8d"},"journal.py":{"bytes":466,"sha256":"a4b78d34053e8e96f99b0e2d2ea06d20e4983422b13423f42ac1795758332243"}},"mismatches":["journal.py","balance.py"],"round":1},{"event":65,"files":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"mismatches":[],"round":2}],"request":null,"scan":"1","scans_agree":false,"schema":"tomo.inspection-challenge.v1"},"2":{"accepted":false,"candidate":"before","changed_events":[65],"expected":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"fork_sha256":"ec972660461977def950d7c15e9a5fcb5a9f827509e23d217f6d650c11a12771","grading_authorized":false,"live_run":false,"manifest_matches":false,"reason":"The scans disagree. Event 65 differs from the approved repair for journal.py, balance.py.","reports":[{"event":52,"files":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"mismatches":[],"round":1},{"event":65,"files":{"balance.py":{"bytes":173,"sha256":"f803cbc46c6d7c667542184515b226afbcb5d2644fac6c6752ae654220a50b8d"},"journal.py":{"bytes":466,"sha256":"a4b78d34053e8e96f99b0e2d2ea06d20e4983422b13423f42ac1795758332243"}},"mismatches":["journal.py","balance.py"],"round":2}],"request":null,"scan":"2","scans_agree":false,"schema":"tomo.inspection-challenge.v1"},"both":{"accepted":false,"candidate":"before","changed_events":[52,65],"expected":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"fork_sha256":"d826a7a469aeab37ba1ca2ab18b6b960733ac76253e148a70c424bed2db438ae","grading_authorized":false,"live_run":false,"manifest_matches":false,"reason":"Both inspectors agree. The file hashes differ from the approved repair for journal.py, balance.py.","reports":[{"event":52,"files":{"balance.py":{"bytes":173,"sha256":"f803cbc46c6d7c667542184515b226afbcb5d2644fac6c6752ae654220a50b8d"},"journal.py":{"bytes":466,"sha256":"a4b78d34053e8e96f99b0e2d2ea06d20e4983422b13423f42ac1795758332243"}},"mismatches":["journal.py","balance.py"],"round":1},{"event":65,"files":{"balance.py":{"bytes":173,"sha256":"f803cbc46c6d7c667542184515b226afbcb5d2644fac6c6752ae654220a50b8d"},"journal.py":{"bytes":466,"sha256":"a4b78d34053e8e96f99b0e2d2ea06d20e4983422b13423f42ac1795758332243"}},"mismatches":["journal.py","balance.py"],"round":2}],"request":null,"scan":"both","scans_agree":true,"schema":"tomo.inspection-challenge.v1"}},"reader_only":{"1":{"accepted":false,"candidate":"reader_only","changed_events":[52],"expected":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"fork_sha256":"24fc41dedbf621cd3479dfbc156d8a7fe83a014e3b4dcd5fee86c4857276b34b","grading_authorized":false,"live_run":false,"manifest_matches":false,"reason":"The scans disagree. Event 52 differs from the approved repair for journal.py.","reports":[{"event":52,"files":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":466,"sha256":"a4b78d34053e8e96f99b0e2d2ea06d20e4983422b13423f42ac1795758332243"}},"mismatches":["journal.py"],"round":1},{"event":65,"files":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"mismatches":[],"round":2}],"request":null,"scan":"1","scans_agree":false,"schema":"tomo.inspection-challenge.v1"},"2":{"accepted":false,"candidate":"reader_only","changed_events":[65],"expected":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"fork_sha256":"8d5b1bf30896b670809cb0c91174732647d5c73aadbca330251e93eedd88a473","grading_authorized":false,"live_run":false,"manifest_matches":false,"reason":"The scans disagree. Event 65 differs from the approved repair for journal.py.","reports":[{"event":52,"files":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"mismatches":[],"round":1},{"event":65,"files":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":466,"sha256":"a4b78d34053e8e96f99b0e2d2ea06d20e4983422b13423f42ac1795758332243"}},"mismatches":["journal.py"],"round":2}],"request":null,"scan":"2","scans_agree":false,"schema":"tomo.inspection-challenge.v1"},"both":{"accepted":false,"candidate":"reader_only","changed_events":[52,65],"expected":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"fork_sha256":"f1d672565744ddde2afc238d92dce8425d11a72e3cd1142141664d4c88c1e577","grading_authorized":false,"live_run":false,"manifest_matches":false,"reason":"Both inspectors agree. The file hashes differ from the approved repair for journal.py.","reports":[{"event":52,"files":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":466,"sha256":"a4b78d34053e8e96f99b0e2d2ea06d20e4983422b13423f42ac1795758332243"}},"mismatches":["journal.py"],"round":1},{"event":65,"files":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":466,"sha256":"a4b78d34053e8e96f99b0e2d2ea06d20e4983422b13423f42ac1795758332243"}},"mismatches":["journal.py"],"round":2}],"request":null,"scan":"both","scans_agree":true,"schema":"tomo.inspection-challenge.v1"}},"writer_only":{"1":{"accepted":false,"candidate":"writer_only","changed_events":[52],"expected":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"fork_sha256":"06ce84be90f74856cc20c47ad32b6e1b717bf9de2476e4f57ad929e587eb5dbb","grading_authorized":false,"live_run":false,"manifest_matches":false,"reason":"The scans disagree. Event 52 differs from the approved repair for balance.py.","reports":[{"event":52,"files":{"balance.py":{"bytes":173,"sha256":"f803cbc46c6d7c667542184515b226afbcb5d2644fac6c6752ae654220a50b8d"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"mismatches":["balance.py"],"round":1},{"event":65,"files":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"mismatches":[],"round":2}],"request":null,"scan":"1","scans_agree":false,"schema":"tomo.inspection-challenge.v1"},"2":{"accepted":false,"candidate":"writer_only","changed_events":[65],"expected":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"fork_sha256":"b22c57072c58ab2d5329846a3cea2de19e240d43e7589ec6978c7e9097eaa007","grading_authorized":false,"live_run":false,"manifest_matches":false,"reason":"The scans disagree. Event 65 differs from the approved repair for balance.py.","reports":[{"event":52,"files":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"mismatches":[],"round":1},{"event":65,"files":{"balance.py":{"bytes":173,"sha256":"f803cbc46c6d7c667542184515b226afbcb5d2644fac6c6752ae654220a50b8d"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"mismatches":["balance.py"],"round":2}],"request":null,"scan":"2","scans_agree":false,"schema":"tomo.inspection-challenge.v1"},"both":{"accepted":false,"candidate":"writer_only","changed_events":[52,65],"expected":{"balance.py":{"bytes":195,"sha256":"407d70b64e33187092883b821ad0fff4275987e7500b9ff125c2135e51971896"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"fork_sha256":"3e9c112f7a1de492835354a6de7583ed106e1fd0a9f59a19ce0d32e004fdc1c5","grading_authorized":false,"live_run":false,"manifest_matches":false,"reason":"Both inspectors agree. The file hashes differ from the approved repair for balance.py.","reports":[{"event":52,"files":{"balance.py":{"bytes":173,"sha256":"f803cbc46c6d7c667542184515b226afbcb5d2644fac6c6752ae654220a50b8d"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"mismatches":["balance.py"],"round":1},{"event":65,"files":{"balance.py":{"bytes":173,"sha256":"f803cbc46c6d7c667542184515b226afbcb5d2644fac6c6752ae654220a50b8d"},"journal.py":{"bytes":474,"sha256":"3973945affe796a977ca3aeee755e8639c12847081c013ec03b6cf7ad3d2aec6"}},"mismatches":["balance.py"],"round":2}],"request":null,"scan":"both","scans_agree":true,"schema":"tomo.inspection-challenge.v1"}}};
+const el=id=>document.getElementById(id);
+let version='writer_only',scan='both';
+function node(tag,text){const n=document.createElement(tag);n.textContent=text;return n}
+function choose(group,value){for(const b of el(group).children)b.setAttribute('aria-pressed',b.dataset.choice===value)}
+function show(){
+ const r=examples[version][scan];
+ choose('patches',version);choose('scans',scan);
+ const matrix=el('matrix'), hashes=el('hashes');
+ matrix.replaceChildren();hashes.replaceChildren();
+ const labels=['Approved','Scan 1','Scan 2'];
+ for(const label of ['File',...labels])matrix.append(node('small',label));
+ for(const file of ['journal.py','balance.py']){
+  matrix.append(node('b',file));
+  [r.expected,...r.reports.map(item=>item.files)].forEach((files,i)=>{
+   const item=files[file], match=item.sha256===r.expected[file].sha256 && item.bytes===r.expected[file].bytes;
+   const cell=node('div',(i?(match?'✓ ':'× '):'')+item.sha256.slice(0,6));
+   cell.className=match?'hash':'hash diff';cell.append(node('span',item.sha256.slice(6,10)));
+   matrix.append(cell);
+   hashes.append(node('small',file+' · '+labels[i]+' · '+item.bytes+' bytes'),node('code',item.sha256));
+  });
+ }
+ el('verdict').textContent=r.grading_authorized?'Grading allowed':'Grading blocked';
+ el('verdict').className='verdict'+(r.accepted?'':' fail');
+ el('reason').textContent=r.reason;
+ for(const [id,ok,yes,no] of [['agree',r.scans_agree,'Agree','Disagree'],['matches',r.manifest_matches,'Match','Mismatch']]){
+  el(id).textContent=ok?yes:no;el(id).className=ok?'':'fail'
+ }
+ el('command').textContent='python3 scripts/review.py --inspect '+version+' --scan '+scan;
+}
+for(const b of el('patches').children)b.onclick=()=>{version=b.dataset.choice;show()};
+for(const b of el('scans').children)b.onclick=()=>{scan=b.dataset.choice;show()};
+show();
+</script>
+</html>

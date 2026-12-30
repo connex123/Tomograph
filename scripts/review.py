@@ -23,6 +23,7 @@ import multifile_drill
 import multifile_active
 import multifile_driver
 import recovery_challenge
+import inspection_challenge
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -245,7 +246,17 @@ def main():
     parser.add_argument("--json", action="store_true", help="emit the full verified review")
     parser.add_argument("--challenge", metavar="EDIT", help="test a recovered receipt, e.g. original or absent_reads=1")
     parser.add_argument("--receipt", type=int, choices=(19, 23), help="recovery event for --challenge (default 23)")
+    candidates = parser.add_mutually_exclusive_group()
+    candidates.add_argument("--inspect", choices=tuple(multifile_case.VERSIONS),
+                            help="substitute a recorded file pair before grading")
+    candidates.add_argument("--patch-dir", type=Path, help="hash journal.py and balance.py without running them")
+    parser.add_argument("--scan", choices=inspection_challenge.SCANS, help="replace the first, second or both reports")
     args = parser.parse_args()
+    inspect = args.inspect is not None or args.patch_dir is not None
+    if args.scan and not inspect:
+        parser.error("--scan requires --inspect or --patch-dir")
+    if inspect and any(v is not None for v in (args.challenge, args.receipt, args.batch, args.case)):
+        parser.error("inspection runs separately from receipt, case and batch review")
     if args.receipt is not None and args.challenge is None:
         parser.error("--receipt requires --challenge")
     if args.challenge is not None:
@@ -258,6 +269,11 @@ def main():
     if args.batch is not None and not 2 <= args.batch <= 1000:
         parser.error("--batch must be between 2 and 1000")
     try:
+        if inspect:
+            result = inspection_challenge.challenge(recovery_challenge.load(), args.scan or "both",
+                                                     version=args.inspect, directory=args.patch_dir)
+            print(json.dumps(result, sort_keys=True) if args.json else inspection_challenge.render(result))
+            return 0 if result["accepted"] else 1
         if args.challenge is not None:
             result = recovery_challenge.challenge(recovery_challenge.load(), args.receipt or 23, args.challenge)
             print(json.dumps(result, sort_keys=True) if args.json else recovery_challenge.render(result))

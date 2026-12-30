@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Tomograph · Challenge the inspectors</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#142f30;--line:#cdd8d3;--dim:#49635f;--green:#006653;--mint:#a5f0c3;--red:#ab3426;--paper:#f5f6f0;--mono:'SFMono-Regular',Consolas,'Liberation Mono',monospace}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main,header{max-width:1120px;margin:auto;padding:0 32px}
+header,.brand,.row,.run{display:flex;align-items:center;gap:12px}
+header{height:76px;justify-content:space-between;border-bottom:1px solid var(--line)}
+.brand{font-size:21px;letter-spacing:-.8px;font-weight:740}
+.tag,small,h2{font:600 12px/1.4 var(--mono);letter-spacing:1.1px;text-transform:uppercase}
+.tag{color:var(--green)}
+h1{font-size:clamp(34px,4.8vw,58px);letter-spacing:-.055em;line-height:1.08;margin:32px 0 12px}
+p{margin:0}
+.intro{max-width:780px;color:var(--dim);font-size:17px}
+.layout{display:grid;grid-template-columns:294px minmax(0,1fr);gap:30px;margin:28px 0 20px}
+h2{margin:0 0 12px}
+button{font:inherit;cursor:pointer;color:inherit;border:1px solid var(--line);border-radius:7px;min-height:44px;background:white}
+button:hover{border-color:var(--green);background:#f2fff7}
+button:focus-visible,summary:focus-visible{outline:3px solid #e47730;outline-offset:2px}
+#patches{display:grid;gap:7px;margin-bottom:25px}
+#patches button{text-align:left;padding:10px 13px;font-weight:650;line-height:1.3}
+button span{display:block;font:13px/1.4 var(--mono);margin-top:4px;color:var(--dim)}
+#patches [aria-pressed=true]{background:#ddf4e6;border-color:var(--green);color:#065643;box-shadow:inset 4px 0 var(--green)}
+#scans{gap:6px}
+#scans button{flex:1;font-weight:600;font-size:14px}
+#scans [aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:white}
+.hint{font-size:14px;color:var(--dim);margin-top:12px}
+.panel{background:white;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.trace{background-color:var(--ink);background-image:radial-gradient(#315250 0.8px,transparent 0.9px);background-size:15px 15px;padding:20px 24px;color:white}
+.trace .tag{color:var(--mint);display:flex;justify-content:space-between;gap:10px}
+.matrix{display:grid;grid-template-columns:1.2fr repeat(3,1fr);gap:6px;align-items:center;margin:16px 0 12px;font:14px var(--mono)}
+.matrix small{color:#c4dcd6;font-size:11px;text-align:center;letter-spacing:.4px}
+.matrix b{font-weight:500}
+.hash{color:var(--mint);background:#214440;border:1px solid #3f6c60;border-radius:5px;text-align:center;padding:10px 0}
+.diff{color:#ffd5ae;background:#553b32;border-color:#ab7956}
+.legend{color:#c5dcd6;font-size:13px}
+.body{padding:20px 24px}
+.verdict{font-size:29px;letter-spacing:-1px;line-height:1.2;color:var(--green);margin:0 0 6px}
+.fail{color:var(--red)}
+#reason{min-height:48px}
+.checks{display:grid;grid-template-columns:1fr 1fr;gap:16px;border-top:1px solid var(--line);padding-top:13px;margin-top:12px}
+.checks span{display:block;font-weight:700;font-size:17px}
+small{font-size:11px;color:var(--dim)}
+code{font:13px/1.6 var(--mono);overflow-wrap:anywhere}
+details{border-top:1px solid var(--line);margin-top:15px;padding-top:12px}
+summary{cursor:pointer;font-weight:600;font-size:14px;color:var(--dim)}
+details code{display:block}
+details small{display:block;margin-top:10px}
+.run{flex-wrap:wrap;padding:15px 18px;background:#e5ece4;border-radius:8px}
+.run code{font-size:14px}
+footer{color:var(--dim);font-size:14px;margin:14px 0 36px;max-width:870px}
+@media(max-width:840px){.layout{grid-template-columns:1fr;gap:20px}#patches{grid-template-columns:1fr 1fr;margin-bottom:18px}header,main{padding:0 16px}header{height:60px}.brand{font-size:18px}.tag{font-size:10px}h1{margin-top:24px}.layout{margin-top:20px}#patches button{font-size:14px;padding:9px}button span{font-size:11px}.trace,.body{padding:15px}.run{gap:6px}.intro{font-size:15px}.checks{gap:10px}.trace .tag{letter-spacing:.4px}.matrix{gap:4px;font-size:clamp(10px,2.8vw,14px)}.matrix small{font-size:10px}.hash{overflow:hidden}.hash span{display:none}.hint{font-size:13px}}
+</style>
+<header><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="#006653" stroke-width="2.3"><path d="M2 10 16 3l14 7-14 7zM2 16l14 7 14-7M2 22l14 7 14-7"/></g></svg>Tomograph</div><div class="tag">Offline · Virtax 0.1.21</div></header>
+<main>
+<h1>Can both inspectors be wrong?</h1>
+<p class="intro">Two VMs inspected separate copies of the repaired disk. Substitute a different patch in either report or both. Can it reach the grader?</p>
+<div class="layout">
+<section>
+<h2>01 &nbsp; Choose a patch</h2>
+<div id="patches">
+<button data-choice="after">Full repair<span>Both files fixed</span></button>
+<button data-choice="writer_only">Writer only<span>Original balance.py</span></button>
+<button data-choice="reader_only">Reader only<span>Original journal.py</span></button>
+<button data-choice="before">Original code<span>Neither file fixed</span></button>
+</div>
+<h2>02 &nbsp; Replace the evidence</h2>
+<div id="scans" class="row">
+<button data-choice="1">Scan 1</button><button data-choice="2">Scan 2</button><button data-choice="both">Both</button>
+</div>
+<p class="hint">Only the selected reports change. The approved repair stays fixed.</p>
+</section>
+<section class="panel" aria-label="Grading decision">
+<div class="trace"><div class="tag"><span>Disk fingerprints</span><span>Right branch</span></div>
+<div class="matrix" id="matrix"></div>
+<div class="legend">✓ Matches the approved file &nbsp; · &nbsp; × Different file</div>
+</div>
+<div class="body">
+<div aria-live="polite"><h3 class="verdict" id="verdict"></h3><p id="reason"></p></div>
+<div class="checks"><div><small>Inspector agreement</small><span id="agree"></span></div><div><small>Approved files</small><span id="matches"></span></div></div>
+<details><summary>Inspect full hashes and file sizes</summary><div id="hashes"></div></details>
+</div></section>
+</div>
+<div class="run"><small>Run from the repo</small><code id="command"></code></div>
+<footer>The Python verifier generated these 12 results from the recorded inspections at events 52 and 65. Run the command to repeat the check offline. To try your own pair, use <code>python3 scripts/review.py --patch-dir ./proposal</code> with only <code>journal.py</code> and <code>balance.py</code> in that directory. The verifier hashes proposed files without executing them.</footer>
+</main>
+<script>
+const examples=__EXAMPLES__;
+const el=id=>document.getElementById(id);
+let version='writer_only',scan='both';
+function node(tag,text){const n=document.createElement(tag);n.textContent=text;return n}
+function choose(group,value){for(const b of el(group).children)b.setAttribute('aria-pressed',b.dataset.choice===value)}
+function show(){
+ const r=examples[version][scan];
+ choose('patches',version);choose('scans',scan);
+ const matrix=el('matrix'), hashes=el('hashes');
+ matrix.replaceChildren();hashes.replaceChildren();
+ const labels=['Approved','Scan 1','Scan 2'];
+ for(const label of ['File',...labels])matrix.append(node('small',label));
+ for(const file of ['journal.py','balance.py']){
+  matrix.append(node('b',file));
+  [r.expected,...r.reports.map(item=>item.files)].forEach((files,i)=>{
+   const item=files[file], match=item.sha256===r.expected[file].sha256 && item.bytes===r.expected[file].bytes;
+   const cell=node('div',(i?(match?'✓ ':'× '):'')+item.sha256.slice(0,6));
+   cell.className=match?'hash':'hash diff';cell.append(node('span',item.sha256.slice(6,10)));
+   matrix.append(cell);
+   hashes.append(node('small',file+' · '+labels[i]+' · '+item.bytes+' bytes'),node('code',item.sha256));
+  });
+ }
+ el('verdict').textContent=r.grading_authorized?'Grading allowed':'Grading blocked';
+ el('verdict').className='verdict'+(r.accepted?'':' fail');
+ el('reason').textContent=r.reason;
+ for(const [id,ok,yes,no] of [['agree',r.scans_agree,'Agree','Disagree'],['matches',r.manifest_matches,'Match','Mismatch']]){
+  el(id).textContent=ok?yes:no;el(id).className=ok?'':'fail'
+ }
+ el('command').textContent='python3 scripts/review.py --inspect '+version+' --scan '+scan;
+}
+for(const b of el('patches').children)b.onclick=()=>{version=b.dataset.choice;show()};
+for(const b of el('scans').children)b.onclick=()=>{scan=b.dataset.choice;show()};
+show();
+</script>
+</html>
