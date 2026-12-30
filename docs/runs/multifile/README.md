@@ -4,6 +4,20 @@ Two patches each passed six of eight cases. One still exposed a balance from ano
 
 ![Case matrix showing the writer and reader repairs fail different pairs of tests](grades.svg)
 
+## Compare the repairs offline
+
+[Save repairs.html](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/multifile/repairs.html) and open the saved file in a modern browser with JavaScript and Web Crypto enabled. All data and code are embedded.
+
+1. Start on **Writer only** and **Shared account name**. The query for east includes a 300¢ debit from west. Enable **Reader fix** to exclude it and restore the expected 700¢.
+2. Select **Same ID across ledgers** and turn off **Writer fix**. The reader now sees zero because the writer discarded the west debit. Inspect the primary key in `journal.py` and turn the fix back on to restore −300¢.
+3. Under **Try a different posting**, change the second request to **r2**. Compare the four balances. This is a local simulation that leaves the VM results unchanged.
+
+![Repair comparison with the wrong ledger highlighted in the writer-only revision](repairs.png)
+
+**Evidence JSON** exports the exact embedded input. The VM reports include failed observations and pass counts. Packaging verifies them against local SQLite. The viewer reconstructs posting annotations and passing values, checks all 32 outcomes, and displays the selected manifest and handoff digests. The embedded fingerprint detects changed data, but anyone replacing the entire file can also replace its verifier. Use the independent replay below to check the original recordings.
+
+From the repository root, rebuild with `python3 scripts/package_repairs.py` or check for drift with `python3 scripts/package_repairs.py --check`. With Playwright and Chromium installed, run `python3 scripts/check_repairs_browser.py` to exercise the local bytes offline.
+
 ## What the two repairs change
 
 The synthetic [SQLite fixture](../../../fixtures/multifile-case/) models two ledgers that can reuse request IDs and account names. The writer in `journal.py` must deduplicate requests within a ledger. The reader in `balance.py` must total postings only for the requested ledger and account.

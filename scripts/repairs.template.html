@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Two fixes, one tied score · Tomograph</title>
+<style>
+:root{--ink:#122f33;--muted:#51666a;--line:#d6dfdb;--teal:#08695f;--mint:#72ebc1;--navy:#102c32;--mono:ui-monospace,'SFMono-Regular',Consolas,'Liberation Mono',monospace;--rust:#a33721}
+*{box-sizing:border-box}
+body{margin:0;background:#f6f7f2;color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+button,input,select{color:inherit;font:inherit;cursor:pointer}button,select{padding:9px 14px;background:white;border:1px solid var(--line);border-radius:7px;font-weight:600;font-size:14px}
+button:hover,select:hover{border-color:var(--teal)}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #f39c49;outline-offset:3px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(32px,4vw,50px);line-height:1.1;letter-spacing:-.055em;margin:7px 0 9px}h2{font-size:19px;letter-spacing:-.025em}h3{font-size:17px}
+main,.bar{width:min(1200px,92%);margin:auto}
+header{border-bottom:1px solid var(--line);background:white}.bar,.group,.heading,.spread,.choice,.transport,.brand{display:flex;align-items:center;gap:12px}.bar,.heading,.spread{justify-content:space-between}
+.bar{height:65px}.brand{font-size:21px;font-weight:750;letter-spacing:-.055em;gap:9px}.brand span{color:var(--muted);font-size:14px;letter-spacing:0;font-weight:500;border-left:1px solid var(--line);margin-left:9px;padding-left:17px}
+code,.mono,.label,time{font:13px/1.4 var(--mono)}.label{font-size:11px;font-weight:700;letter-spacing:.11em;text-transform:uppercase;color:var(--teal)}
+#integrity{font:12px var(--mono);color:var(--teal)}.heading{margin:26px 0 23px}.heading p,small,footer,.muted{color:var(--muted)}
+[hidden]{display:none!important}
+select,input{max-width:100%;min-width:0}
+button,select,input{transition:background-color .12s,border-color .12s}
+.layout,.files{display:grid;grid-template-columns:1.12fr 1fr;gap:18px}
+.panel{min-width:0;background:white;border-radius:15px;border:1px solid var(--line);padding:22px}
+.matrix h2,.detail h2{font-size:21px;letter-spacing:-.04em}
+.matrix .muted{font-size:14px;margin-top:4px}
+.spread{flex-wrap:wrap;gap:8px}
+.legend,.chip,.status{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:650}
+.legend{gap:14px;color:var(--muted)}.legend span{display:flex;align-items:center;gap:5px}
+.yes{background:#d9f3e8;color:#086454}.no{background:#ffe2d9;color:#a33b21}
+.legend i{padding:1px 5px;border-radius:4px;font-style:normal}
+table{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:0;margin:17px 0 0}
+th{font-size:13px;font-weight:650}th:first-child{width:42%;text-align:left;padding-right:3px}
+thead th{padding:0 3px 10px;color:var(--muted);vertical-align:bottom;font-size:12px}
+thead b{display:block;font-size:22px;letter-spacing:-.06em;color:var(--ink)}
+thead th.active{color:var(--teal)}thead th.active b{color:var(--teal);text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:2px}
+td,tbody th{padding:4px 3px;border-top:1px solid #eff1ed}
+tbody th{line-height:1.2;padding-left:4px}
+tbody tr.active th{color:var(--teal)}tbody tr.active{background:#f1f8f5}
+tbody th small{font:11px var(--mono);margin-right:8px;color:#657877}
+td button{width:100%;height:38px;padding:0;border:1px solid transparent;border-radius:6px;display:grid;place-items:center}
+td button svg{width:18px;height:18px;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:2.25;fill:none}
+td button[aria-pressed=true]{outline:2px solid var(--ink);outline-offset:1px}
+td button[aria-pressed=true].no{color:white;background:#b2452b}
+td button[aria-pressed=true].yes{color:white;background:var(--teal)}
+td button:focus-visible{outline:3px solid #ed9b27;outline-offset:2px}
+.detail{background:var(--navy);color:#fff;border:0;padding:23px 25px;scroll-margin-top:8px}
+.detail .label{color:#accdcb}.detail select{background:var(--navy);color:white;border-color:#56767a;font-size:14px;flex:1;padding:8px 6px}
+.detail select:hover{border-color:var(--mint)}
+#score{font:600 14px var(--mono);color:var(--mint)}
+.toggles{display:flex;gap:10px;margin:13px 0 16px}
+.toggle{flex:1;position:relative;display:flex;align-items:center;gap:10px;padding:11px;border:1px solid #486569;border-radius:9px;font-size:14px;font-weight:600;cursor:pointer}
+.toggle:has(:checked){background:#174742;border-color:#539988}
+.toggle small{display:block;font:11px var(--mono);color:#bad3d1;margin-top:3px}
+.toggle input{appearance:none;width:32px;height:19px;border-radius:14px;background:#526f74;margin:0;flex:none}
+.toggle input:before{content:"";display:block;width:13px;height:13px;border-radius:50%;background:white;margin:3px}
+.toggle input:checked{background:var(--mint)}
+.toggle input:checked:before{background:#10493f;transform:translateX(13px)}
+.status{padding:4px 11px;border-radius:30px;font-size:13px}
+.balance{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:15px 0 11px}
+.balance div+div{border-left:1px solid #38565a;padding-left:20px}
+.balance b{display:block;font:600 32px/1.2 var(--mono);letter-spacing:-.05em}
+#observed{color:var(--mint)}#observed.miss{color:#ffae91}
+#why{font-size:14px;color:#e4f2ee;margin-bottom:16px}
+#ledger{border-top:1px solid #3e5a5d;padding-top:13px}
+#read{font:13px var(--mono);color:#fff}
+.entry{display:grid;grid-template-columns:1.25fr .6fr 1fr;gap:5px;align-items:center;font:13px var(--mono);margin-top:9px;color:#e2f1ee}
+.entry b{text-align:right}.entry span:last-child{justify-self:end;font:600 12px system-ui;color:#9fe6d2}
+.entry span.warn:last-child{color:#ffb597}
+.entry small{color:#a8c4c3;font-size:11px}
+#inserts{padding-top:14px;font:12px var(--mono);color:#b4cece}
+#next{font-size:13px;background:none;border:0;color:var(--teal);padding:0;text-decoration:underline;text-underline-offset:3px}
+.matrix .foot{border-top:1px solid var(--line);margin-top:9px;padding-top:12px;font-size:12px;color:var(--muted)}
+.chip{background:#eaf0ed;color:#45615e;padding:3px 9px;border-radius:5px}
+.chip.on{color:#06584e;background:#cff3e5}
+.section{margin:24px 0 12px}
+.files{grid-template-columns:1fr 1fr}
+.file{padding:17px 19px}.file h3{font:600 15px var(--mono)}.file p{margin-top:11px;font-size:14px;color:var(--muted)}
+.snippet{margin:12px 0 0;border-radius:6px;overflow:hidden}
+.snippet code{display:block;padding:9px 11px;font-size:13px;overflow-wrap:anywhere;background:#f2f4f2;color:var(--muted)}
+.snippet code.chosen{background:#d8f3e9;color:#075949;font-weight:700}
+.snippet code.bug{background:#ffe6dc;color:#8f341e;font-weight:700}
+details{padding-top:12px}summary{cursor:pointer;color:var(--teal);font-size:14px;font-weight:600}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:14px;background:#f3f6f4;border-radius:8px;font:12px/1.55 var(--mono)}
+.sandbox{margin-top:20px;border-left:5px solid var(--teal)}
+.sandbox p,details p{color:var(--muted);font-size:14px;margin-top:9px}
+.inputs{display:flex;flex-wrap:wrap;align-items:end;gap:13px;margin:16px 0}
+.inputs label{flex:1;min-width:120px;font-size:13px;color:var(--muted);font-weight:600}
+.inputs input,.inputs select{width:100%;display:block;margin-top:6px;padding:9px 10px;border:1px solid #bed0cc;background:#fff;border-radius:6px;color:var(--ink);font-size:14px}
+#simulation{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+#simulation div{background:#f0f4f2;padding:12px;border-radius:9px}
+#simulation span{font-size:13px;font-weight:650}
+#simulation b{display:block;font:600 22px var(--mono);margin:5px 0}
+#simulation small{display:block;font-size:12px}
+#simulation div.selected{box-shadow:inset 0 0 0 2px var(--teal)}
+#simulation .mismatch{color:var(--rust)}
+#simError{color:var(--rust)}
+.evidence{margin:22px 0;padding:15px 0;border-block:1px solid var(--line)}
+.evidence summary{font-size:16px}.evidence code{overflow-wrap:anywhere}
+footer{font-size:13px;padding-bottom:28px}
+@media(max-width:1000px){.layout{grid-template-columns:1fr 1fr;gap:12px}.panel{padding:16px}tbody th small{display:none}th:first-child{width:38%}.toggle{padding:8px;gap:6px}th{font-size:12px}.entry{font-size:12px}}
+@media(max-width:850px){main,.bar{width:min(94%,690px)}.layout,.files{grid-template-columns:1fr}.detail{grid-row:1}.matrix{scroll-margin-top:8px}.panel{padding:18px}.heading{margin:21px 0 16px}#integrity{display:none}.brand span{display:none}.bar{height:56px}.brand{font-size:19px}#simulation{grid-template-columns:1fr 1fr}th:first-child{width:42%}.toggle{padding:10px}.entry{font-size:13px}.detail select{max-width:80%}#matrixLink{display:block!important;color:#b5eadd;font-size:13px;padding:8px 0 0}.matrix .foot{font-size:13px}}
+@media(max-width:510px){.panel{padding:14px}.heading p{font-size:14px}.toggles{gap:6px}.toggle{padding:8px 6px;font-size:12px;gap:5px}.toggle small{font-size:10px}.toggle input{width:28px}.toggle input:checked:before{transform:translateX(9px)}.balance b{font-size:26px}.entry{font-size:11px}.entry span:last-child{font-size:11px}#read{font-size:12px}thead th{font-size:10px;padding:0 0 7px}th:first-child{width:37%}thead b{font-size:17px}td{padding:4px 2px}td button{height:36px}tbody th{font-size:11px}#download{font-size:12px;padding:8px}.file p{font-size:13px}.detail select{font-size:12px}.group{gap:5px}.detail .spread{gap:5px}.legend{gap:7px}.legend span{font-size:11px}.matrix h2{font-size:17px}#simulation b{font-size:17px}.brand{font-size:17px;gap:5px}.brand svg{width:24px}.inputs{gap:8px}}
+</style>
+</head>
+<body>
+<header><div class="bar">
+<div class="brand"><svg width="31" height="32" viewBox="0 0 32 32" aria-hidden="true"><path fill="#102c32" d="M1 8 16 0 31 8 16 16Z"/><path fill="#119781" d="M1 13 16 21 31 13V18L16 26 1 18Z"/><path fill="#55c4a4" d="M1 21 16 29 31 21V24L16 32 1 24Z"/></svg>Tomograph <span>Evidence lab</span></div>
+<div class="group"><span id="integrity">Checking recording…</span><button id="download" disabled>↓ Evidence JSON</button></div>
+</div></header>
+<main>
+<div class="heading"><div>
+<div class="label">SQLite ledger · Virtax 0.1.21 · Offline replay</div>
+<h1>Why did both patches score 6/8?</h1>
+<p>One patch loses a debit. The other reads the wrong ledger. Compare all four revisions across eight protected cases.</p>
+</div></div>
+<noscript>Enable JavaScript to verify and inspect the recorded grades.</noscript>
+<p id="error" role="alert"></p>
+<div id="app" hidden>
+<div class="layout">
+<section class="panel matrix" id="matrix">
+<div class="spread"><h2>Clean VM grades</h2><div class="legend"><span><i class="yes">✓</i> Pass</span><span><i class="no">×</i> Fail</span></div></div>
+<p class="muted">Select a cell to inspect the balance and the code behind it.</p>
+<table aria-label="Eight protected cases by revision"><thead id="head"></thead><tbody id="body"></tbody></table>
+<div class="spread foot"><span>2 forks · 4 clean graders</span><button id="next">Next failure →</button></div>
+</section>
+<section class="panel detail" id="inspector" aria-label="Selected grade">
+<div class="spread"><h2 id="revision"></h2><span id="score"></span></div>
+<div class="toggles">
+<label class="toggle"><input id="writer" type="checkbox"><span>Writer fix<small>journal.py</small></span></label>
+<label class="toggle"><input id="reader" type="checkbox"><span>Reader fix<small>balance.py</small></span></label>
+</div>
+<div class="group"><select id="case" aria-label="Protected case"></select><span id="verdict" class="status"></span></div>
+<div aria-live="polite">
+<div class="balance"><div><span class="label">Expected</span><b id="expected"></b></div><div><span class="label">Observed</span><b id="observed"></b></div></div>
+<p id="why"></p>
+</div>
+<div id="ledger"><div class="spread"><span class="label">Balance query</span><span id="read"></span></div>
+<div id="entries"></div><div id="inserts"></div></div>
+<a id="matrixLink" href="#matrix" style="display:none">Compare the grades ↓</a>
+</section>
+</div>
+<div class="section spread"><h2>Which SQL rules ran?</h2><span class="muted">Highlighted lines match the selected revision.</span></div>
+<div class="files">
+<section class="panel file"><div class="spread"><h3>journal.py</h3><span id="writerState" class="chip"></span></div>
+<div class="snippet" id="writerSql"></div><p id="writerNote"></p>
+<details><summary>Inspect selected source</summary><pre id="writerSource"></pre></details></section>
+<section class="panel file"><div class="spread"><h3>balance.py</h3><span id="readerState" class="chip"></span></div>
+<div class="snippet" id="readerSql"></div><p id="readerNote"></p>
+<details><summary>Inspect selected source</summary><pre id="readerSource"></pre></details></section>
+</div>
+<section class="panel sandbox">
+<div class="spread"><h2>Try a different posting</h2><span class="label">Browser simulation</span></div>
+<p>Start with a 700¢ credit to east / cash using request r1. Change the second posting below. Every revision then reads the second ledger’s cash balance.</p>
+<div class="inputs">
+<label>Second ledger<select id="ledgerInput"><option>west</option><option>east</option></select></label>
+<label>Request ID<select id="request"><option>r1</option><option>r2</option></select></label>
+<label>Amount in cents<input type="number" min="-999999" max="999999" step="1" required value="-300" id="amount"></label>
+<button id="reset">Reset example</button>
+</div>
+<div id="simError" role="alert"></div><div id="simulation" aria-live="polite"></div>
+<p>The simulation models the two SQL rules locally. It never changes the recorded grades or starts a VM. A repeated ID in the same ledger keeps the first posting.</p>
+</section>
+<details class="evidence"><summary>Where did these grades come from?</summary>
+<p>The synthetic ledger ran on two independent Virtax forks. Each fork had two inspector VMs check both source files on frozen child disks. Clean grading VMs reconstructed the pinned revisions. The Python packager replayed the recorded grades against a fresh local SQLite run before creating this file.</p>
+<p>The browser checks the embedded data fingerprint and compares a model of all 32 results with those grades. The grader recorded exact failures and the total passed. Passing values come from the protected expectations verified by replay. The explanations and posting annotations are reconstructed. They are not VM logs.</p>
+<p id="proof"></p>
+<p>Selected source manifest<br><code id="manifest"></code></p>
+<p>Fork-to-grader handoff<br><code id="handoff"></code></p>
+<p>Protected cases<br><code id="caseDigest"></code></p>
+<p>Original recording set<br><code id="recordDigest"></code></p>
+<p>Viewer data<br><code id="digest"></code></p>
+<p>The digest checks the data in this file. It cannot authenticate the original host or an altered verifier. Run <code id="command"></code> from the repository root for the independent Python check.</p>
+</details>
+<footer>Tomograph · Recorded evidence and local simulation · No provider access required</footer>
+</div>
+</main>
+<script type="application/json" id="recording">__RECORDING__</script>
+<script>
+__ENGINE__
+</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const raw = $("recording").textContent, pin = "__PIN__";
+const labels = {
+  empty: "Empty ledger", signed_cents: "Signed amounts", same_ledger_retry: "Same ledger retry",
+  different_accounts: "Different accounts", same_request_different_ledgers: "Same ID across ledgers",
+  retry_after_ledger_switch: "Retry after switching", shared_account_name: "Shared account name",
+  absent_ledger: "Missing ledger"
+};
+const revisions = ["before", "writer_only", "reader_only", "after"];
+const titles = ["Original", "Writer only", "Reader only", "Both fixes"];
+const failures = [];
+let data, grades, index = 1, name = "shared_account_name";
+const money = n => String(n).replace("-", "−") + "¢";
+const score = v => grades[v].passed + "/" + data.evidence.cases;
+function node(tag, text, cls = "") {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  el.className = cls;
+  return el;
+}
+
+function select(i, key, pointer) {
+  index = i;
+  name = key;
+  render();
+  if (pointer && matchMedia("(max-width:850px)").matches) $("inspector").scrollIntoView();
+}
+
+function matrix() {
+  const header = $("head").insertRow();
+  header.append(node("th", "Case"));
+  revisions.forEach((version, i) => {
+    const th = node("th", ["Original", "Writer", "Reader", "Both"][i]);
+    th.append(node("b", score(version)));
+    header.append(th);
+  });
+  Object.keys(data.cases).forEach((key, n) => {
+    const row = $("body").insertRow(), th = node("th", labels[key]);
+    th.prepend(node("small", String(n+1).padStart(2, "0")));
+    row.append(th);
+    $("case").add(new Option(labels[key], key));
+    revisions.forEach((version, i) => {
+      const pass = grades[version].results[key].pass;
+      if (!pass) failures.push([i, key]);
+      const button = node("button", "", pass ? "yes" : "no");
+      button.dataset.version = version;
+      button.dataset.case = key;
+      button.setAttribute("aria-label", [labels[key], titles[i], pass ? "Pass" : "Fail"].join(", "));
+      button.innerHTML = '<svg aria-hidden="true" viewBox="0 0 20 20"><path d="' +
+        (pass ? "M3 10l5 5 9-10" : "M5 5l10 10M5 15L15 5") + '"/></svg>';
+      button.onclick = event => select(i, key, event.detail);
+      row.insertCell().append(button);
+    });
+  });
+  $("next").onclick = event => {
+    const current = failures.findIndex(([i, key]) => index === i && name === key);
+    select(...failures[(current + 1) % failures.length], event.detail);
+  };
+  $("case").onchange = e => select(index, e.target.value);
+  $("writer").onchange = $("reader").onchange = () =>
+    select(Number($("writer").checked) + 2 * Number($("reader").checked), name);
+}
+
+function showSource(role, fixed) {
+  const writer = role === "writer", file = writer ? "journal.py" : "balance.py";
+  const state = $(role+"State"), sql = $(role+"Sql");
+  state.textContent = fixed ? "Fixed" : "Original";
+  state.classList.toggle("on", fixed);
+  sql.replaceChildren();
+  for (const stage of ["before", "after"]) {
+    const source = data.sources[stage][file];
+    const clause = source.match(writer ? /PRIMARY KEY \([^)]+\)/ : /WHERE [^"]+/)[0];
+    const active = (stage === "after") === fixed;
+    sql.append(node("code", clause, active ? (fixed ? "chosen" : "bug") : ""));
+    if (active) $(role+"Source").textContent = source;
+  }
+  $(role+"Note").textContent = writer
+    ? (fixed ? "Each ledger tracks its own retries." : "A request ID used in any ledger blocks it in every other ledger.")
+    : (fixed ? "Only rows matching both ledger and account contribute." : "The query adds every account with this name across all ledgers.");
+}
+
+function ledger(test, result) {
+  $("expected").textContent = money(test.balance);
+  $("observed").classList.toggle("miss", result.balance !== test.balance);
+  $("observed").textContent = money(result.balance);
+  $("read").textContent = test.read.join(" / ");
+  $("entries").replaceChildren();
+  const correct = grades.after.results[name];
+  let reason = "The insert decisions and balance both match the protected case.";
+  if (!test.postings.length) $("entries").append(node("p", "No postings"));
+  test.postings.forEach(([book, account, request, amount], i) => {
+    const row = node("div", "", "entry"), label = node("span", book + " / " + account);
+    label.append(node("small", " · " + request));
+    const included = result.included.includes(i);
+    let status = included ? "Counted" : result.inserted[i] ? "Excluded" : "Retry";
+    if (included && !correct.included.includes(i)) {
+      status = "Wrong ledger";
+      reason = "The reader includes " + money(amount) + " from " + book +
+        " because it checks only the account name. The query asked for " + test.read[0] + ".";
+    } else if (test.inserted[i] && !result.inserted[i]) {
+      status = "Lost " + (amount < 0 ? "debit" : "credit");
+      reason = "The writer skips " + money(amount) + " in " + book + " because " +
+        test.postings[result.conflicts[i]][0] + " already used " + request + ". The reader cannot recover a missing posting.";
+    }
+    row.append(label, node("b", money(amount)), node("span", status,
+      included !== correct.included.includes(i) || result.inserted[i] !== test.inserted[i] ? "warn" : ""));
+    $("entries").append(row);
+  });
+  $("why").textContent = reason;
+  $("inserts").textContent = "Inserted " + JSON.stringify(result.inserted) + " · expected " + JSON.stringify(test.inserted);
+}
+
+function simulate() {
+  $("simulation").replaceChildren();
+  const valid = $("amount").validity.valid;
+  $("simError").textContent = valid ? "" : "Enter whole cents from −999999 to 999999.";
+  if (!valid) return;
+  const book = $("ledgerInput").value;
+  const test = {postings:[["east","cash","r1",700],[book,"cash",$("request").value,$("amount").valueAsNumber]], read:[book,"cash"]};
+  const outcomes = revisions.map(v => simulateLedger(v, test));
+  outcomes.forEach(({balance, inserted}, i) => {
+    const box = node("div", "", index === i ? "selected" : "");
+    const matches = balance === outcomes[3].balance && inserted[1] === outcomes[3].inserted[1];
+    box.append(node("span", titles[i]), node("b", money(balance)),
+      node("small", (inserted[1] ? "Inserted" : "Skipped") + (matches ? " · correct" : " · mismatch"), matches ? "" : "mismatch"));
+    $("simulation").append(box);
+  });
+}
+
+function render() {
+  const version = revisions[index], result = grades[version].results[name];
+  $("revision").textContent = titles[index];
+  $("score").textContent = score(version);
+  $("case").value = name;
+  $("writer").checked = !!(index & 1);
+  $("reader").checked = !!(index & 2);
+  $("verdict").textContent = result.pass ? "Pass" : "Fail";
+  $("verdict").className = "status " + (result.pass ? "yes" : "no");
+  Array.from($("head").rows[0].cells).forEach((th, i) => th.classList.toggle("active", i === index+1));
+  for (const button of $("body").querySelectorAll("button")) {
+    const active = button.dataset.case === name;
+    button.closest("tr").classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active && button.dataset.version === version));
+  }
+  ledger(data.cases[name], result);
+  for (const role of ["writer", "reader"]) showSource(role, $(role).checked);
+  const pair = data.evidence.pairs.find(p => p.results[version]);
+  $("proof").textContent = titles[index] + " · " + pair.mode + " fork · " + pair.inspections +
+    " inspections · " + pair.operations + " operations · " + pair.events + " events";
+  $("manifest").textContent = pair.results[version].manifest_sha256;
+  $("handoff").textContent = pair.handoff_sha256;
+  simulate();
+}
+
+async function init() {
+  if (!window.crypto?.subtle) throw Error("Open the saved file in a browser with Web Crypto support.");
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+  const hex = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+  if (hex !== pin) throw Error("Recording fingerprint mismatch. Download a fresh copy.");
+  data = JSON.parse(raw);
+  grades = evaluateRepairs(data);
+  $("digest").textContent = pin;
+  $("caseDigest").textContent = data.cases_sha256;
+  $("recordDigest").textContent = data.evidence.sha256;
+  $("command").textContent = "python3 scripts/review_multifile.py replay docs/runs/multifile " + data.evidence.sha256;
+  matrix();
+  for (const id of ["amount", "ledgerInput", "request"]) $(id).oninput = simulate;
+  $("reset").onclick = () => {
+    $("ledgerInput").value = "west";
+    $("request").value = "r1";
+    $("amount").value = "-300";
+    simulate();
+  };
+  render();
+  $("download").onclick = () => {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([raw], {type:"application/json"}));
+    link.download = "tomograph-repairs.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  };
+  $("download").disabled = false;
+  $("integrity").textContent = "✓ SHA-256 matched";
+  $("app").hidden = false;
+}
+init().catch(error => {
+  $("integrity").textContent = "Verification failed";
+  $("error").textContent = "Unable to verify grades. " + error.message;
+  $("app").hidden = true;
+});
+</script>
+</body>
+</html>
