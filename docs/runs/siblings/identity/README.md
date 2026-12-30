@@ -260,3 +260,44 @@ python3 scripts/race_review.py --timeline
 The [local tests](../../../../infra/test_sibling_epoch.py) compare logged calls with the simulated provider and stop on placement drift. Ten additional local repetitions exercised 20 races. The first contender won eight and the second won twelve. These are separate from the two live races.
 
 The [disposable drill](../../../../infra/#concurrent-replacement-witnesses) tests cooperating processes on a single Linux host. The winner waits for the loser to exit, so this run does not exercise an unrestricted winner proceeding while a delayed contender is still alive. CLI logs cannot count retries internal to Virtax.
+
+## When the first process to start acquires the lock last
+
+A replacement started while B was hibernated. By the time it acquired the lock, another process had already woken B and died. In this [live Virtax recording](delayed.json), the delayed process confirmed B was running and finished recovery **without a second wake**.
+
+| Elapsed time | Event |
+| ---: | --- |
+| 388.837 ms | The delayed process launched and paused before trying the lock. |
+| 571.774 ms | The other two contenders were released together. |
+| 572.003 ms | One verified ownership and could proceed immediately. |
+| 577.225 ms | The other exited busy without calling Virtax. |
+| 725.194 ms | The winner confirmed B was hibernated. |
+| 1494.325 ms | The counter recorded the only wake attempt. |
+| 1647.275 ms | The witness observed B running. |
+| 1686.847 ms | The wake owner died. |
+| 1687.295 ms | The delayed process verified ownership. |
+| 1841.032 ms | A fresh wait and lookup confirmed B was running. |
+| 2828.665 ms | Recovery finished. |
+
+Times are offsets from the first witness launch. The mutation counter recorded one hibernate and one wake across the full run. The delayed process made 15 CLI calls, including guest probes, with no hibernate or wake. A completed nine ordered updates.
+
+### Challenge the recording
+
+Run from the repository root with Python 3.10 or later. No AWS access is needed.
+
+```sh
+python3 scripts/review.py --handoff original
+python3 scripts/review.py --handoff duplicate-wake
+python3 scripts/review.py --handoff busy-read
+python3 scripts/review.py --handoff early-release
+```
+
+The original returns exit code 0. Each rejected edit returns 1. Add `--json` to get the verified baseline and verdict together.
+
+The [reviewer](../../../../scripts/delayed_review.py) verifies the original digest and event sequence first. It then edits a copy in memory and checks the event sequence again. The duplicate wake replaces the delayed owner's last lookup with a wake at the same time. The other challenges add a lookup by the losing contender or release the delayed process before the previous owner exits. Each rejection gives a reason. These are offline edits, separate from the recorded events.
+
+### Limits of the run
+
+The [driver](../../../../infra/delayed_loss.py) controlled when the delayed process could try the lock. The competing winner could proceed without waiting for confirmation of the busy exit. In this run the busy exit still occurred before the winner finished its first VM check. The [local placement control](../../../../infra/test_sibling_epoch.py) simulated migration after wake and stopped the delayed process before a recovery reservation. Ten additional local repetitions passed, with the two competing positions winning four and six times respectively.
+
+The [lab drill](../../../../infra/#delayed-replacement-after-wake) uses cooperating processes on one Linux host. CLI counts do not reveal internal provider retries. The run tests a delay before lock acquisition. It does not exercise a process suspended while holding the lock or a host reboot.

@@ -10,7 +10,7 @@ Tomograph records what changes when you fork a running Virtax machine. Follow a 
 
 **Can the same guest wake in a different host process?** [Follow B through pause, hibernation, restart and replacement](docs/runs/siblings/identity/). Its boot ID and memory survived hibernation while the KVM process changed. A kept processing requests.
 
-**Can recovery repeat a command?** Each row links to a separate live Virtax run. The last four trials track what happens after the writer loses the command result.
+**Can recovery repeat a command?** Each row links to a separate live Virtax run. The last five trials track what happens after the writer loses the command result.
 
 | Failure | Observed outcome |
 | --- | --- |
@@ -21,6 +21,9 @@ Tomograph records what changes when you fork a running Virtax machine. Follow a 
 | [Four recovery reads were withheld](docs/runs/siblings/identity/#when-the-replacement-cannot-confirm-the-vm) | The counter recorded one hibernate and one wake. |
 | [The lab lock holder died twice](docs/runs/siblings/identity/#when-the-lab-lock-holder-dies) | Both replacements reopened the lock and reconstructed the next step from disk. |
 | [Two replacements raced after each death](docs/runs/siblings/identity/#when-two-replacements-race) | Each race had one owner. Neither loser called the Virtax CLI. |
+| [A replacement started first but acquired the lock last](docs/runs/siblings/identity/#when-the-first-process-to-start-acquires-the-lock-last) | Fresh reads confirmed B was running. The delayed owner never repeated wake. |
+
+**Try a duplicate wake.** Run `python3 scripts/review.py --handoff duplicate-wake` to change an in-memory copy and see why the verifier rejects it (exit code 1). [Replay the timeline and two more challenges](docs/runs/siblings/identity/#challenge-the-recording) offline.
 
 Replay the two races offline with `python3 scripts/race_review.py --timeline`. The counter measures CLI invocations. Retries within Virtax are outside its view.
 

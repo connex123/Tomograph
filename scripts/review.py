@@ -36,6 +36,7 @@ import reply_review
 import pending_review
 import witness_review
 import race_review
+import delayed_review
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -94,6 +95,7 @@ def review(case, batch):
                               pending=pending_review.published(),
                               witness=witness_review.published(),
                               race=race_review.published(),
+                              delayed=delayed_review.published(),
                               ledger_active=multifile_active.published(ledger),
                               ledger_driver=multifile_driver.published(ledger),
                               ledger_twice=multifile_driver.published(ledger, twice=True),
@@ -192,6 +194,9 @@ def render(report):
     race = recorded["race"]
     lines.append(f"  Concurrent replacements   {race['winners']} owners across {race['races']} races"
                  f"   |   {race['busy']} busy exits   |   {race['loser_calls']} CLI calls by losers")
+    delayed = recorded["delayed"]
+    lines.append(f"  Delayed replacement   {delayed['attempts']} CLI mutations across the full run"
+                 f"   |   {delayed['delayed_mutations']} issued by the delayed owner")
     fork = recorded["repository"]
     lines.extend([
         "",
@@ -308,6 +313,8 @@ def main():
     parser.add_argument("--batch", type=int, help="also run a fresh local ext4 experiment with 2–1000 records")
     parser.add_argument("--json", action="store_true", help="emit the full verified review")
     parser.add_argument("--challenge", metavar="EDIT", help="test a recovered receipt, e.g. original or absent_reads=1")
+    parser.add_argument("--handoff", choices=("original", *delayed_review.CHALLENGES),
+                        help="verify the delayed takeover or test an offline edit")
     parser.add_argument("--receipt", type=int, choices=(19, 23), help="recovery event for --challenge (default 23)")
     candidates = parser.add_mutually_exclusive_group()
     candidates.add_argument("--inspect", choices=tuple(multifile_case.VERSIONS),
@@ -316,6 +323,9 @@ def main():
     parser.add_argument("--scan", choices=inspection_challenge.SCANS, help="replace the first, second or both reports")
     args = parser.parse_args()
     inspect = args.inspect is not None or args.patch_dir is not None
+    if args.handoff and (inspect or any(v is not None for v in
+                                        (args.scan, args.challenge, args.receipt, args.case, args.batch))):
+        parser.error("--handoff runs separately from other reviews")
     if args.scan and not inspect:
         parser.error("--scan requires --inspect or --patch-dir")
     if inspect and any(v is not None for v in (args.challenge, args.receipt, args.batch, args.case)):
@@ -332,6 +342,19 @@ def main():
     if args.batch is not None and not 2 <= args.batch <= 1000:
         parser.error("--batch must be between 2 and 1000")
     try:
+        if args.handoff:
+            recording = delayed_review.recording()
+            baseline = delayed_review.analyze(recording)
+            edit = None if args.handoff == "original" else delayed_review.challenge(recording, args.handoff)
+            if args.json:
+                print(json.dumps(dict(accepted=edit is None, baseline=baseline, edit=edit), sort_keys=True))
+            else:
+                print("Verified recording   One hibernate, one wake, no repeat by the delayed owner")
+                if edit:
+                    print(f"Rejected offline edit   {edit['change']}   |   {edit['reason']}")
+                else:
+                    print(delayed_review.timeline(recording))
+            return 0 if edit is None else 1
         if inspect:
             result = inspection_challenge.challenge(recovery_challenge.load(), args.scan or "both",
                                                      version=args.inspect, directory=args.patch_dir)

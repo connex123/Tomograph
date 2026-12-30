@@ -88,11 +88,16 @@ def single(binary, first):
         return raw, launch, end, process.returncode
 
 
-def measure(binary, race=None):
+def measure(binary, race=None, *, delayed=None):
     check_lock()
     writers, parents, owners, races = [], [], [], []
+    schedule = None
     for index, expected in enumerate(MODES):
-        if index and race:
+        if index and delayed:
+            if index == 1:
+                replacements, schedule = delayed(binary)
+            raw, launch, end, status = replacements[index-1]
+        elif index and race:
             raw, launch, end, status, evidence = race(binary)
             races.append(evidence)
         else:
@@ -110,6 +115,8 @@ def measure(binary, race=None):
     reserve("owners.json", encode(owners))
     if race:
         reserve("races.json", encode(races))
+    if schedule is not None:
+        reserve("schedule.json", encode(schedule))
 
 
 if __name__ == "__main__":

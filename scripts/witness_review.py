@@ -12,6 +12,10 @@ FIELDS = {"mode", "launch_ns", "locked_ns", "source", "blocked_ns", "exit_ns", "
 
 
 def analyze(report):
+    return check_owners(report, delayed=False)
+
+
+def check_owners(report, *, delayed):
     require(type(report) is dict and set(report) == {"schema", "reply", "attempts", "owners"}
             and report["schema"] == "tomo.witness.v1", "invalid witness recording")
     reply, owners = report["reply"], report["owners"]
@@ -25,8 +29,14 @@ def analyze(report):
                 and owner["source"] == ("inherited" if i == 0 else "reopened")
                 and type(owner["status"]) is int and owner["status"] == parent["status"],
                 "unexpected witness outcome")
-        require(previous < number(owner["launch_ns"]) < number(owner["locked_ns"]) < parent["launch_ns"],
-                "overlapping witness or late lock acquisition")
+        launch, locked = number(owner["launch_ns"]), number(owner["locked_ns"])
+        # Only the delayed trial starts the final process before the wake owner.
+        # Ownership itself must always begin after the previous owner exits.
+        if delayed and i == 2:
+            require(owners[0]["exit_ns"] < launch < owners[1]["launch_ns"], "wrong delayed launch")
+        else:
+            require(previous < launch, "overlapping witness or late lock acquisition")
+        require(max(previous, launch) < locked < parent["launch_ns"], "overlapping witness or late lock acquisition")
         # The contender must fail after every possible descendant has exited.
         last = max(parent["exit_ns"], writer["exit_ns"])
         if parent["cli"] is not None:

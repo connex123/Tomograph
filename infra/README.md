@@ -154,3 +154,16 @@ bash infra/live-smoke.sh --live-disposable --race-loss
 After each witness death the measurement process launches two fresh contenders. Each records a local control through its own CLI logger before signaling readiness. A single pipe write releases both lock attempts. The winner holds the lock until the measurement process verifies the other contender exited busy with no forwarded calls. It then follows the normal witness recovery path. A failed control, a second owner or a missing busy exit stops the drill.
 
 Preserve the private audit logs and receipts on any interruption. Follow the same reconciliation procedure as for witness loss. Publish only `race.json` after the full lifecycle, cleanup and verification succeed.
+
+### Delayed replacement after wake
+
+Use the [same dedicated lab](#losing-the-lab-lock-holder) and keep all other jobs off the host.
+
+```sh
+cargo build --locked -p tomo-controller --example epoch_worker
+bash infra/live-smoke.sh --live-disposable --delayed-loss
+```
+
+Three contenders start after the first witness dies. The first to start waits before attempting the lock. A single write releases the other two. The winner proceeds directly without waiting for the driver to observe the busy exit. After the winner exits, the driver releases the early contender. It must open the lock independently and reconcile the current phase. Each process has a private CLI log and a local control record.
+
+On an unexpected exit, preserve the run directory. Check for surviving descendants and reconcile the exact VM and inventories under the lab lock. Do not issue another wake based on a missing result. Export only `delayed.json` after verification and cleanup.

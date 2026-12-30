@@ -13,7 +13,7 @@ from supervisor_loss import require
 from witness_loss import identity, measure, owner
 
 
-def contender(binary, barrier):
+def contender(binary, barrier, gated):
     # A local control record proves that even a losing process reached its
     # own CLI logger. No provider request is made for this control.
     subprocess.run(["vx", "--audit-ready"], check=True, timeout=5)
@@ -22,19 +22,20 @@ def contender(binary, barrier):
     os.close(barrier)
     attempt = time.monotonic_ns()
 
-    def wait_for_loser():
+    def report_lock():
         print("locked", attempt, flush=True)
-        require(os.read(0, 1) == b"G", "missing contention evidence")
+        if gated:
+            require(os.read(0, 1) == b"G", "missing contention evidence")
 
     try:
-        owner(binary, False, wait_for_loser)
+        owner(binary, False, report_lock)
     except SystemExit as exc:
         if exc.code == BUSY:
             print("busy", attempt, flush=True)
         raise
 
 
-def start(binary, barrier):
+def start(binary, barrier, *, gated=True):
     real = shutil.which("vx")
     require(real and os.path.isabs(real), "missing CLI")
     directory = Path(tempfile.mkdtemp(prefix="audit-", dir=Path.cwd()))
@@ -43,7 +44,7 @@ def start(binary, barrier):
     wrapper.chmod(0o500)
     env = dict(os.environ, TOMO_AUDIT_VX=real, PATH=str(directory)+os.pathsep+os.environ["PATH"])
     launch = time.monotonic_ns()
-    proc = subprocess.Popen([sys.executable, __file__, str(binary), "--race", str(barrier)],
+    proc = subprocess.Popen([sys.executable, __file__, str(binary), "--race" if gated else "--free", str(barrier)],
                             env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=(barrier,))
     return proc, directory/"calls", dict(launch_ns=launch)
 
@@ -106,5 +107,5 @@ if __name__ == "__main__":
     elif args == ["--check"]:
         identity(executable)
     else:
-        require(len(args) == 2 and args[0] == "--race", "unknown race option")
-        contender(executable, int(args[1]))
+        require(len(args) == 2 and args[0] in ("--race", "--free"), "unknown race option")
+        contender(executable, int(args[1]), args[0] == "--race")

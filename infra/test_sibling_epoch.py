@@ -38,6 +38,8 @@ if action == "get":
     # The witness sees a settled machine. The next read sees migration.
     if state == "hibernated" and Path("drift-after-witness").exists():
         Path("migration").touch()
+    if state == "running" and Path("wake.intent").exists() and Path("drift-after-wake").exists():
+        Path("migration").touch()
 elif action == "wait":
     print("Waiting for the machine to be "+state, file=sys.stderr)
     assert args == [state]
@@ -469,3 +471,46 @@ class Controller(unittest.TestCase):
                           ["get", "hibernate", "wait", "get", "wait", "get"], "race_loss.py")
         self.assertEqual([a["action"] for a in self.pending_attempts()], ["hibernate"])
         self.assertFalse((self.work/"races.json").exists())
+
+    def test_delayed_contender_reconciles_latest_state(self):
+        parents = self.recover_reply(0, "delayed_loss.py")
+        owners = json.loads((self.work/"owners.json").read_bytes())
+        schedule = json.loads((self.work/"schedule.json").read_bytes())
+        first, second, delayed = schedule["contenders"]
+        winner, loser = sorted((first, second), key=lambda c: c["status"])
+        self.assertEqual([c["status"] for c in (winner, loser, delayed)], [-9, 75, 0])
+        self.assertEqual(loser["calls"], [])
+        self.assertEqual([a["action"] for a in self.pending_attempts()], ["hibernate", "wake"])
+        reads = ["wait", "get", "wait", "get", "get"]
+        self.assertEqual([c["action"] for c in winner["calls"]], reads + ["wake", "wait", "get"])
+        self.assertEqual([c["action"] for c in delayed["calls"]], reads)
+        for contender in (winner, loser):
+            times = [owners[0]["exit_ns"], delayed["launch_ns"], contender["launch_ns"],
+                     contender["ready_ns"], schedule["release_ns"], contender["try_ns"]]
+            self.assertEqual(times, sorted(set(times)))
+        self.assertLess(loser["try_ns"], schedule["loser_exit_ns"])
+        self.assertLess(schedule["loser_exit_ns"], owners[1]["exit_ns"])
+        self.assertEqual(winner["launch_ns"], owners[1]["launch_ns"])
+        self.assertEqual(delayed["launch_ns"], owners[2]["launch_ns"])
+        times = [delayed["launch_ns"], delayed["ready_ns"], schedule["release_ns"],
+                 winner["try_ns"], owners[1]["locked_ns"], parents[1]["launch_ns"],
+                 winner["calls"][5]["at_ns"], parents[1]["cli"]["observed"]["end_ns"],
+                 owners[1]["exit_ns"], schedule["resume_ns"], delayed["try_ns"],
+                 owners[2]["locked_ns"], parents[2]["confirmed"]["start_ns"],
+                 delayed["calls"][0]["at_ns"], delayed["calls"][1]["at_ns"],
+                 parents[2]["confirmed"]["end_ns"]]
+        self.assertEqual(times, sorted(set(times)))
+
+    def test_delayed_contender_stops_on_drift_after_wake(self):
+        (self.work/"drift-after-wake").touch()
+        self.assertNotEqual(self.launch("delayed_loss.py"), 0)
+        self.assertNotEqual(self.launch("delayed_loss.py"), 0)
+        self.assertEqual((self.work/"calls").read_text().splitlines(),
+                         ["get", "hibernate", "wait", "get", "wait", "get", "wait", "get", "get",
+                          "wake", "wait", "get", "wait", "get"])
+        self.assertEqual([a["action"] for a in self.pending_attempts()], ["hibernate", "wake"])
+        self.assertTrue((self.work/"migration").exists())
+        self.assertTrue((self.work/"wake.intent").exists())
+        self.assertEqual((self.work/"phase").read_text(), "running")
+        for name in ("recover.reserved", "supervisor.json", "owners.json", "schedule.json"):
+            self.assertFalse((self.work/name).exists())
