@@ -17,7 +17,7 @@ BUSY = 75
 PR_SET_CHILD_SUBREAPER = 36
 
 
-def supervisor(binary, pin, *, cli=False):
+def supervisor(binary, pin, *, cli=None):
     check_lock()
     # Each contender independently opens the directory. Descendants inherit
     # this open file description. An explicit unlock would release it for all.
@@ -31,7 +31,10 @@ def supervisor(binary, pin, *, cli=False):
     env = os.environ.copy()
     env.pop("TOMO_ORPHAN_GATE", None)
     env.pop("TOMO_CLI_CUT", None)
-    env["TOMO_CLI_CUT" if cli else "TOMO_ORPHAN_GATE"] = "1"
+    if cli is None:
+        env["TOMO_ORPHAN_GATE"] = "1"
+    else:
+        env["TOMO_CLI_CUT"] = cli
     with open(mode+".stderr", "xb") as log:
         child = subprocess.Popen([binary, mode], pass_fds=(9, lease), stderr=log,
                                  stdout=subprocess.PIPE if mode == "recover" else None,

@@ -98,7 +98,9 @@ fn dispatch(action: &str, b: &str) -> Result<()> {
     )?;
     // The witness owns the timeout here. Keep the actual CLI as a direct
     // child and its output independent of the writer's lifetime.
-    if env::var_os("TOMO_CLI_CUT").is_some() {
+    if let Some(cut) = env::var_os("TOMO_CLI_CUT") {
+        let lost = cut == "reply";
+        require(lost || cut == "1")?;
         let mut child = Command::new("vx")
             .args(["machine", action, b])
             .stdin(Stdio::null())
@@ -106,6 +108,13 @@ fn dispatch(action: &str, b: &str) -> Result<()> {
             .spawn()?;
         println!("CLI {action} {} {}", std::process::id(), child.id());
         std::io::stdout().flush()?;
+        if lost {
+            // Never collect the command result. The witness must adopt the
+            // exited CLI and reap it after this writer dies.
+            loop {
+                std::thread::park()
+            }
+        }
         child.wait()?;
         return Err("CLI exited before writer interruption".into());
     }

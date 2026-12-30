@@ -12,6 +12,8 @@ Tomograph records what changes when you fork a running Virtax machine. Follow a 
 
 **What if the supervisor dies first?** [Replay four blocked takeovers](docs/runs/siblings/identity/#when-the-writer-outlives-its-supervisor) while the original writers still held the lock, before and after their Virtax commands. Then [watch what happens when only the command survives](docs/runs/siblings/identity/#when-only-the-virtax-command-survives).
 
+**What if the VM changes but the writer never reads the result?** [Replay both lost results](docs/runs/siblings/identity/#when-the-writer-never-reads-the-result) with `python3 scripts/reply_review.py --timeline`. Each replacement checked the original VM again before advancing.
+
 **Which sibling used the CPU?** [Replay two live trials](docs/runs/siblings/). A quiet sibling used 30 ms while the shared cgroup accumulated 95 ms. The budget evaluator refused to charge the sibling for the group.
 
 **Try to fool the verifier.** [Download the offline receipt challenge](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/multifile/twice/challenge.html) and open it in a browser. Change both VM IDs on receipt 23, then reset the timestamp. Both edits fail for different reasons. [Run the checks yourself](docs/runs/multifile/twice/#challenge-a-receipt) with Python and the recorded evidence.

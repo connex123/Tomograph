@@ -149,3 +149,31 @@ Each column uses its own monotonic clock origin. In this profile the first two w
 Run `python3 scripts/cli_review.py` to verify the pinned recording, event order, fresh provider checks and nested lifecycle. The [local fixture](../../../../infra/test_sibling_epoch.py) also checks that a CLI error after mutation and a placement change after success both stop advancement without a retry.
 
 The [live drill](../../../../infra/#when-the-virtax-command-survives-both-parents) exercises cooperating processes on one Linux host with the outer lab lock intact. The CLI inherits the run directory lock across exec. The stop occurs after process launch, with no observation of when the provider accepted the request. This leaves request counts, lost replies after acceptance and host failure unverified.
+
+## When the writer never reads the result
+
+What should a replacement do if the VM changed but the previous writer never learned whether its command succeeded? In this [Virtax 0.1.21 recording](reply.json), the replacement read the original intent and checked the same machine again before advancing.
+
+Replay the verified timeline from the repository root with no AWS access.
+
+```sh
+python3 scripts/reply_review.py --timeline
+```
+
+| Event | Hibernate | Wake |
+| --- | ---: | ---: |
+| Witness observed CLI exit with status unread | 73.987 ms | 704.494 ms |
+| Separate provider reads confirmed the new phase | 214.765 ms | 748.008 ms |
+| Writer died after its supervisor | 216.103 ms | 751.459 ms |
+| Witness collected CLI exit status 0 | 216.114 ms | 751.473 ms |
+| Replacement independently confirmed the phase | 268.026 ms | 805.816 ms |
+
+Both columns measure elapsed time from the first supervisor launch on one Linux host. The final writer reported recovery at 1276.147 ms. It rejected the stale sample and duplicate receipt. A completed nine ordered updates across the lifecycle. Automatic CPU enforcement remained disabled.
+
+### How the result stayed unread
+
+The writer saved an intent, launched the real CLI with its output discarded and parked before waiting. The witness used a Linux process handle to detect termination and checked that the exited child still belonged to the writer. It verified B's identity, placement and phase with separate Virtax commands. It then killed the supervisor and writer, adopted the exited CLI and collected its status. The replacement received neither the witness observation nor the exit status. It had to confirm the expected state from Virtax before reserving the next step.
+
+The [local controls](../../../../infra/test_sibling_epoch.py) count CLI calls. A simulated exit code of 42 after mutation allowed recovery with one hibernate and one wake. A successful exit without a state change stopped the run. A migration between the witness check and the replacement check also stopped it.
+
+The [live drill](../../../../infra/#lost-command-results) withheld the CLI result from the controller. It did not drop network packets or independently count provider requests. The outer witness and lab lock survived. This experiment cannot establish exactly-once execution by the provider.

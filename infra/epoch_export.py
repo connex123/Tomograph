@@ -42,7 +42,12 @@ def export(profile):
                   journal=dict(generation=generation, high=high, receipts=receipts), verdict=read("verdict.json"))
     analyze(report)
     name = "epoch.json"
-    if profile == "cli_loss.py":
+    if profile == "reply_loss.py":
+        import reply_review
+        name = "reply.json"
+        report = dict(schema="tomo.reply.v1", epoch=report, supervisors=read("lifetimes.json"))
+        reply_review.analyze(report)
+    elif profile == "cli_loss.py":
         import cli_review
         name = "cli.json"
         report = dict(schema="tomo.cli.v1", epoch=report, supervisors=read("lifetimes.json"))
@@ -62,6 +67,6 @@ def export(profile):
 
 
 if __name__ == "__main__":
-    profiles = ("epoch_supervisor.py", "supervisor_loss.py", "orphan_writer.py", "cli_loss.py")
+    profiles = ("epoch_supervisor.py", "supervisor_loss.py", "orphan_writer.py", "cli_loss.py", "reply_loss.py")
     require(len(sys.argv) == 1 or (len(sys.argv) == 2 and sys.argv[1] in profiles), "unknown profile")
     export(sys.argv[1] if len(sys.argv) == 2 else profiles[0])

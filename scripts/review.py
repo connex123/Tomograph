@@ -32,6 +32,7 @@ import epoch_review
 import supervisor_review
 import orphan_review
 import cli_review
+import reply_review
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -86,6 +87,7 @@ def review(case, batch):
                               supervisor=supervisor_review.published(),
                               orphan=orphan_review.published(),
                               cli=cli_review.published(),
+                              reply=reply_review.published(),
                               ledger_active=multifile_active.published(ledger),
                               ledger_driver=multifile_driver.published(ledger),
                               ledger_twice=multifile_driver.published(ledger, twice=True),
@@ -172,6 +174,9 @@ def render(report):
     cli = recorded["cli"]
     lines.append(f"  Surviving Virtax commands   {cli['blocked']} takeovers blocked after both parents died"
                  f"   |   {cli['completed']} commands completed and reconciled")
+    reply = recorded["reply"]
+    lines.append(f"  Lost CLI results   {reply['lost']} withheld from writers"
+                 f"   |   {reply['confirmed']} VM transitions independently reconfirmed")
     fork = recorded["repository"]
     lines.extend([
         "",

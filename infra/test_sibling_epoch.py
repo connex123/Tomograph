@@ -26,6 +26,9 @@ if action == "get":
     if Path("different-worker").exists():
         data["on"] = "other"
     print(json.dumps(data))
+    # The witness sees a settled machine. The next read sees migration.
+    if state == "hibernated" and Path("drift-after-witness").exists():
+        Path("migration").touch()
 elif action == "wait":
     assert args == [state]
 else:
@@ -44,6 +47,8 @@ else:
             sys.exit("unlocked dispatch")
         finally:
             os.close(lease)
+    if action == "hibernate" and Path("no-effect").exists():
+        sys.exit(0)
     Path("phase").write_text(after)
     if action == "hibernate" and Path("fault").exists():
         fault = Path("fault").read_text()
@@ -261,3 +266,50 @@ class Controller(unittest.TestCase):
 
     def test_cli_success_with_migration_does_not_advance(self):
         self.refuse_cli("moving", ["get", "hibernate", "wait", "get"])
+
+    def recover_reply(self, first_status):
+        self.assertEqual(self.launch("reply_loss.py"), 0)
+        self.assertNotEqual(self.launch("reply_loss.py"), 0)
+        parents = json.loads((self.work/"lifetimes.json").read_bytes())
+        writers = json.loads((self.work/"supervisor.json").read_bytes())["writers"]
+        self.assertEqual([p["status"] for p in parents], [-9, -9, 0])
+        self.assertEqual([w["status"] for w in writers], [-9, -9, 0])
+        self.assertIsNone(parents[-1]["cli"])
+        for i, phase in enumerate(("hibernated", "running")):
+            parent, writer, replacement = parents[i], writers[i], parents[i+1]
+            cli = parent["cli"]
+            self.assertEqual(cli["status"], first_status if i == 0 else 0)
+            observed, confirmed = cli["observed"], replacement["confirmed"]
+            self.assertEqual(observed["phase"], phase)
+            self.assertEqual(confirmed["phase"], phase)
+            times = [writer["marker_ns"], cli["done_ns"], observed["start_ns"], observed["end_ns"],
+                     parent["exit_ns"], writer["exit_ns"], cli["reaped_ns"], replacement["launch_ns"],
+                     confirmed["start_ns"], confirmed["end_ns"], writers[i+1]["launch_ns"]]
+            self.assertEqual(times, sorted(set(times)))
+        self.assertEqual((self.work/"calls").read_text().splitlines(),
+                         ["get", "hibernate", "wait", "get", "wait", "get", "wait", "get", "get",
+                          "wake", "wait", "get", "wait", "get", "wait", "get", "get"])
+
+    def test_reply_lost_after_success(self):
+        self.recover_reply(0)
+
+    def test_reply_lost_after_error_with_effect(self):
+        (self.work/"fault").write_text("cli-error")
+        self.recover_reply(42)
+
+    def refuse_reply(self, fault, state, expected):
+        (self.work/fault).touch()
+        self.assertNotEqual(self.launch("reply_loss.py"), 0)
+        self.assertNotEqual(self.launch("reply_loss.py"), 0)
+        self.assertEqual((self.work/"calls").read_text().splitlines(), expected)
+        self.assertEqual((self.work/"phase").read_text(), state)
+        self.assertTrue((self.work/"hibernate.intent").exists())
+        for name in ("wake.reserved", "wake.intent", "lifetimes.json", "supervisor.json"):
+            self.assertFalse((self.work/name).exists())
+
+    def test_reply_success_without_effect_cannot_advance(self):
+        self.refuse_reply("no-effect", "running", ["get", "hibernate", "wait"])
+
+    def test_reply_replacement_cannot_reuse_witness_observation(self):
+        self.refuse_reply("drift-after-witness", "hibernated",
+                          ["get", "hibernate", "wait", "get", "wait", "get"])

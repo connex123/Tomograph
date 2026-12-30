@@ -7,22 +7,27 @@ epoch=off
 supervisor=epoch_supervisor.py
 accounting=off
 probe=sibling_probe.py
-if [[ $# == 2 && ( $2 == --accounting || $2 == --identity || $2 == --epoch-crash || $2 == --supervisor-loss || $2 == --orphan-writer || $2 == --cli-loss ) ]]; then
-  if [[ $2 != --accounting ]]; then probe=identity_probe.py; fi
-  if [[ $2 == --epoch-crash || $2 == --supervisor-loss || $2 == --orphan-writer || $2 == --cli-loss ]]; then
-    if [[ $2 == --cli-loss ]]; then supervisor=cli_loss.py; fi
-    if [[ $2 == --orphan-writer ]]; then supervisor=orphan_writer.py; fi
-    if [[ $2 == --supervisor-loss ]]; then supervisor=supervisor_loss.py; fi
-    epoch=on
+if [[ $# == 2 ]]; then
+  case "$2" in
+    --accounting) accounting=on ;;
+    --identity) accounting=on; probe=identity_probe.py ;;
+    --epoch-crash) epoch=on ;;
+    --supervisor-loss) epoch=on; supervisor=supervisor_loss.py ;;
+    --orphan-writer) epoch=on; supervisor=orphan_writer.py ;;
+    --cli-loss) epoch=on; supervisor=cli_loss.py ;;
+    --reply-loss) epoch=on; supervisor=reply_loss.py ;;
+  esac
+  if [[ $epoch == on ]]; then
+    accounting=on
+    probe=identity_probe.py
     writer="$probe_dir/../target/debug/examples/epoch_worker"
     [[ -x "$writer" ]]
     export TOMO_IDENTITY_PROBE="$probe_dir/identity_probe.py"
   fi
-  accounting=on
-  set -- "$1"
+  if [[ $accounting == on ]]; then set -- "$1"; fi
 fi
 if [ "$#" != 1 ] || [ "$1" != "--live-disposable" ]; then
-  echo "Usage: live-smoke.sh --live-disposable [--accounting|--identity|--epoch-crash|--supervisor-loss|--orphan-writer|--cli-loss] (exclusive empty lab only)" >&2
+  echo "Usage: live-smoke.sh --live-disposable [--accounting|--identity|--epoch-crash|--supervisor-loss|--orphan-writer|--cli-loss|--reply-loss] (exclusive empty lab only)" >&2
   exit 2
 fi
 : "${VIRTAX_API:?set the dedicated lab endpoint}"

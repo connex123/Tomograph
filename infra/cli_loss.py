@@ -71,4 +71,4 @@ if __name__ == "__main__":
     if len(sys.argv) == 2:
         campaign(executable, __file__, interrupt)
     else:
-        sys.exit(supervisor(executable, sys.argv[2], cli=True))
+        sys.exit(supervisor(executable, sys.argv[2], cli="1"))

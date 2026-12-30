@@ -102,3 +102,16 @@ bash infra/live-smoke.sh --live-disposable --cli-loss
 Only this profile spawns the mutating `vx` command directly. The witness enforces a 100 second deadline after resume. It observes a stopped child of the writer, kills the supervisor and writer, then verifies adoption of the CLI before attempting takeover. The contender must exit busy. The witness resumes and reaps the CLI before launching the next supervisor.
 
 If the CLI exits early, times out or returns an error, treat the operation as unresolved. Keep the private directory, check for a surviving or stopped command, and reconcile the exact VM under the lab lock before any cleanup. A failed CLI can still have changed the VM. Never repeat the operation based on its exit status. Only export `cli.json` after the complete lifecycle and inventory checks.
+
+### Lost command results
+
+Use the [dedicated empty lab](#when-the-virtax-command-survives-both-parents), Linux pidfds and child subreaper support.
+
+```sh
+cargo build --locked -p tomo-controller --example epoch_worker
+bash infra/live-smoke.sh --live-disposable --reply-loss
+```
+
+The writer parks after launching the mutating CLI. The witness polls the process handle without collecting its exit status. It requires an exited, unreaped child of the original writer, checks the pinned target and observes the requested phase through separate read-only commands. Only after both parents die can the witness reap the CLI. The next supervisor receives no exit status or observation. It must query the provider again before starting a new writer.
+
+Treat an interrupted run as unresolved. Preserve the private run directory and reconcile the exact VM and inventories under the lab lock before cleanup. Never retry based on a missing reply. Publish only `reply.json` from a complete run.
