@@ -1,7 +1,9 @@
 """Exercise the operator audit with real child processes and private fixture journals."""
 from copy import deepcopy
 import json
+from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +13,25 @@ import test_multifile_live_review as live
 
 
 class PublishedGate(unittest.TestCase):
+    def test_same_files_cannot_authorize_a_different_fork(self):
+        original = gate.read(op.ROOT, "complete.json")["rows"]
+        control = gate.read(op.ROOT/"gate", "gate.json")["bundle"]["rows"]
+        scanner = gate.read(op.ROOT/"gate", "plan.json")["workload"]["scanner_sha256"]
+        local = op.case.run()
+        first, second = [op.admit(rows, "complete", scanner, local) for rows in (original, control)]
+        for side in op.SIDES:
+            self.assertEqual(first[side], second[side])
+        self.assertNotEqual(first["handoff_sha256"], second["handoff_sha256"])
+        for rows, stale in ((original, second), (control, first)):
+            with self.subTest(stale=stale["handoff_sha256"]), TemporaryDirectory() as directory:
+                job = Path(directory)
+                with patch.object(op.repo.live, "execute") as execute:
+                    with self.assertRaisesRegex(RuntimeError, "grading handoff changed"):
+                        op.dispatch_grade(None, None, None, None, job, dict(rows=rows, request=stale),
+                                          "complete", scanner, local)
+                    execute.assert_not_called()
+                self.assertEqual(list(job.iterdir()), [])
+
     def test_control_matches_independent_run(self):
         result = gate.published()
         self.assertEqual(result["pair"]["results"], op.published()["pairs"][0]["results"])
