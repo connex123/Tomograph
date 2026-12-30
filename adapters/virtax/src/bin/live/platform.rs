@@ -13,6 +13,7 @@ use tokio::time::timeout;
 use virtax::{Api, ApiKey, Arrival, Block, Bytes, Client, DiskState, Phase, PointState, Size};
 
 pub use tomo_inventory::BUILD;
+use tomo_inventory::placement::settled;
 // BusyBox 1.37, Linux amd64 OCI manifest. Verify with scripts/verify_image.py.
 pub const IMAGE: &str = "docker.io/library/busybox@sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a";
 pub const GRADE_IMAGE: &str = "docker.io/library/python@sha256:139b4d7d7a59d354cc889099e972f4b3e1652b71ee03209024e74c76660d8ac7";
@@ -522,7 +523,8 @@ fn grade_copy_ready(
 }
 
 pub(super) fn single_boot_vm_matches(vm: &virtax::Machine, role: &str, token: &str) -> bool {
-    vm.from.is_none()
+    settled(vm)
+        && vm.from.is_none()
         && vm.name == format!("tomo-{role}")
         && vm.labels.len() == 2
         && vm.phase == Phase::Running
@@ -1860,8 +1862,7 @@ impl Lab {
             || live.phase != Phase::Running
             || live.wanted != Phase::Running
             || live.on.is_none()
-            || live.moving.is_some()
-            || live.arriving.is_some()
+            || !settled(&live)
             || live.called_off.is_some()
         {
             return Err("branch ownership, boot or phase changed".into());
@@ -2219,6 +2220,8 @@ impl Lab {
             return Err("grading VM identity or isolation mismatch".into());
         }
         if live.id != machine.id
+            || !settled(&live)
+            || live.phase != Phase::Running
             || live.shape.nets().next().is_some()
             || live.shape.blocks().count() != 1
             || !live
@@ -2252,6 +2255,8 @@ impl Lab {
         );
         for (role, id, disk, m) in [("a", &left, a, ma?), ("b", &right, b, mb?)] {
             if m.id.as_str() != id
+                || !settled(&m)
+                || m.phase != Phase::Running
                 || m.shape.devices.len() != 1
                 || !m
                     .shape
@@ -2597,11 +2602,7 @@ impl Lab {
             self.client.machine(prior.id.as_str()).get(),
         )
         .await?;
-        if !prior.confirms(&live, &self.token)
-            || live.phase != Phase::Running
-            || live.wanted != Phase::Running
-            || live.on.is_none()
-        {
+        if !prior.confirms(&live, &self.token) || !settled(&live) || live.phase != Phase::Running {
             return Err("first inspector no longer running with original disks".into());
         }
         Ok(())
@@ -2689,8 +2690,7 @@ impl Lab {
             self.client.machine(&machine.id).until(Phase::Running),
         )
         .await?;
-        if !owned.confirms(&live, &self.token) || live.wanted != Phase::Running || live.on.is_none()
-        {
+        if !owned.confirms(&live, &self.token) || !settled(&live) || live.phase != Phase::Running {
             return Err("inspector ownership or block mismatch".into());
         }
         details["nics"] = json!(0);
@@ -3118,6 +3118,7 @@ impl Lab {
         let handle = self.client.machine(id);
         let now = sdk("inspect machine", handle.get()).await?;
         if !owned.confirms(&now, &self.token)
+            || !settled(&now)
             || !owned.seeded_phase(now.phase, now.wanted, now.on.is_some(), Phase::Running)
         {
             return Err("machine identity or boot receipt changed".into());
@@ -3144,8 +3145,13 @@ impl Lab {
         {
             return Err("confirmed stop changed before removal".into());
         }
-        if now.phase != Phase::Stopped || now.wanted != Phase::Stopped {
+        let stopped = if now.phase != Phase::Stopped {
             self.record("intent", "stop", json!({"machine":id}))?;
+            // A journal commit can stall. A changed target leaves an unresolved
+            // intent for reconciliation, even if the ID and boot disk match.
+            if sdk("recheck stop target", handle.get()).await? != now {
+                return Err("machine changed before stop".into());
+            }
             #[cfg(feature = "fault-drills")]
             if matches!(policy, StopPolicy::DisconnectStop) {
                 super::transport_fault::disconnect_stop(id).await?;
@@ -3153,10 +3159,10 @@ impl Lab {
                 // acknowledging the command or sending another stop.
                 for _ in 0..120 {
                     let m = sdk("observe stop", handle.get()).await?;
-                    if !owned.confirms(&m, &self.token) {
+                    if !owned.confirms(&m, &self.token) || m.made != now.made {
                         return Err("stop identity changed".into());
                     }
-                    if m.phase == Phase::Stopped && m.wanted == Phase::Stopped && m.on.is_none() {
+                    if m.phase == Phase::Stopped && settled(&m) {
                         return Ok(());
                     }
                     tokio::time::sleep(Duration::from_millis(250)).await;
@@ -3164,14 +3170,15 @@ impl Lab {
                 return Err("stop did not converge".into());
             }
             let arrival = sdk("stop", handle.stop().force().wait()).await?;
-            if !matches!(arrival, Arrival::Arrived(ref m)
-                if owned.confirms(m, &self.token)
-                    && m.phase == Phase::Stopped
-                    && m.wanted == Phase::Stopped
-                    && (!require_running || m.on.is_none())
-                    && owned.seeded_phase(m.phase, m.wanted, m.on.is_some(), Phase::Stopped))
-            {
+            let Arrival::Arrived(m) = arrival else {
                 return Err("stop unconfirmed".into());
+            };
+            if !owned.confirms(&m, &self.token)
+                || !settled(&m)
+                || m.phase != Phase::Stopped
+                || m.made != now.made
+            {
+                return Err("stop identity or placement changed".into());
             }
             if matches!(policy, StopPolicy::Drill(at) if self.trace.len() == at) {
                 return super::unsealed::kill();
@@ -3180,10 +3187,17 @@ impl Lab {
             if matches!(policy, StopPolicy::Drill(at) if self.trace.len() == at) {
                 return super::unsealed::kill();
             }
-        } else if !require_stopped && !matches!(policy, StopPolicy::Normal) {
-            return Err("drill guest stopped prematurely".into());
-        }
+            m
+        } else {
+            if !require_stopped && !matches!(policy, StopPolicy::Normal) {
+                return Err("drill guest stopped prematurely".into());
+            }
+            now
+        };
         self.record("intent", "remove_machine", json!({"machine":id}))?;
+        if sdk("recheck removal target", handle.get()).await? != stopped {
+            return Err("stopped machine changed before removal".into());
+        }
         #[cfg(feature = "fault-drills")]
         if matches!(
             policy,

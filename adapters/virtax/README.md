@@ -14,6 +14,22 @@ The tests require no cluster. For an authorized live inventory, inject VIRTAX_AP
 
 The reader checks the control version and lists machines, disks, networks and Points twice within one 30-second budget. It reports a stable ID-sorted view with dependency IDs, phase or storage state where applicable, build and rules. Changed reads, duplicate IDs or mixed builds fail. Two identical observations cannot establish that every resource is visible, that the view is atomic or that a resource belongs to this controller. This report must never authorize deletion or adoption. Verify cluster identity, release compatibility, label round-trip, permission scope and inventory visibility in G0 before wiring a trusted provider into recovery.
 
+## Check worker placement
+
+Both inventory modes compare complete decoded SDK records keyed by resource ID. Changes to a machine's worker, creation time or desired phase now fail even if the printed JSON would have stayed identical. Only the existing resource projection is printed by default. A stable inventory can still include machines in transition.
+
+For a stricter check on a cluster with assigned machines, grant the read-only identity access to list nodes as well. From this directory on the designated host, with the same explicit HTTPS configuration, run
+
+```sh
+cargo run --locked --features virtax-021 -- --read-only --placement
+```
+
+The reader checks machine placement, reads cluster nodes once, then repeats the inventory within the original 30-second deadline. Actual and desired phases must match. Running and paused machines require a worker. Stopped and hibernated machines require no worker. Active movement, arrival, waiting, hold or graceful shutdown fields block the check. A historical cancellation alone does not.
+
+At least one worker must be assigned. Each assigned name must resolve uniquely to a live, serving worker with no hold, the expected build and support for the active rules. Exclusion from new placements does not disqualify an existing assignment. The `tomo.inventory.placement.v1` report adds counts and explicit limits on what was verified. The extra comparison fields and worker names stay in memory. The resource IDs in the report are still private.
+
+This is a sampled control-plane check. A worker can change between reads and return to the same state. Machine creation time does not identify a host process. The check cannot authorize CPU attribution, automated intervention, adoption or deletion.
+
 ## Runtime selection
 
 The default target remains Virtax 0.1.20 (d9ad17fef3331ffd, rules 9). For 0.1.21 (8c7846ee18fee6db, rules 10) append `--features virtax-021` to Cargo build commands and insert it before the argument separator on Cargo run. The SDK is 0.1.21 for both targets. Historical 0.1.15 recordings retain their original SDK metadata.
@@ -41,6 +57,8 @@ flock -n "$LAB_ROOT/native.lock" "$LIVE" --live-disposable 17 >report.json
 ```
 
 Use a batch of 2 to 10,000. The parent computes a pending sum and keeps a random challenge in its running process. Two children restore from the same Point. A double-counts the retry, B deduplicates it. A third copy boots from disk alone. A late restore checks the original Point again after the writes. The host validates twelve observations, including the final states of the parent, A and B. Each command uses a separate nonterminal stream. Only a successful run with two empty inventory reads after cleanup emits a report.
+
+The disposable driver checks settled placement at launch, pair restoration, inspector readiness and cleanup. After recording a stop or machine removal intent it fetches the machine again and compares the complete SDK record before submitting the operation. A failed read or mismatch leaves an unresolved intent. Preserve the journal for reconciliation. The final read cannot prevent an external change before the request reaches Virtax.
 
 Treat a nonzero exit or a missing report as inconclusive. Keep the entire run directory private, including `lab.jsonl`, `native.sqlite` and any SQLite sidecars. Each new run uses a random token. The driver commits a command and dispatch marker before calling Virtax, then records the returned resource identity. The JSONL file mirrors the SQLite events. A crash between writes can leave a mismatch. The driver refuses recovery on that evidence and blocks dependent cleanup while a dispatch remains unresolved. Finish older runs with their original binary. Reconcile uncertain outcomes against the actual inventory before retrying. Never authorize cleanup by name or inherited label. The driver attempts cleanup of known IDs after experiment errors only when all mutations have receipts. It stops cleanup at the first unconfirmed removal and preserves the remaining dependencies for reconciliation. A process crash or an uncertain remote mutation can leave resources behind. Only the specific parent and fork checkpoints below support automatic recovery.
 

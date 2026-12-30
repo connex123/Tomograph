@@ -1,6 +1,8 @@
 //! Each adapter binary accepts exactly one homogeneous Virtax runtime. The
 //! runtime feature is independent of the version of the Rust transport SDK.
 use serde_json::Value;
+pub mod placement;
+pub mod workers;
 
 #[cfg(not(feature = "virtax-021"))]
 const TARGET: (&str, u32) = ("d9ad17fef3331ffd", 9);

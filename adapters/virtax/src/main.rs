@@ -1,6 +1,11 @@
 //! P01. Read-only SDK probe. No mutation, automatic sign-in, or cluster discovery.
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, env, process::ExitCode, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env,
+    process::ExitCode,
+    time::Duration,
+};
 use virtax::{Api, ApiKey, Client, DiskState, PointState};
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -14,13 +19,28 @@ fn insert(rows: &mut Records, id: String, record: Value) -> Result<()> {
     Ok(())
 }
 
-async fn collect(client: &Client) -> Result<Value> {
+// Compare complete SDK resources privately, including fields omitted from JSON.
+#[derive(PartialEq, Eq)]
+enum Resource {
+    Machine(Box<virtax::Machine>),
+    Disk(Box<virtax::Disk>),
+    Network(Box<virtax::Network>),
+    Point(Box<virtax::Point>),
+}
+
+struct Snapshot<T> {
+    private: BTreeMap<String, T>,
+    report: Value,
+}
+
+async fn collect(client: &Client) -> Result<Snapshot<Resource>> {
     let version = client
         .version()
         .await
         .map_err(|_| "cluster version unavailable")?;
     tomo_inventory::require_runtime(&version)?;
     let mut rows = Records::new();
+    let mut private = BTreeMap::new();
     for m in client
         .machines()
         .list()
@@ -34,6 +54,7 @@ async fn collect(client: &Client) -> Result<Value> {
             m.id.to_string(),
             json!({"kind":"machine","phase":m.phase.to_string(),"disks":disks,"networks":networks}),
         )?;
+        private.insert(m.id.to_string(), Resource::Machine(Box::new(m)));
     }
     for d in client
         .disks()
@@ -51,6 +72,7 @@ async fn collect(client: &Client) -> Result<Value> {
             d.id.to_string(),
             json!({"kind":"disk","state":state}),
         )?;
+        private.insert(d.id.to_string(), Resource::Disk(Box::new(d)));
     }
     for n in client
         .networks()
@@ -59,6 +81,7 @@ async fn collect(client: &Client) -> Result<Value> {
         .map_err(|_| "network inventory unavailable")?
     {
         insert(&mut rows, n.id.to_string(), json!({"kind":"network"}))?;
+        private.insert(n.id.to_string(), Resource::Network(Box::new(n)));
     }
     for p in client
         .points()
@@ -77,20 +100,37 @@ async fn collect(client: &Client) -> Result<Value> {
             p.id.to_string(),
             json!({"kind":"point","state":state,"source":p.of.to_string(),"frozen_disks":disks}),
         )?;
+        private.insert(p.id.to_string(), Resource::Point(Box::new(p)));
     }
-    Ok(
-        json!({"schema":"tomo.inventory.v1","sdk":tomo_inventory::SDK,"build":version.build,"rules":version.rules,"resources":rows,"atomic":false,"ownership_verified":false}),
-    )
+    Ok(Snapshot {
+        private,
+        report: json!({"schema":"tomo.inventory.v1","sdk":tomo_inventory::SDK,"build":version.build,"rules":version.rules,"resources":rows,"atomic":false,"ownership_verified":false}),
+    })
 }
 
-fn stable(first: Value, second: Value) -> Result<Value> {
-    if first != second {
+fn stable<T: Eq>(first: Snapshot<T>, second: Snapshot<T>) -> Result<Value> {
+    if first.private != second.private || first.report != second.report {
         return Err("inventory changed between reads");
     }
-    Ok(first)
+    Ok(first.report)
 }
 
-async fn probe() -> Result<Value> {
+fn assignments(snapshot: &Snapshot<Resource>) -> Result<BTreeSet<String>> {
+    let mut assigned = BTreeSet::new();
+    for record in snapshot.private.values() {
+        if let Resource::Machine(m) = record {
+            if !tomo_inventory::placement::settled(m) {
+                return Err("machine placement unsettled");
+            }
+            if let Some(name) = &m.on {
+                assigned.insert(name.to_string());
+            }
+        }
+    }
+    Ok(assigned)
+}
+
+async fn probe(placement: bool) -> Result<Value> {
     let endpoint = env::var("VIRTAX_API").map_err(|_| "VIRTAX_API required")?;
     if !endpoint.starts_with("https://") {
         return Err("explicit HTTPS endpoint required");
@@ -103,19 +143,59 @@ async fn probe() -> Result<Value> {
     let client = Client::connect(&api, key)
         .await
         .map_err(|_| "connection failed")?;
-    stable(collect(&client).await?, collect(&client).await?)
+    let first = collect(&client).await?;
+    if !placement {
+        return stable(first, collect(&client).await?);
+    }
+    let assigned = assignments(&first)?;
+    verify_placement(
+        first,
+        &assigned,
+        async {
+            let nodes = client
+                .nodes()
+                .await
+                .map_err(|_| "worker inventory unavailable")?;
+            tomo_inventory::workers::verify(&nodes, &assigned)
+        },
+        collect(&client),
+    )
+    .await
+}
+
+// Neither the second read nor report construction may run before the worker
+// check succeeds. All three stages share the outer deadline.
+async fn verify_placement<T: Eq>(
+    first: Snapshot<T>,
+    assigned: &BTreeSet<String>,
+    verify: impl Future<Output = Result<()>>,
+    second: impl Future<Output = Result<Snapshot<T>>>,
+) -> Result<Value> {
+    if assigned.is_empty() {
+        return Err("no assigned workers to verify");
+    }
+    verify.await?;
+    let mut report = stable(first, second.await?)?;
+    report["schema"] = json!("tomo.inventory.placement.v1");
+    report["placement"] = json!({
+        "workers_checked": assigned.len(), "machine_reads": 2, "worker_reads": 1,
+        "process_binding_verified":false, "automatic_enforcement":false
+    });
+    Ok(report)
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    if !env::args_os()
-        .skip(1)
-        .eq([std::ffi::OsString::from("--read-only")])
-    {
-        eprintln!("Usage: tomo-inventory --read-only");
-        return ExitCode::FAILURE;
-    }
-    match tokio::time::timeout(Duration::from_secs(30), probe())
+    let mut args = env::args_os().skip(1);
+    let placement = match (args.next(), args.next(), args.next()) {
+        (Some(mode), None, None) if mode == "--read-only" => false,
+        (Some(mode), Some(flag), None) if mode == "--read-only" && flag == "--placement" => true,
+        _ => {
+            eprintln!("Usage: tomo-inventory --read-only [--placement]");
+            return ExitCode::FAILURE;
+        }
+    };
+    match tokio::time::timeout(Duration::from_secs(30), probe(placement))
         .await
         .unwrap_or(Err("inventory deadline exceeded"))
     {
@@ -134,11 +214,94 @@ async fn main() -> ExitCode {
 mod tests {
     use super::*;
     #[test]
-    fn changed_observation_fails() {
-        let a = json!({"id":"a"});
-        assert!(stable(a.clone(), a.clone()).is_ok());
-        assert!(stable(a, json!({"id":"b"})).is_err());
+    fn private_change_rejects_identical_reports() {
+        let sample = |worker, made, wanted| Snapshot {
+            private: BTreeMap::from([("m".into(), (worker, made, wanted))]),
+            report: json!({"phase":"running"}),
+        };
+        let base = || sample("private-worker", 1, "running");
+        let output = stable(base(), base()).unwrap();
+        assert_eq!(output, json!({"phase":"running"}));
+        for altered in [
+            sample("other", 1, "running"),
+            sample("private-worker", 2, "running"),
+            sample("private-worker", 1, "stopped"),
+        ] {
+            assert_eq!(
+                stable(base(), altered),
+                Err("inventory changed between reads")
+            );
+        }
+        let mut changed = base();
+        changed.report["phase"] = json!("paused");
+        assert!(stable(base(), changed).is_err());
     }
+    #[tokio::test]
+    async fn worker_check_is_bracketed_and_private() {
+        let assigned = BTreeSet::from(["private-worker".to_owned()]);
+        let sample = |generation| Snapshot {
+            private: BTreeMap::from([("m".into(), ("private-worker", generation))]),
+            report: json!({"schema":"tomo.inventory.v1","atomic":false,"ownership_verified":false}),
+        };
+        let checked = std::cell::Cell::new(false);
+        let report = verify_placement(
+            sample(1),
+            &assigned,
+            async {
+                checked.set(true);
+                Ok(())
+            },
+            async {
+                assert!(checked.get());
+                Ok(sample(1))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report,
+            json!({
+                "schema":"tomo.inventory.placement.v1","atomic":false,"ownership_verified":false,
+                "placement":{"workers_checked":1,"worker_reads":1,"machine_reads":2,
+                "process_binding_verified":false,"automatic_enforcement":false}
+            })
+        );
+        assert!(
+            verify_placement(sample(1), &assigned, async { Ok(()) }, async {
+                Ok(sample(2))
+            })
+            .await
+            .is_err()
+        );
+        assert!(
+            verify_placement(
+                sample(1),
+                &assigned,
+                async { Err("worker failed") },
+                async { panic!("unexpected second read") }
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            verify_placement(
+                sample(1),
+                &BTreeSet::new(),
+                async { panic!("unexpected node request") },
+                async { panic!("unexpected second read") }
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            verify_placement(sample(1), &assigned, async { Ok(()) }, async {
+                Err("inventory unavailable")
+            })
+            .await
+            .is_err()
+        );
+    }
+
     #[test]
     fn ambiguous_identity_fails() {
         let mut records = Records::new();

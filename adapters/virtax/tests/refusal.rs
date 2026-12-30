@@ -4,6 +4,22 @@ use std::process::Command;
 fn no_implicit_connection_or_secret_echo() {
     for (args, endpoint, reason) in [
         (vec![], "https://example.invalid", "Usage"),
+        (vec!["--placement"], "https://example.invalid", "Usage"),
+        (
+            vec!["--read-only", "--placement", "extra"],
+            "https://example.invalid",
+            "Usage",
+        ),
+        (
+            vec!["--read-only", "--placement"],
+            "http://example.invalid",
+            "HTTPS",
+        ),
+        (
+            vec!["--read-only", "--placement"],
+            "https://example.invalid",
+            "invalid API key",
+        ),
         (vec!["--read-only"], "http://example.invalid", "HTTPS"),
         (
             vec!["--read-only"],
