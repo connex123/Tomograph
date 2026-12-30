@@ -1,0 +1,20 @@
+{
+  "schema": "tomo.lab.v1",
+  "pages": {
+    "repairs": {
+      "path": "docs/runs/multifile/repairs.html",
+      "bytes": 32600,
+      "sha256": "0e90298763b9d5fc2a62dbe285f04885fb1fde79d787b876e0b24a28a0902299"
+    },
+    "inspection": {
+      "path": "docs/runs/multifile/twice/inspect.html",
+      "bytes": 23370,
+      "sha256": "47e25fdafc46624716c0149f9dd8eb702fdb97be42a36ba39e8563e137e7e0b0"
+    },
+    "handoff": {
+      "path": "docs/runs/siblings/identity/handoff.html",
+      "bytes": 43640,
+      "sha256": "05e478cf9454874a2a9abfa900c730db85a5dc86229a369f9380c735986eff31"
+    }
+  }
+}

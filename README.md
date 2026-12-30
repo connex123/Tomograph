@@ -2,6 +2,10 @@
 
 Tomograph records what changes when you fork a running Virtax machine. Follow a retry bug from memory through two independent disk inspections to a clean grading VM.
 
+**[Download the offline evidence lab](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/lab.html)** · [Walkthrough and verification](docs/demo/#offline-evidence-lab)
+
+Save the file as `lab.html` and open it in a browser. Compare two tied repairs, challenge the inspectors, then try waking a VM twice. The three experiments use separate Virtax recordings and keep your selections as you switch. No server or cloud account is needed.
+
 **Why did two different patches score 6/8?** [Save the offline comparison](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/multifile/repairs.html) and open the HTML file. Turn on **Reader fix** to see the east balance change from 400¢ to 700¢. [Compare the failing cases and SQL](docs/runs/multifile/#compare-the-repairs-offline) across all four revisions.
 
 **Who woke machine B?** [Download the offline viewer](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/siblings/identity/handoff.html) and open the saved HTML file. Select **Duplicate wake** to see the delayed owner's last lookup turn into a second wake. Reset to inspect the recorded calls. [See the viewer and verification steps](docs/runs/siblings/identity/#inspect-the-handoff-visually).

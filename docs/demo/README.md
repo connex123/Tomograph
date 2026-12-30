@@ -1,5 +1,23 @@
 # Tomograph walkthrough
 
+## Offline evidence lab
+
+[Download lab.html](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/lab.html) and open the saved file in a browser with JavaScript and Web Crypto enabled. If the browser shows source text, use **Save link as** on the download link. The lab works offline. Each experiment uses a separate recording. Your choices persist as you switch experiments and reset when you reload.
+
+![The three experiments with a wrong-ledger balance selected](lab.png)
+
+| Experiment | Try this | What to look for |
+| --- | --- | --- |
+| [Repairs](../runs/multifile/) | Turn on **Reader fix** while **Writer fix** is on. | The east balance changes from 400¢ to 700¢ as the query excludes a west debit. |
+| [Inspection](../runs/multifile/twice/) | Compare **Writer only** with **Full repair** while **Both** scans are selected. | Both scans agree in either case. Only the approved file pair permits grading. |
+| [Handoff](../runs/siblings/identity/) | Select **Duplicate wake** and inspect the rejected event. | The delayed owner attempts another wake after ownership has changed. |
+
+The browser checks the [manifest](lab.manifest.json) and the length and SHA-256 of every embedded HTML page before opening any of them. **Manifest JSON** exports the same file for comparison. The checks catch changed bytes. They cannot authenticate a replacement verifier or prove what happened on the original host. The individual experiment links above include independent replay instructions. Browser challenges never start a VM.
+
+From a trusted checkout, run `python3 scripts/package_lab.py --check` to regenerate the three pages in memory, compare them with the standalone copies, and check the complete bundle and manifest byte for byte. Run `python3 scripts/package_lab.py` to publish local changes after rebuilding any stale standalone pages. The bundle has no build timestamp or machine-specific paths.
+
+With Playwright and Chromium installed, run `python3 scripts/check_lab_browser.py` to exercise the controls, preserve state across switches, compare the manifest download, and reject altered inputs. The browser test serves local bytes in an offline secure context. If local file navigation is disabled, serve the demo directory with `python3 -m http.server 8000 --bind 127.0.0.1 --directory docs/demo` and open [the local lab](http://127.0.0.1:8000/lab.html).
+
 ## Two interrupted inspections
 
 [Download the inspection replay](https://github.com/connex123/Tomograph/raw/refs/heads/main/docs/demo/inspection.html) and open it locally. Select each fork, compare the two scans, then switch to **Grade**. Use the journal controls to inspect any of the 306 events offline. The browser displays recorded results. To independently verify them, follow the [replay instructions](../runs/branch-grade/inspection.md#replay-the-result), then run `python3 scripts/inspection_replay.py` from the repository root to rebuild the page.
