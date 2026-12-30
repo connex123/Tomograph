@@ -42,4 +42,8 @@ python3 -I -S -B scripts/independent_review.py "$EVIDENCE" \
   --summary docs/runs/e1/balanced/summary.json
 ```
 
-The second verifier compares both digests and every published workflow measurement and count. For a public example using the same verifier with downloadable journals, see the [two-block recording](../matched/#independent-python-check).
+### In-place replay result
+
+The [standalone verifier at dc91af7](https://github.com/connex123/Tomograph/blob/dc91af7ef4191e428628f43508f3498c84668d88/scripts/independent_review.py) passed the command above on the original lab host after the host restarted. The operator checked the downloaded verifier and summary against their SHA-256 digests first. The verifier checked both recording and plan digests and matched every published workflow measurement and count. The remote command returned status only. The underlying journals stayed on the lab disk.
+
+This provides a second implementation of the calculations on the same evidence. An independent operator still needs a separate compatible host to establish reproducibility of a fresh run. For a public example using the same verifier with downloadable journals, see the [two-block recording](../matched/#independent-python-check).
