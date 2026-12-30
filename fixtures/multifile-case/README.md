@@ -69,3 +69,15 @@ python3 scripts/multifile_driver.py live-disposable "$OUT" "$PLAN" --binary "$DR
 ```
 
 The supervisor kills the original driver after removing the right VM. It then kills the first replacement after removing the left VM. Keep both stderr receipts in a trusted log. If the supervisor itself stops after printing a receipt, use only the latest digest with `--resume`. The `pending` digest can authorize the first recovery before its reservation. The `second` digest binds the earlier checkpoint and can authorize final cleanup before its reservation. After either reservation without a corresponding result, preserve all private evidence and investigate. Never delete a reservation to force a retry.
+
+### Live grading gate
+
+Use the same pinned driver, lab endpoint and trusted scanner setup as above in an empty disposable lab. Reserve a new private run directory with the freeze command.
+
+```sh
+OUT=$LAB/ledger-gate-01
+PLAN=$(python3 scripts/inspection_gate.py freeze "$OUT" --binary "$DRIVER" --scanner-pin "$SCANNER_SHA256")
+python3 scripts/inspection_gate.py live-disposable "$OUT" "$PLAN" --binary "$DRIVER" --scanner "$SCANNER" --root "$LAB"
+```
+
+Record the returned sha256 separately. Only plan.json and gate.json belong in the [public recording](../../docs/runs/multifile/gate/). This run has no resume mode. After interruption preserve started.json and the private journals, reconcile the lab and use a fresh directory for another run.

@@ -132,6 +132,10 @@ def capture(directory, root, binary, scanner, pin):
     return replay(directory, op.digest(dict(plan=pin, recording=op.digest(recording))))
 
 
+def published():
+    return replay(op.ROOT/"gate", "98b1952006e81932ce01f872c2daebead20b63350dca9540f647cb1018e4ec2a")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(required=True, dest="mode")

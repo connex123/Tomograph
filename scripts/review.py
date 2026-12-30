@@ -24,6 +24,7 @@ import multifile_active
 import multifile_driver
 import recovery_challenge
 import inspection_challenge
+import inspection_gate
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -70,6 +71,7 @@ def review(case, batch):
     ledger = review_multifile.published()
     return dict(schema="tomo.review.v1", live_run=False,
                 recorded=dict(multifile=ledger, ledger_drill=multifile_drill.published(ledger),
+                              ledger_gate=inspection_gate.published(),
                               ledger_active=multifile_active.published(ledger),
                               ledger_driver=multifile_driver.published(ledger),
                               ledger_twice=multifile_driver.published(ledger, twice=True),
@@ -113,6 +115,7 @@ def render(report):
         f"  The drills verified {history['events']:,} events and {history['replies']} public challenge replies.",
     ])
     ledger = recorded["multifile"]
+    gate = recorded["ledger_gate"]
     grades = {name: result for pair in ledger["pairs"] for name, result in pair["results"].items()}
     lines.extend(["", "Recorded two-file ledger   |   two inspections per fork and four clean VM grades",
                   "  " + "   |   ".join(f"{label} {grades[key]['passed']}/{ledger['cases']}"
@@ -128,7 +131,10 @@ def render(report):
                   f"  Driver loss   removal {recorded['ledger_driver']['pending']} confirmed by a new writer"
                   f" at event {recorded['ledger_driver']['receipt']}   |   no repeat dispatch",
                   f"  Two driver losses   {recorded['ledger_twice']['generations']} writers"
-                  "   |   both VM removals confirmed once   |   grades unchanged"])
+                  "   |   both VM removals confirmed once   |   grades unchanged",
+                  f"  Live grading gate   {gate['blocked']} blocked ({gate['agreeing_blocked']} agreeing pairs)"
+                  f"   |   {gate['blocked_launches']} driver launches on rejection"
+                  f"   |   control {gate['approved_launches']} driver, {gate['approved_boots']} VM boots"])
     fork = recorded["repository"]
     lines.extend([
         "",

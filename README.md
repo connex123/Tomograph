@@ -4,6 +4,8 @@ Tomograph records what changes when you fork a running Virtax machine. Follow a 
 
 **Can both inspectors agree on the wrong patch?** [Download the inspection challenge](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/multifile/twice/inspect.html) and open the saved file. Select **Writer only** and **Both**. The scans agree, but the reader still has the original bug. [Run the grading check](docs/runs/multifile/twice/#challenge-the-disk-inspections) on the recording or your own two files.
 
+**What actually launched?** In a [separate live Virtax run](docs/runs/multifile/gate/), the operator blocked all nine substitutions before writing a grading request or launching a driver. The unchanged control booted two grading VMs and reproduced the original 4/8 and repaired 8/8.
+
 **Try to fool the verifier.** [Download the offline receipt challenge](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/multifile/twice/challenge.html) and open it in a browser. Change both VM IDs on receipt 23, then reset the timestamp. Both edits fail for different reasons. [Run the checks yourself](docs/runs/multifile/twice/#challenge-a-receipt) with Python and the recorded evidence.
 
 **Which patch fixed the bug?** One change caught an exception but still accepted a seven-byte SQLite index. The full repair passed all eight cases. In the [comparison with equal grading](docs/runs/e1/matched/), each patch got its own fresh baseline and candidate graders. Sharing a prepared parent saved 31.3% elapsed time across two blocks on one host. Separate reviews also repeated inspections and controls.

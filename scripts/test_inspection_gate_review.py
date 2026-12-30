@@ -10,6 +10,15 @@ import review_multifile as op
 import test_multifile_live_review as live
 
 
+class PublishedGate(unittest.TestCase):
+    def test_control_matches_independent_run(self):
+        result = gate.published()
+        self.assertEqual(result["pair"]["results"], op.published()["pairs"][0]["results"])
+        self.assertEqual((result["blocked"], result["agreeing_blocked"], result["blocked_launches"]),
+                         (9, 3, 0))
+        self.assertEqual((result["approved_launches"], result["approved_boots"]), (1, 2))
+
+
 class InspectionGate(unittest.TestCase):
     def setUp(self):
         lab = self.lab = live.LivePair()
