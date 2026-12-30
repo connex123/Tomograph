@@ -29,3 +29,17 @@ The shared workflow finished first in all four comparisons. Its branches still e
 Clean grading took 0.731 seconds longer in the shared workflow. The savings came mainly from preparing fewer parents and repeating fewer inspection and cleanup steps. Separate reviews inspected the original child alongside each candidate. The shared workflow checked the original on its parent and inspected both candidates. Host CPU overlapped all phases and totaled 160.01 versus 106.54 seconds.
 
 The [collector](https://github.com/connex123/Tomograph/commit/028485dcf74c4b3df9893b527e94bfcea3063abb) used the [four-block schedule](../../../implementation/performance.md#balanced-matched-pilot) and the same driver and scanner hashes as the earlier matched pilot. Replay checked 28 journals covering 1,840 events, 688 operations and 104 VM launches. All 32 clean grades reproduced the expected scores of 6/8 for the original, 7/8 for the exception mask and 8/8 for the repair. Final inventory showed no machines, Points or disks.
+
+## Verification levels
+
+Anyone with Python 3.10 or newer can run `python3 -I -S -B scripts/e1_balanced_summary.py` from the repository root. The script checks the published file digest, experiment metadata, counts and measurement types before recalculating the totals. It uses only the Python standard library.
+
+An operator who holds the private recording can compare the public numbers with the sample series and journal histories in place. Set `EVIDENCE` to the directory containing the frozen plan, start record, eight intents and eight arm files.
+
+```sh
+python3 -I -S -B scripts/independent_review.py "$EVIDENCE" \
+  --pin 22141659506f68a7ace399b28f6aca74e33f993346bb091845d3854f6870db5e \
+  --summary docs/runs/e1/balanced/summary.json
+```
+
+The second verifier compares both digests and every published workflow measurement and count. For a public example using the same verifier with downloadable journals, see the [two-block recording](../matched/#independent-python-check).

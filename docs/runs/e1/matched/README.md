@@ -42,3 +42,17 @@ The [collector](https://github.com/connex123/Tomograph/commit/1a3e06620bdc8950ca
 ## Follow-up
 
 The separate workflow ran first only when the mask was graded first. The [four-block follow-up](../balanced/) tested the two missing combinations. This recording remains the original two-block result.
+
+## Independent Python check
+
+From a clean checkout with Python 3.10 or newer, run the following command. It works offline without building Tomograph or importing any collector code.
+
+```sh
+python3 -I -S -B scripts/independent_review.py
+```
+
+The [second implementation](../../../../scripts/independent_review.py) needs just the script, `plan.json` and the four `arm-*.json` files. If you copy them to one directory, run `python3 -I -S -B independent_review.py .` there. The script contains the published digest. Use a trusted copy of the script.
+
+Expect 14 distinct journals, 920 events and 16 clean grades. The verifier checks paired operations, disk copies, Point restores, inspection sources, candidate order, grade bindings, exact failed cases and cleanup. It recalculates elapsed time and aggregate host CPU from the sample series. The combined reductions round to 31.3% and 30.6% respectively.
+
+This check uses fixed regression expectations. The main verifier additionally reruns the SQLite fixture and checks the full native protocol. Both rely on recorded observations and neither authenticates the original host.

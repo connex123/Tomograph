@@ -47,6 +47,17 @@ Replay the two races offline with `python3 scripts/race_review.py --timeline`. T
 
 **After a reboot** the [six-pair comparison](docs/runs/e1/boot/) still favored reuse in both execution orders. Across two boots, elapsed time fell 67.3% and host CPU fell 62.5%. The same lab reproduced the repository repair on each boot. The timing breakdown separates parent setup from the rest of the repair.
 
+## Check the benchmark without a build
+
+Use Python 3.10 or newer. Both commands work offline with the standard library.
+
+```sh
+python3 -I -S -B scripts/independent_review.py
+python3 -I -S -B scripts/e1_balanced_summary.py
+```
+
+The first command reconstructs [16 clean grades and the two-block comparison](docs/runs/e1/matched/#independent-python-check) from public journals and host samples. The second checks the published [four-block summary](docs/runs/e1/balanced/#verification-levels). Its underlying journals remain private.
+
 ## Try the experiment offline
 
 On Linux with Rust and Python 3.10+, build once and choose a case. The first build may download locked dependencies. Review runs locally without AWS credentials or a Virtax host.
