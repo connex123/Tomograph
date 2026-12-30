@@ -4,11 +4,13 @@ set -eu
 umask 077
 probe_dir=$(cd "$(dirname "$0")" && pwd)
 epoch=off
+supervisor=epoch_supervisor.py
 accounting=off
 probe=sibling_probe.py
-if [[ $# == 2 && ( $2 == --accounting || $2 == --identity || $2 == --epoch-crash ) ]]; then
+if [[ $# == 2 && ( $2 == --accounting || $2 == --identity || $2 == --epoch-crash || $2 == --supervisor-loss ) ]]; then
   if [[ $2 != --accounting ]]; then probe=identity_probe.py; fi
-  if [[ $2 == --epoch-crash ]]; then
+  if [[ $2 == --epoch-crash || $2 == --supervisor-loss ]]; then
+    if [[ $2 == --supervisor-loss ]]; then supervisor=supervisor_loss.py; fi
     epoch=on
     writer="$probe_dir/../target/debug/examples/epoch_worker"
     [[ -x "$writer" ]]
@@ -18,7 +20,7 @@ if [[ $# == 2 && ( $2 == --accounting || $2 == --identity || $2 == --epoch-crash
   set -- "$1"
 fi
 if [ "$#" != 1 ] || [ "$1" != "--live-disposable" ]; then
-  echo "Usage: live-smoke.sh --live-disposable [--accounting|--identity|--epoch-crash] (exclusive empty lab only)" >&2
+  echo "Usage: live-smoke.sh --live-disposable [--accounting|--identity|--epoch-crash|--supervisor-loss] (exclusive empty lab only)" >&2
   exit 2
 fi
 : "${VIRTAX_API:?set the dedicated lab endpoint}"
@@ -162,7 +164,7 @@ if [[ $accounting == on && $probe == identity_probe.py ]]; then
   fi
   if [[ $accounting == on && $epoch == on ]]; then
     record supervise "$b"
-    python3 "$probe_dir/epoch_supervisor.py" "$writer"
+    python3 "$probe_dir/$supervisor" "$writer"
     record recovered "$b"
   elif [[ $accounting == on ]]; then
     record hibernate "$b"
@@ -232,5 +234,5 @@ if [[ $accounting == failed ]]; then
   exit 1
 fi
 if [[ $epoch == on ]]; then
-  python3 "$probe_dir/epoch_export.py"
+  python3 "$probe_dir/epoch_export.py" "$supervisor"
 fi

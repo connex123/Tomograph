@@ -8,7 +8,7 @@ Tomograph records what changes when you fork a running Virtax machine. Follow a 
 
 **Can a valid request grade the wrong fork?** [Swap requests between two live forks](docs/runs/multifile/swap/) with identical files. Both swaps stopped before launch. Both matching requests ran successfully.
 
-**Can the same guest wake in a different host process?** [Follow B through pause, hibernation, restart and replacement](docs/runs/siblings/identity/). Its boot ID and memory survived hibernation while the KVM process changed. A kept processing requests. [Replay two live controller deaths](docs/runs/siblings/identity/#two-controller-deaths-during-a-live-hibernation-cycle) to see why the third writer rejected B’s old CPU sample.
+**Can the same guest wake in a different host process?** [Follow B through pause, hibernation, restart and replacement](docs/runs/siblings/identity/). Its boot ID and memory survived hibernation while the KVM process changed. A kept processing requests. [Replay the loss of two supervisors and two writers](docs/runs/siblings/identity/#when-the-supervisor-dies-too) to see how the replacements checked B’s state and rejected stale CPU advice.
 
 **Which sibling used the CPU?** [Replay two live trials](docs/runs/siblings/). A quiet sibling used 30 ms while the shared cgroup accumulated 95 ms. The budget evaluator refused to charge the sibling for the group.
 

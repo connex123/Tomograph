@@ -29,6 +29,7 @@ import fork_swap
 import sibling_review
 import identity_review
 import epoch_review
+import supervisor_review
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -80,6 +81,7 @@ def review(case, batch):
                               siblings=sibling_review.published(),
                               identity=identity_review.published(),
                               epoch=epoch_review.published(),
+                              supervisor=supervisor_review.published(),
                               ledger_active=multifile_active.published(ledger),
                               ledger_driver=multifile_driver.published(ledger),
                               ledger_twice=multifile_driver.published(ledger, twice=True),
@@ -156,6 +158,10 @@ def render(report):
     epoch = recorded["epoch"]
     lines.append(f"  Live controller recovery   {epoch['kills']} SIGKILLs, {epoch['writers']} writers"
                  f"   |   {epoch['retired']} epochs retired   |   stale sample rejected")
+    loss = recorded["supervisor"]
+    lines.append(f"  Separate supervisor drill   {loss['supervisor_kills']} supervisors and "
+                 f"{loss['writer_kills']} writers killed   |   {loss['checks']} fresh provider checks"
+                 f"   |   {loss['progress']} sibling updates")
     fork = recorded["repository"]
     lines.extend([
         "",

@@ -23,6 +23,8 @@ if action == "get":
         data["on"] = "lab"
     if Path("migration").exists():
         data["moving"] = "other"
+    if Path("different-worker").exists():
+        data["on"] = "other"
     print(json.dumps(data))
 elif action == "wait":
     assert args == [state]
@@ -31,6 +33,25 @@ else:
     before, after = valid[action]
     assert state == before
     Path("phase").write_text(after)
+    if action == "hibernate" and Path("fault").exists():
+        fault = Path("fault").read_text()
+        if fault == "moving":
+            Path("migration").touch()
+        elif fault == "worker":
+            Path("different-worker").touch()
+        elif fault == "alias":
+            data = json.loads(Path("bindings.json").read_bytes())
+            data["workers"] = {"other":0}
+            Path("bindings.json").write_text(json.dumps(data))
+        elif fault == "unexpected":
+            Path("phase").write_text("running")
+        elif fault == "receipt":
+            Path("B.json").write_text('{"id":"mch_changed"}')
+        elif fault == "intent":
+            Path("hibernate.intent").write_text('{"machine":"mch_a","action":"hibernate"}')
+        elif fault == "missing":
+            Path("hibernate.intent").unlink()
+
 """
 PROBE = """
 import json,sys
@@ -66,10 +87,10 @@ class Controller(unittest.TestCase):
         (work/"samples.json").write_text(json.dumps(dict(steps=dict(resumed=json.loads(source)["steps"]["resumed"]))))
         self.env = dict(PATH=f"{work}:/usr/bin:/bin", LAB_ROOT=str(lab), TOMO_IDENTITY_PROBE=str(work/"probe.py"))
 
-    def launch(self):
+    def launch(self, script="epoch_supervisor.py"):
         cmd = 'umask 077; exec 9>>../native.lock; flock -n 9 || exit 2; exec "$@"'
         return subprocess.run(["bash","-c",cmd,"test",sys.executable,
-                               str(ROOT/"infra/epoch_supervisor.py"), str(BINARY)], env=self.env,
+                               str(ROOT/"infra"/script), str(BINARY)], env=self.env,
                               cwd=self.work, capture_output=True, timeout=15).returncode
 
     def test_real_guard_and_one_shot_dispatch(self):
@@ -112,6 +133,9 @@ class Controller(unittest.TestCase):
         self.assertIn(b"wrong observation digest", export().stderr)
         self.assertFalse((work/"epoch.json").exists())
         (work/"samples.json").write_bytes((work/"fixture").read_bytes())
+        (work/"lifetimes.json").write_text("[]")
+        self.assertIn(b"wrong recovery profile", export().stderr)
+        (work/"lifetimes.json").rename(work/"other-profile.json")
         original = (work/"B.json").read_bytes()
         (work/"B.json").write_bytes(original+b" ")
         self.assertIn(b"wrong slot", export().stderr)
@@ -121,3 +145,43 @@ class Controller(unittest.TestCase):
         public = (work/"epoch.json").read_bytes()
         self.assertNotIn(b"mch_b", public)
         self.assertEqual(json.loads(public)["journal"]["receipts"], [[1, 1, 1], [2, 3, 3]])
+
+    def test_new_supervisors_reconcile_without_repeating_dispatch(self):
+        self.assertEqual(self.launch("supervisor_loss.py"), 0)
+        self.assertNotEqual(self.launch("supervisor_loss.py"), 0)
+        events = json.loads((self.work/"lifetimes.json").read_bytes())
+        self.assertEqual([e["status"] for e in events], [-9, -9, 0])
+        self.assertEqual([e["confirmed"]["phase"] for e in events[1:]], ["hibernated", "running"])
+        calls = (self.work/"calls").read_text().splitlines()
+        self.assertEqual([c for c in calls if c != "get"], ["hibernate","wait","wait","wake","wait","wait"])
+        self.assertEqual(json.loads((self.work/"verdict.json").read_bytes())["old"], "stale")
+
+    def refuse(self, fault):
+        (self.work/"fault").write_text(fault)
+        self.assertNotEqual(self.launch("supervisor_loss.py"), 0)
+        self.assertNotEqual(self.launch("supervisor_loss.py"), 0)
+        self.assertFalse((self.work/"lifetimes.json").exists())
+        self.assertFalse((self.work/"wake.reserved").exists())
+        calls = (self.work/"calls").read_text().splitlines()
+        self.assertEqual([c for c in calls if c in ("hibernate", "wake")], ["hibernate"])
+
+    def test_changed_target(self):
+        self.refuse("receipt")
+
+    def test_missing_intent(self):
+        self.refuse("missing")
+
+    def test_wrong_intent(self):
+        self.refuse("intent")
+
+    def test_transition_unknown(self):
+        self.refuse("unexpected")
+
+    def test_migration_before_recovery(self):
+        self.refuse("moving")
+
+    def test_placement_still_present_during_hibernation(self):
+        self.refuse("worker")
+
+    def test_worker_alias_replaced(self):
+        self.refuse("alias")

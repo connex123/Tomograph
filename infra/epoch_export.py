@@ -15,7 +15,8 @@ def read(name):
     return json.loads(Path(name).read_bytes())
 
 
-def export():
+def export(loss=False):
+    require(Path("lifetimes.json").exists() == loss, "wrong recovery profile")
     identity = read("samples.json")
     b = read("B.json")["id"]
     for action in ("hibernate", "wake"):
@@ -39,9 +40,16 @@ def export():
     report = dict(schema="tomo.live-epoch.v1", identity=identity, supervisor=read("supervisor.json"),
                   journal=dict(generation=generation, high=high, receipts=receipts), verdict=read("verdict.json"))
     analyze(report)
-    require(publish(Path.cwd(), "epoch.json", json.dumps(report, separators=(",", ":")).encode()),
+    name = "epoch.json"
+    if loss:
+        import supervisor_review
+        name = "supervisor-loss.json"
+        report = dict(schema="tomo.supervisor-loss.v1", epoch=report, supervisors=read("lifetimes.json"))
+        supervisor_review.analyze(report)
+    require(publish(Path.cwd(), name, json.dumps(report, separators=(",", ":")).encode()),
             "duplicate epoch report")
 
 
 if __name__ == "__main__":
-    export()
+    require(sys.argv[1:] in ([], ["epoch_supervisor.py"], ["supervisor_loss.py"]), "unknown profile")
+    export(sys.argv[1:] == ["supervisor_loss.py"])

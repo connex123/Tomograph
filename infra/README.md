@@ -63,3 +63,18 @@ bash infra/live-smoke.sh --live-disposable --epoch-crash
 The supervisor holds the existing lab lock across three Rust writers. It kills the first two by process handle after the hibernate and wake requests return successfully. The next writer must confirm the provider phase before proceeding. Other lifecycle operations use the standard identity drill. The exporter runs after teardown and empty inventory checks.
 
 Only epoch.json is intended for publication. Keep stderr, raw receipts, bindings, SQLite sidecars, intents and the lab journal private. If the supervisor stops unexpectedly, preserve the directory and reconcile B's exact creation receipt and outstanding intent against fresh inventory before further actions. Do not replay an intent or delete the one-shot reservation. [Inspect the recorded outcome](../docs/runs/siblings/identity/#two-controller-deaths-during-a-live-hibernation-cycle).
+
+### Supervisor loss after dispatch
+
+Use the same deployment, private credentials and build prerequisites as [live controller recovery](#live-controller-recovery). Run from the checkout root on the dedicated empty Virtax 0.1.21 lab.
+
+```sh
+cargo build --locked -p tomo-controller --example epoch_worker
+bash infra/live-smoke.sh --live-disposable --supervisor-loss
+```
+
+The outer test harness keeps the exclusive lock while it starts three separate supervisors. At each of the first two cuts, the Rust writer has reported CLI success. Its supervisor kills and reaps the writer. The harness then kills the supervisor before it persists a completion. The next supervisor sees only the pinned inputs, reservations and operation intents. It must observe the requested provider phase for the original machine before it can advance. The Rust writer checks the provider again.
+
+Keep all private files, including supervisor logs, timestamps, reservations, machine receipts and the database, inside the private lab. Only supervisor-loss.json is intended for export. If any process stops unexpectedly, preserve the directory and reconcile the exact target and all four inventories under the lab lock. Never clear a reservation or infer failure from a missing acknowledgement. A reservation without its matching intent requires manual reconciliation.
+
+For a local check with the real controller and a simulated provider, build the example above and run `python3 -m unittest discover -s infra -p 'test_sibling_epoch.py'`.

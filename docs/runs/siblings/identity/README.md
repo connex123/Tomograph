@@ -78,3 +78,36 @@ The [verifier](../../../../scripts/epoch_review.py) checks the pinned bytes, obs
 The [supervisor](../../../../infra/epoch_supervisor.py) killed each of the first two [writers](../../../../crates/controller/examples/epoch_worker.rs) after the CLI returned success and before that writer queried the resulting phase. The provider may already have completed the operation. The supervisor survived and retained the lab lock. This test covers those two interruption points on one host. It cannot establish when the provider completed the operations, authenticate the collector independently or prove recovery from loss of the supervisor. No CPU threshold controlled a VM.
 
 [Live procedure](../../../../infra/#live-controller-recovery)
+
+## When the supervisor dies too
+
+What if the process responsible for recovery also dies before it can save the outcome? In [a separate live run](supervisor.json), Tomograph lost two supervisors and two Rust writers during one hibernate and wake cycle. The third supervisor verified that B was already running before launching the final writer.
+
+| Elapsed from first supervisor launch | Observation |
+| ---: | --- |
+| 81.846 ms | The first writer reported CLI success for hibernate. |
+| 84.377 ms | Both the first writer and its supervisor had died by SIGKILL. |
+| 227.426 ms | The replacement supervisor confirmed B was hibernated. |
+| 250.919 ms | The second writer launched and independently checked B before requesting wake. |
+| 627.582 ms | Both the second writer and its supervisor had died by SIGKILL. |
+| 686.258 ms | The third supervisor confirmed B was running on the expected worker. |
+| 711.774 ms | The final writer launched. |
+| 1272.442 ms | The final writer reported recovery after rejecting the stale sample and the reused receipt. |
+
+A completed nine ordered updates across the surrounding lifecycle drill. The new CPU sample still represented a shared cgroup, so the controller withheld pause advice. Times come from one Linux host's monotonic clock. They describe when the harness observed events in this run, without establishing typical recovery latency.
+
+### Verify the sequence
+
+From the repository root on Linux with Python 3.10 or later, run
+
+```sh
+python3 scripts/supervisor_review.py --timeline
+```
+
+The [verifier](../../../../scripts/supervisor_review.py) checks the pinned recording, each supervisor's lifetime, the order of provider checks and writer launches, the nested VM evidence and the two retired epochs. The private export also checked the slot and observation digests against SQLite.
+
+The [outer harness](../../../../infra/supervisor_loss.py) kept the lab lock and measured exits. It killed each supervisor after that supervisor had killed and reaped its writer, before the supervisor persisted a completion. Replacement supervisors chose the next operation using durable reservations and intents. They checked the pinned machine receipts and executable, waited for B's expected phase, then read its identity and placement. The measurement pipe supplied no recovery decisions.
+
+The CLI returned success before each cut. A provider transition may already have finished. This drill does not cover host failure, loss of the outer lock or an orphaned writer still capable of dispatch. The [local tests](../../../../infra/test_sibling_epoch.py) check CLI call counts with a simulated provider and stop on changed targets, missing intents, placement drift or unknown state. Independent provider-side request counts were unavailable in the live run.
+
+[Run the disposable supervisor drill](../../../../infra/#supervisor-loss-after-dispatch)
