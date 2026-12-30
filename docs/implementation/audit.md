@@ -6,6 +6,15 @@
 
 The review at `379beae` found 6 local deliverables, 3 scoped live demonstrations, 21 partial implementations and 5 open tickets. These labels describe component evidence. Each release gate retains its dependencies.
 
+## Evidence review after `9ec0a9c`
+
+| Gate | Evidence and remaining work |
+| --- | --- |
+| G1–G2 | The [wake handoff](../runs/siblings/identity/) records one wake and independent ownership checks. The offline edit tests a contradiction. It does not demonstrate a new live fault. |
+| G3–G5 | [The two-file experiment](../runs/multifile/) binds inspected files to four clean grades on a trusted fixture. The eight cases cover the ledger contract. General workload isolation remains open. |
+| G6–G7 | The [matched pilot](../runs/e1/matched/) compares equivalent clean grading work. Workflow order and clean grade order moved together. Run the [four-block pilot](performance.md#balanced-matched-pilot) next. Host CPU observations do not justify per-VM enforcement. |
+| G8–G9 | The [lab](../demo/#offline-evidence-lab) passed a fresh-download walkthrough and offline CLI cross-checks. Independent clean-host reproduction, release review, a tagged revision and the submission video remain separate gates. |
+
 ## Checkpoint consistency
 
 The [held checkpoint trials](../runs/proof/checkpoint.md) at `63ed338` establish partial G3-04 coverage for the trusted worker. A fresh generation holds the batch writer, verifies the ready Point against its barrier and boot lineage, and opens distinct sessions for the parent and each restore. The worker rejects a stale session and changed batch bytes in process tests. A [third live trial](../runs/proof/checkpoint.md#live-recovery-result) at `cfb24cd` recovered the initial capture after a lost reply. The [held grading run](../runs/branch-grade/held.md) at `5c27a01` recovered that reply on both arms and completed inspection and grading. The held mode still excludes later inspector and grader interruptions. General guest freeze, independent host reproduction and adversarial guest protection remain open.
