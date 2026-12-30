@@ -2,8 +2,14 @@
 set -Eo pipefail
 set -eu
 umask 077
+probe_dir=$(cd "$(dirname "$0")" && pwd)
+accounting=off
+if [[ $# == 2 && $2 == --accounting ]]; then
+  accounting=on
+  set -- "$1"
+fi
 if [ "$#" != 1 ] || [ "$1" != "--live-disposable" ]; then
-  echo "Usage: live-smoke.sh --live-disposable (exclusive empty lab only)" >&2
+  echo "Usage: live-smoke.sh --live-disposable [--accounting] (exclusive empty lab only)" >&2
   exit 2
 fi
 : "${VIRTAX_API:?set the dedicated lab endpoint}"
@@ -46,6 +52,16 @@ while true; do
   fi
   sleep 0.1
 done'
+sample() {
+  if [[ $accounting == on ]]; then
+    timeout 120 python3 "$probe_dir/sibling_probe.py" "$@" || accounting=failed
+  fi
+}
+sample empty
+if [[ $accounting == failed ]]; then
+  echo "Accounting unavailable before guest creation." >&2
+  exit 1
+fi
 record disk-intent "$run"
 timeout 120 vx disk from-image docker.io/library/busybox@sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a --name "$run" --label "probe=$run" --json >disk.json
 d=$(receipt_id disk.json)
@@ -58,6 +74,7 @@ m=$(receipt_id machine.json)
 record machine "$m"
 timeout 90 vx machine wait "$m" running >running.log
 echo machine-running
+sample parent
 timeout 120 vx machine get "$m" --json >observed.json
 grep -q "$run" observed.json
 printf 'tomo\000probe\377\n' >input
@@ -97,6 +114,7 @@ for role in A B cold; do
   child=$(receipt_id "$role.json")
   record created "$role" "$child"
   timeout 90 vx machine wait "$child" running >"$role.log"
+  sample "$role"
   guest "$child" 'test "$(cat /durable)" = original'
   if [ "$role" = cold ]; then
     ask "$child" read >cold-witness
@@ -117,6 +135,9 @@ for role in A B; do
 done
 test "$(ask "$m" read; guest "$m" 'cat /durable')" = "$(printf 'parent\nparent')"
 echo independent-writes-ok
+if [[ $accounting == on ]]; then
+  sample phases "$(receipt_id A.json)" "$(receipt_id B.json)"
+fi
 for role in cold B A; do
   child=$(receipt_id "$role.json")
   disk=$(receipt_id "$role-disk.json")
@@ -124,6 +145,7 @@ for role in cold B A; do
   timeout 120 vx machine stop "$child" --wait >/dev/null
   timeout 120 vx machine remove "$child"
   timeout 120 vx disk remove "$disk"
+  sample "removed-$role"
 done
 record remove-point "$p"
 timeout 120 vx point remove "$p"
@@ -139,3 +161,8 @@ timeout 120 vx disk list --json
 empty_lab
 record complete
 trap - ERR
+sample final
+if [[ $accounting == failed ]]; then
+  echo "Incomplete accounting observations. Lab cleanup completed." >&2
+  exit 1
+fi

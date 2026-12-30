@@ -30,3 +30,13 @@ One operator-run CLI experiment passed on Ubuntu 26.04, kernel 7.0.0-1021-aws, n
 An earlier mount-based attempt failed because a temporary mount was absent in subsequent exec calls. The successful worker keeps a shell variable across requests. Answers briefly pass through deleted files, so this test does not demonstrate secret erasure or prove the absence of disk traces. It uses a mutable BusyBox 1.37 tag. It does not qualify the Rust client, the full witness protocol, isolation against hostile code or recovery after failure.
 
 The [script](live-smoke.sh) packages that CLI sequence with extra entry and inventory checks. The current script uses the same pinned image as the Rust driver. Set LAB_ROOT to the shared, operator-owned mode 0700 directory containing native.lock. Use Bash and flock on the dedicated host with vx 0.1.20, Python 3 and GNU coreutils. Run from a private empty directory outside the checkout. Inject VIRTAX_API and VIRTAX_API_KEY privately for this lab only. Invoke the script by absolute path with `--live-disposable`. It creates up to four 512 MiB guests with no requested NIC. It removes its returned resources on success. On interruption it leaves receipts and potentially live resources. Reconcile the private journal and exact returned IDs against inventory before doing anything else. Never select resources for deletion by an inherited label or name alone.
+
+### Sibling accounting
+
+Use the dedicated empty lab and credentials described above. Run from the repository root with Python 3.10 or later, the pinned vx CLI, host procfs visibility and the unified cgroup v2 mount at /sys/fs/cgroup. The probe requires permission to inspect KVM descriptors. Keep the shared LAB_ROOT private and consistent across operators.
+
+```sh
+bash infra/live-smoke.sh --live-disposable --accounting
+```
+
+This adds paired loads and host samples to the existing smoke test. Keep bindings.json, machine receipts and the journal private. Inspect samples.json before exporting. If sampling fails the script attempts normal smoke teardown and returns failure. For any interruption reconcile the journal and inspect all four inventories before another run. Do not run host-check.py during sampling because it creates an empty VM. See the [two recorded trials](../docs/runs/siblings/) for the limits of the measurements.

@@ -50,7 +50,7 @@ Baseline `379beae` · [35-ticket queue](backlog.csv) · [Acceptance rules](roadm
 
 | Ticket | Status | Evidence | Remaining work or scope limit |
 |---|---|---|---|
-| H61 | Partial | [Host snapshot](../../crates/collector/), [guest meter](../../adapters/virtax/src/bin/live/meter.rs) | Calibrate accounting and prove exclusive VMM attribution in idle, sibling-only and concurrent phases. |
+| H61 | Partial | [Host snapshot](../../crates/collector/), [guest meter](../../adapters/virtax/src/bin/live/meter.rs) | [Two trials](../runs/siblings/) identified sibling activity. Shared cgroup and task drift block exclusive attribution. |
 | H62 | Partial | [Collector](../../crates/collector/src/lib.rs), [shadow tests](../../crates/collector/tests/shadow.rs) | Bind samples to live VMM lifetimes and verify replacement, loss, reset and timer behavior on the host. |
 | H63 | Partial | [Shadow policy](../../crates/collector/src/shadow.rs) | Demonstrate durable pause, capture and fallback stop with a progressing sibling. Measure E5 latency, misses and CPU overhead. |
 | H71 | Local | [Scheduler](../../crates/scheduler/), [trace tests](../../crates/scheduler/tests/replay.rs) | Simulated arrivals, reservations and fairness only. |

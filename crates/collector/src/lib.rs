@@ -1,6 +1,7 @@
 //! Local Linux capability observations and a pure shadow accounting policy.
 //! There is no VM adapter, privileged loader or enforcement path in this crate.
 
+mod capability;
 pub mod shadow;
 
 use serde_json::{Value, json};
@@ -159,14 +160,14 @@ fn cgroup() -> Option<Value> {
     let (dir, ro) = resolve(&read("/proc/self/mountinfo")?, &membership)?;
     let field = |name: &str| read(dir.join(name));
     let controllers = field("cgroup.controllers")?;
-    let visible: Vec<_> = ["cpu", "memory", "io", "cpuset", "pids"]
-        .into_iter()
-        .filter(|name| controllers.split_whitespace().any(|c| c == *name))
-        .collect();
+    let visible = capability::controllers(&controllers)?;
     let report = json!({
         "scope":"collector_membership",
         "mount_read_only":ro,
         "controllers":visible,
+        "subtree_control":field("cgroup.subtree_control").and_then(|s|capability::controllers(&s)),
+        "cpuset_effective_cpu_count":field("cpuset.cpus.effective").and_then(|s|capability::cpu_count(&s)),
+        "delegation_tested":false,
         "cpu_stat":field("cpu.stat").and_then(|s|cpu_stats(&s)),
         "cpu_max":field("cpu.max").and_then(|s|quota(&s)),
         "memory_current_bytes":field("memory.current").and_then(|s|s.trim().parse::<u64>().ok()),
@@ -202,6 +203,9 @@ pub fn doctor() -> Result<String, String> {
         "pressure":psi(Path::new("/proc/pressure"),""),
         "mem_available_bytes":read("/proc/meminfo").and_then(|s|available(&s)),
         "cgroup_v2":cgroup(),
+        "cpu_topology":capability::topology(),
+        "btf_header":capability::btf(),
+        "tracepoint_fields":capability::formats(),
         "probes":{
             "btf":presence("/sys/kernel/btf/vmlinux"),
             "kvm_exit":presence("/sys/kernel/tracing/events/kvm/kvm_exit/format"),

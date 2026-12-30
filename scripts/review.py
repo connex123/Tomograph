@@ -26,6 +26,7 @@ import recovery_challenge
 import inspection_challenge
 import inspection_gate
 import fork_swap
+import sibling_review
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -74,6 +75,7 @@ def review(case, batch):
                 recorded=dict(multifile=ledger, ledger_drill=multifile_drill.published(ledger),
                               ledger_gate=inspection_gate.published(),
                               ledger_swap=fork_swap.published(),
+                              siblings=sibling_review.published(),
                               ledger_active=multifile_active.published(ledger),
                               ledger_driver=multifile_driver.published(ledger),
                               ledger_twice=multifile_driver.published(ledger, twice=True),
@@ -141,6 +143,10 @@ def render(report):
                   f"  Same files, different forks   {swap['blocked']} swaps blocked"
                   f"   |   {swap['blocked_launches']} launches on rejection"
                   f"   |   matched requests booted {swap['approved_boots']} grading VMs"])
+    siblings = recorded["siblings"]["confirmation"]
+    lines.extend(["", "Recorded sibling CPU   |   four KVM processes shared one cgroup",
+                  f"  All four workload phases matched   |   {len(siblings['task_changes'])} thread-set changes"
+                  "   |   per-VM enforcement disabled"])
     fork = recorded["repository"]
     lines.extend([
         "",

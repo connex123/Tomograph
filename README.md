@@ -8,6 +8,8 @@ Tomograph records what changes when you fork a running Virtax machine. Follow a 
 
 **Can a valid request grade the wrong fork?** [Swap requests between two live forks](docs/runs/multifile/swap/) with identical files. Both swaps stopped before launch. Both matching requests ran successfully.
 
+**Which sibling used the CPU?** [Replay two live trials](docs/runs/siblings/). A quiet sibling used 30 ms while the shared cgroup accumulated 95 ms. The budget evaluator refused to charge the sibling for the group.
+
 **Try to fool the verifier.** [Download the offline receipt challenge](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/multifile/twice/challenge.html) and open it in a browser. Change both VM IDs on receipt 23, then reset the timestamp. Both edits fail for different reasons. [Run the checks yourself](docs/runs/multifile/twice/#challenge-a-receipt) with Python and the recorded evidence.
 
 **Which patch fixed the bug?** One change caught an exception but still accepted a seven-byte SQLite index. The full repair passed all eight cases. In the [comparison with equal grading](docs/runs/e1/matched/), each patch got its own fresh baseline and candidate graders. Sharing a prepared parent saved 31.3% elapsed time across two blocks on one host. Separate reviews also repeated inspections and controls.

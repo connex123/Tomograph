@@ -117,3 +117,40 @@ fn reject_missing_intervals_and_resets() {
         Err(Invalid::CounterReset)
     );
 }
+
+#[test]
+fn shared_virtax_cpu_cannot_trigger_a_sibling_pause() {
+    let recording: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../docs/runs/siblings/confirmation.json"
+    ))
+    .unwrap();
+    let phases = recording["steps"]["phases"].as_array().unwrap();
+    assert_eq!(phases.len(), 5);
+    for phase in phases {
+        for index in [1, 2] {
+            // Only the scope alias and counters are public. Keep all other
+            // binding fields synthetic so the test isolates the shared scope.
+            let sample = |key: &str, seq| {
+                let snapshot = &phase[key];
+                let rows = snapshot["holders"].as_array().unwrap();
+                let row = &rows[index];
+                let same_scope = rows.iter().filter(|r| r["scope"] == row["scope"]).count();
+                assert_eq!(same_scope, 4);
+                Sample {
+                    seq,
+                    monotonic_us: snapshot["end_ns"].as_u64().unwrap() / 1000,
+                    usage_us: row["group_us"].as_u64().unwrap(),
+                    exclusive: same_scope == 1 && row["members"] == 1,
+                    ..pair().0
+                }
+            };
+            let a = sample("before", 1);
+            let b = sample("after", 2);
+            assert!(b.usage_us - a.usage_us > 60_000);
+            assert_eq!(
+                evaluate(a, b, 60_000, 30_000_000),
+                Err(Invalid::Unattributed)
+            );
+        }
+    }
+}
