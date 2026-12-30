@@ -14,6 +14,7 @@ from infra.test_active_grade import check_inventory
 
 repo, require = op.repo, op.require
 SCHEMA = "tomo.ledger-driver.v1"
+TWICE_PIN = "54eec1059d6ceb28623070de89196da0371a636e343a6e3b4af33fe40758cc86"
 DOUBLE = "tomo.ledger-driver.v2"
 
 
@@ -38,14 +39,17 @@ def read(directory, name, pin=None):
 
 
 def replay(directory, pin):
-    frozen = read(directory, "plan.json")
+    return verify_recording(read(directory, "plan.json"), read(directory, "driver.json"), pin, op.case.run())
+
+
+def verify_recording(frozen, recording, pin, local):
+    """Run the same replay rules for archived data and in-memory challenges."""
     twice = frozen["schema"] == DOUBLE
     workload = frozen["workload"]
     scanner = workload["scanner_sha256"]
     require(op.digest(frozen) == op.digest(plan(workload["driver_sha256"], scanner, twice=twice)), "wrong driver plan")
-    recording = read(directory, "driver.json")
     grade, rows = recording["grade"], recording["rows"]
-    pair = op.verify(dict(rows=rows, grade=grade), "complete", scanner, op.case.run(), set(), restart=19, again=23 if twice else None)
+    pair = op.verify(dict(rows=rows, grade=grade), "complete", scanner, local, set(), restart=19, again=23 if twice else None)
     require(op.digest(recording) == op.digest(evidence(rows, grade, twice=twice)), "wrong driver interruption")
     actual = op.digest(dict(plan=op.digest(frozen), recording=op.digest(recording)))
     require(actual == pin, "driver recording digest mismatch")
@@ -55,7 +59,7 @@ def replay(directory, pin):
 
 def published(baseline, *, twice=False):
     if twice:
-        report = replay(op.ROOT/"twice", "54eec1059d6ceb28623070de89196da0371a636e343a6e3b4af33fe40758cc86")
+        report = replay(op.ROOT/"twice", TWICE_PIN)
     else:
         report = replay(op.ROOT/"driver", "c562b554eecd4275d0f30dcb23632e2f92559ba6f930cf1af03d65eb07f374bf")
     require(report["generations"] == (3 if twice else 2), "wrong driver schedule")

@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Tomograph · Challenge a receipt</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#142f30;--line:#cdd8d3;--dim:#49635f;--green:#006653;--mint:#a5f0c3;--red:#ab3426;--paper:#f5f6f0;--mono:'SFMono-Regular',Consolas,'Liberation Mono',monospace}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main,header{max-width:1120px;margin:auto;padding:0 32px}
+header{height:76px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px;font-size:21px;letter-spacing:-.8px;font-weight:740}
+.tag,small,h2,.step{font:600 12px/1.4 var(--mono);letter-spacing:1.1px;text-transform:uppercase}
+.tag{color:var(--green)}
+h1{font-size:clamp(34px,5vw,60px);letter-spacing:-.055em;line-height:1.08;margin:34px 0 12px}
+p{margin:0}
+.intro{max-width:750px;color:var(--dim);font-size:17px}
+.layout{display:grid;grid-template-columns:300px minmax(0,1fr);gap:32px;margin:30px 0 20px}
+h2{margin:0 0 12px}
+button{font:inherit;cursor:pointer;color:inherit;border:1px solid var(--line);border-radius:7px;min-height:42px;background:#fff}
+button:hover{border-color:var(--green);background:#f2fff7}
+button:focus-visible,summary:focus-visible{outline:3px solid #e47730;outline-offset:2px}
+#receipts{display:flex;gap:8px;margin-bottom:26px}
+#receipts button{flex:1;padding:8px 4px;font-weight:650;font-size:15px}
+#receipts span{display:block;font:13px var(--mono);margin-top:3px}
+#receipts [aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:white}
+#edits{display:grid;gap:5px}
+#edits button{display:flex;align-items:center;gap:12px;padding:7px 13px;text-align:left;font-size:15px;font-weight:550}
+#edits button:before{content:"";flex:none;width:11px;height:11px;border:1px solid #849b90;border-radius:50%}
+#edits [aria-pressed=true]{background:#ddf4e6;border-color:var(--green);color:#065643}
+#edits [aria-pressed=true]:before{border:4px solid var(--green);width:6px;height:6px}
+.panel{background:white;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.trace{background-color:var(--ink);background-image:radial-gradient(#315250 0.8px,transparent 0.9px);background-size:15px 15px;padding:20px 26px 26px;color:white}
+.trace .tag{color:var(--mint);display:flex;justify-content:space-between;gap:10px}
+.flow{display:grid;grid-template-columns:repeat(4,1fr);margin-top:19px}
+.step{position:relative;font-size:11px;letter-spacing:.5px;color:#c8deda}
+.step:before{display:block;content:"";width:10px;height:10px;border-radius:50%;background:var(--mint);margin:6px 0 12px}
+.step:not(:last-child):after{position:absolute;content:"";top:10px;left:10px;right:0;height:2px;background:#74948e}
+.step:nth-child(3):after{background:repeating-linear-gradient(90deg,#ffbe82 0 5px,transparent 5px 10px)}
+.step b{display:block;font:600 21px/1.4 var(--mono);text-transform:none;color:white}
+.step.changed b{color:#ffc58b}
+.step.changed:before{background:#ffb470}
+.body{padding:21px 26px}
+.edit{display:flex;align-items:center;flex-wrap:wrap;gap:10px;font:14px var(--mono);margin-bottom:18px}
+del{color:var(--dim)}
+ins{background:#ffedde;border-radius:4px;color:#943618;padding:2px 6px;text-decoration:none}
+.verdict{font-size:30px;letter-spacing:-1px;line-height:1.2;color:var(--green);margin:0 0 6px}
+.fail{color:var(--red)}
+#reason{min-height:48px}
+.checks{display:grid;grid-template-columns:1fr 1fr;gap:20px;border-top:1px solid var(--line);padding-top:15px;margin-top:16px}
+.checks span{display:block;font-weight:700;font-size:17px}
+small{font-size:11px;color:var(--dim)}
+code{font:13px/1.6 var(--mono);overflow-wrap:anywhere}
+details{border-top:1px solid var(--line);margin-top:18px;padding-top:12px}
+summary{cursor:pointer;font-weight:600;font-size:14px;color:var(--dim)}
+details code{display:block}
+details small{display:block;margin-top:10px}
+.run{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:15px 18px;background:#e5ece4;border-radius:8px}
+.run code{font-size:14px}
+footer{color:var(--dim);font-size:14px;margin:14px 0 40px;max-width:850px}
+@media(max-width:790px){.layout{grid-template-columns:1fr;gap:20px}#edits{grid-template-columns:1fr 1fr}#receipts{margin-bottom:16px}header,main{padding:0 16px}header{height:60px}.brand{font-size:18px}.tag{font-size:10px}h1{margin-top:24px}.layout{margin-top:20px}#edits button{font-size:13px;line-height:1.25;gap:7px;padding:7px}.trace,.body{padding:16px}.step{font-size:10px}.step b{font-size:18px}.run{gap:6px}.intro{font-size:15px}.checks{gap:10px}.trace .tag{letter-spacing:.4px}}
+</style>
+<header><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="#006653" stroke-width="2.3"><path d="M2 10 16 3l14 7-14 7zM2 16l14 7 14-7M2 22l14 7 14-7"/></g></svg>Tomograph</div><div class="tag">Offline · Virtax 0.1.21</div></header>
+<main>
+<h1>Can you break the evidence?</h1>
+<p class="intro">Two drivers died after removing a VM. Each replacement had to prove the VM was gone. Change a recovery receipt and see which checks catch the edit.</p>
+<div class="layout">
+<section>
+<h2>01 &nbsp; Choose a receipt</h2>
+<div id="receipts"><button data-event="19">Receipt 19<span>Right VM · r04</span></button><button data-event="23">Receipt 23<span>Left VM · r02</span></button></div>
+<h2>02 &nbsp; Try an edit</h2>
+<div id="edits"></div>
+</section>
+<section class="panel" aria-label="Verification results">
+<div class="trace"><div class="tag"><span>VM removal trace</span><span id="loss"></span></div><div class="flow" id="flow"></div></div>
+<div class="body">
+<div class="edit" id="edit"></div>
+<div aria-live="polite"><h3 class="verdict" id="verdict"></h3><p id="reason"></p></div>
+<div class="checks"><div><small>Recovery rules</small><span id="protocol"></span></div><div><small>Published fingerprint</small><span id="pin"></span></div></div>
+<details><summary>Compare SHA-256 fingerprints</summary><small>Published</small><code id="original"></code><small>Candidate</small><code id="candidate"></code></details>
+</div></section>
+</div>
+<div class="run"><small>Run from the repo</small><code id="command"></code></div>
+<footer>These examples show results generated by the Python verifier from the recorded run. The command reruns the check on a copy. It rebuilds checkpoint hashes, checks event order and identities, then compares the fingerprint with the published one. No VM starts.</footer>
+</main>
+<script>
+const data=__EXAMPLES__;
+const el=id=>document.getElementById(id);
+const labels=['Original receipt','Swap the receipt’s VM','Change both VM IDs','Remove one absence check','Cite the other request','Hide the recovery','Reset the timestamp'];
+let eventId=23, index=2;
+const receiptButtons=[...el('receipts').children];
+receiptButtons.forEach(b=>b.onclick=()=>{eventId=Number(b.dataset.event);show()});
+const edits=labels.map((name,i)=>{const b=document.createElement('button');b.textContent=name;b.onclick=()=>{index=i;show()};el('edits').append(b);return b});
+function node(tag,text){const n=document.createElement(tag);n.textContent=text;return n}
+function show(){
+ const r=data[eventId][index], [req,receipt]=r.after, before=r.before[1], op=r.request_event;
+ receiptButtons.forEach(b=>b.setAttribute('aria-pressed',Number(b.dataset.event)===eventId));
+ edits.forEach((b,i)=>b.setAttribute('aria-pressed',index===i));
+ el('loss').textContent='Driver lost after '+op;
+ el('flow').replaceChildren();
+ const stages=[['Boot',r.boot_event,r.expected_machine],['Stop',op-1,r.expected_machine],['Request',op,req.details.machine],['Receipt',eventId,receipt.details.machine]];
+ for(const [label,num,vm] of stages){const n=node('div',label+' '+num);n.className='step'+(vm===r.expected_machine?'':' changed');n.append(node('b',vm));el('flow').append(n)}
+ const f=r.edit.split('=')[0], k=f==='target'?'machine':f;
+ const edit=el('edit');
+ if(!index)edit.textContent='Recorded receipt · unchanged';
+ else {
+  const value=a=>String(k==='elapsed_us'?a[k]:a.details[k]);
+  edit.replaceChildren(node('strong',f==='target'?'machine × 2':k),node('del',value(before)),node('span','→'),node('ins',value(receipt)));
+ }
+ el('verdict').textContent=r.accepted?'Accepted':'Rejected';
+ el('verdict').className='verdict'+(r.accepted?'':' fail');
+ el('reason').textContent=r.reason;
+ for(const [id,ok,yes,no] of [['protocol',r.protocol_valid,'Pass','Fail'],['pin',r.pin_matches,'Match','Mismatch']]){el(id).textContent=ok?yes:no;el(id).className=ok?'':'fail'}
+ el('original').textContent=r.original_sha256;
+ el('candidate').textContent=r.candidate_sha256;
+ el('command').textContent='python3 scripts/review.py --receipt '+eventId+' --challenge '+r.edit;
+}
+show();
+</script>
+</html>
