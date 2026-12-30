@@ -2,6 +2,8 @@
 
 Tomograph records what changes when you fork a running Virtax machine. Follow a retry bug from memory through two independent disk inspections to a clean grading VM.
 
+**Who woke machine B?** [Download the offline viewer](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/siblings/identity/handoff.html) and open the saved HTML file. Select **Duplicate wake** to see the delayed owner's last lookup turn into a second wake. Reset to inspect the recorded calls. [See the viewer and verification steps](docs/runs/siblings/identity/#inspect-the-handoff-visually).
+
 **Can both inspectors agree on the wrong patch?** [Download the inspection challenge](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/multifile/twice/inspect.html) and open the saved file. Select **Writer only** and **Both**. The scans agree, but the reader still has the original bug. [Run the grading check](docs/runs/multifile/twice/#challenge-the-disk-inspections) on the recording or your own two files.
 
 **What actually launched?** In a [separate live Virtax run](docs/runs/multifile/gate/), the operator blocked all nine substitutions before writing a grading request or launching a driver. The unchanged control booted two grading VMs and reproduced the original 4/8 and repaired 8/8.

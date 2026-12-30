@@ -281,6 +281,20 @@ A replacement started while B was hibernated. By the time it acquired the lock, 
 
 Times are offsets from the first witness launch. The mutation counter recorded one hibernate and one wake across the full run. The delayed process made 15 CLI calls, including guest probes, with no hibernate or wake. A completed nine ordered updates.
 
+### Inspect the handoff visually
+
+[Download handoff.html](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/siblings/identity/handoff.html) and open the saved file in a modern browser with JavaScript and Web Crypto enabled. If the link displays source, save it with the `.html` extension. Everything runs locally. No account, server or VM is needed.
+
+[![Tomograph timeline with the single wake highlighted, four process lanes, command log and event inspector](handoff.png)](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/siblings/identity/handoff.html)
+
+1. Select the **Busy process** lane. It exited without calling Virtax.
+2. Select **Delayed owner** and inspect the wait and lookup after takeover. Use the arrow buttons to step through events or drag the time slider. The wake marker uses the per-process CLI timestamp. The table above uses the earlier mutation counter timestamp for the same command.
+3. Try **Duplicate wake**, **Busy process read** and **Early release**. Each highlights the edited event and explains the violated rule. **Reset** restores the original view. **Original JSON** always downloads the unmodified recording.
+
+The [packager](../../../../scripts/package_handoff.py) runs the complete Python verifier before embedding the recording. The browser checks the embedded bytes against the pinned SHA-256 digest and runs the [handoff checks](../../../../scripts/handoff_engine.js) on each scenario. An embedded digest cannot independently authenticate the page itself or the original host.
+
+From the repository root, rebuild with `python3 scripts/package_handoff.py` or check byte-for-byte freshness with `python3 scripts/package_handoff.py --check`. The Python and JavaScript parity tests use Node.js. The optional `python3 scripts/check_handoff_browser.py` requires Playwright and Chromium. It runs with network access disabled.
+
 ### Challenge the recording
 
 Run from the repository root with Python 3.10 or later. No AWS access is needed.

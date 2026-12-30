@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Who woke machine B? · Tomograph</title>
+<style>
+:root{--ink:#122f33;--muted:#51666a;--line:#d6dfdb;--teal:#08695f;--mint:#72ebc1;--navy:#102c32;--mono:ui-monospace,'SFMono-Regular',Consolas,'Liberation Mono',monospace;--rust:#a33721}
+*{box-sizing:border-box}
+body{margin:0;background:#f6f7f2;color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+button,input,select{color:inherit;font:inherit;cursor:pointer}button,select{padding:9px 14px;background:white;border:1px solid var(--line);border-radius:7px;font-weight:600;font-size:14px}
+button:hover,select:hover{border-color:var(--teal)}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #f39c49;outline-offset:3px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(32px,4vw,50px);line-height:1.1;letter-spacing:-.055em;margin:7px 0 9px}h2{font-size:19px;letter-spacing:-.025em}h3{font-size:17px}
+main,.bar{width:min(1160px,92%);margin:auto}
+header{border-bottom:1px solid var(--line);background:white}.bar,.group,.heading,.spread,.choice,.transport,.brand{display:flex;align-items:center;gap:12px}.bar,.heading,.spread{justify-content:space-between}
+.bar{height:65px}.brand{font-size:21px;font-weight:750;letter-spacing:-.055em;gap:9px}.brand span{color:var(--muted);font-size:14px;letter-spacing:0;font-weight:500;border-left:1px solid var(--line);margin-left:9px;padding-left:17px}
+code,.mono,.label,time{font:13px/1.4 var(--mono)}.label{font-size:11px;font-weight:700;letter-spacing:.11em;text-transform:uppercase;color:var(--teal)}
+#integrity{font:12px var(--mono);color:var(--teal)}.heading{margin:26px 0 23px}.heading p,small,footer,.muted{color:var(--muted)}
+.choice{gap:6px;flex-wrap:wrap}.choice button{background:transparent;border-color:#c5d2ce}.choice button[aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}
+.choice .label{margin-right:9px}.choice button:hover{box-shadow:inset 0 0 0 1px var(--teal)}
+#result{display:flex;align-items:center;gap:13px;margin:13px 0 17px;background:#def2e9;color:#104d44;border-radius:9px;padding:13px 17px;min-height:62px}
+#result.bad{background:#ffe6dc;color:#882b19}#verdict{font-size:16px;letter-spacing:-.02em;white-space:nowrap}#explain{font-size:14px}#symbol{display:grid;place-items:center;width:24px;height:24px;flex-shrink:0;border-radius:50%;background:var(--teal);color:white;font-weight:bold}.bad #symbol{background:var(--rust)}
+#result button{background:none;border-color:currentColor;margin-left:auto;white-space:nowrap;font-size:13px;padding:6px 11px}
+.board{background:var(--navy);color:#f5fffd;border-radius:15px;padding:20px 24px;--left:174px;--gap:16px;box-shadow:0 5px 14px #133c4110}
+.board h2{font-size:18px}.board .label{color:#adcbc9}.legend{flex-wrap:wrap;font-size:12px;color:#d4e5e2;display:flex;gap:17px}.legend span{display:flex;gap:7px;align-items:center}
+.legend i{display:inline-block;background:#93c4c2;width:20px;height:9px;border-radius:2px}.legend .wait{border-top:2px dashed #91aaa9;height:1px;background:none}.legend .dot{width:4px;height:10px;background:white;border-radius:2px}.diamond,.legend .diamond{background:#ffb76a;width:10px;height:10px;transform:rotate(45deg);border-radius:1px}
+#chart{position:relative;margin:16px 15px 10px 0;isolation:isolate;--x:0%}
+#grid{position:absolute;inset:0 0 0 calc(var(--left) + var(--gap));z-index:-1}
+.tick{position:absolute;top:24px;bottom:0;border-left:1px solid #ffffff1a}.tick span{position:absolute;top:-23px;transform:translateX(-50%);font:11px var(--mono);color:#b3ccca;white-space:nowrap}
+#axis{height:25px;color:#b3ccca;font:11px var(--mono)}
+#needle{position:absolute;inset:19px 0 0 calc(var(--left) + var(--gap));pointer-events:none;z-index:4}
+#needle i{position:absolute;left:var(--x);height:100%;width:1px;background:white;box-shadow:0 0 8px #ffffff88}
+#needle i:before{content:'';position:absolute;left:-5px;border:solid transparent;border-top-color:white;border-width:7px 5px}
+.lane{padding:0;display:grid;grid-template-columns:var(--left) 1fr;gap:var(--gap);align-items:center;text-align:left;border:none;width:100%;border-radius:0;border-top:1px solid #ffffff16;background:transparent;height:49px;color:white}
+.lane:hover,.lane[aria-pressed=true]{background:#ffffff0c;border-color:#ffffff18}
+.lane[aria-pressed=true] .name{color:var(--color)}
+.name{display:flex;align-items:center;gap:10px;white-space:nowrap;font-size:14px}.name b{background:var(--color);color:var(--navy);font:700 12px var(--mono);border-radius:5px;padding:4px 6px}
+.name em{font:12px var(--mono);color:#b3ccca;margin-left:auto}
+.track{position:relative;height:30px}.track i{position:absolute;display:block}.queue{top:14px;border-top:2px dashed var(--color);opacity:.8;min-width:3px}
+.lease{top:4px;height:22px;background:var(--color);border-radius:4px;opacity:.85}
+.call{top:10px;height:10px;width:4px;background:#0e3338;border-radius:2px;transform:translateX(-50%);z-index:1}
+.track .diamond{top:9px;height:12px;width:12px;margin-left:-6px;box-shadow:0 0 0 2px #273d3b;z-index:2}
+.track .violation{background:#ff694c;border-radius:50%;box-shadow:0 0 0 3px white;z-index:3}
+.exit{top:5px;color:var(--color);font:bold 19px/1 var(--mono);transform:translateX(-50%)}
+.active{position:absolute;top:2px;width:18px;height:26px;transform:translateX(-50%);border:2px solid white;border-radius:7px;z-index:3}
+.transport{padding-top:14px;border-top:1px solid #ffffff26;gap:9px}.transport button{display:grid;place-items:center;padding:0;width:33px;height:33px;border-radius:50%;background:transparent;border:1px solid #567275;color:white;flex-shrink:0}
+.transport button:hover{border-color:var(--mint)}#play{background:var(--mint);color:#103932;border:0;width:39px;height:39px}
+#seek{width:100%;accent-color:var(--mint);min-width:40px;margin:0 8px}#clock{font:13px var(--mono);white-space:nowrap;color:var(--mint)}
+#readout{padding-top:8px;color:#d9eeee;font:13px/1.4 var(--mono);min-height:28px}
+.inspector{display:grid;grid-template-columns:1.1fr 1fr;gap:18px;margin:19px 0}
+.panel{min-width:0;padding:20px 22px;background:white;border:1px solid var(--line);border-radius:13px}.panel .spread{margin-bottom:13px}.panel p{font-size:14px;color:var(--muted)}
+#calls{height:224px;overflow:auto;border-block:1px solid var(--line);scrollbar-width:thin}
+#calls button{display:grid;grid-template-columns:32px 1fr auto;width:100%;text-align:left;font:13px var(--mono);padding:10px 8px;height:37px;border:0;border-bottom:1px solid #edf1ec;border-radius:0}
+#calls button span:first-child{color:var(--muted)}#calls button[aria-pressed=true],#calls button:hover{background:#ddf3ed;color:#06534c}#calls button.edited{background:#ffe6dc;color:var(--rust)}
+#calls button:focus-visible{outline-offset:-3px}#calls p{padding:24px 0}
+#detail{margin-top:14px}.fact{padding:11px 0;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:10px;align-items:baseline}.fact span{color:var(--muted);font-size:13px}.fact b{font:600 13px var(--mono);text-align:right}
+#action{margin:8px 0;font:600 23px/1.2 var(--mono);letter-spacing:-.04em;overflow-wrap:anywhere}
+#reason{color:var(--rust);margin-top:12px}#detailText{margin-bottom:17px}
+details{border-block:1px solid var(--line);padding:14px 0}summary{font-weight:650;cursor:pointer}details p{margin:12px 0}details code{overflow-wrap:anywhere}
+footer{font-size:13px;padding:16px 0 30px}button[hidden],[hidden]{display:none!important}
+@media(max-width:780px){
+.bar{height:56px}.brand span,.choice .label,#integrity,.name em{display:none}.brand{font-size:18px}.heading{margin:20px 0}.heading p{font-size:14px}
+.board{padding:16px;--left:115px;--gap:8px}.spread{flex-wrap:wrap;gap:8px}.legend{gap:12px;font-size:11px}
+.inspector{grid-template-columns:1fr}.choice{display:grid;grid-template-columns:1fr 1fr}.choice button{font-size:13px;padding:9px 4px}
+#result{display:grid;grid-template-columns:24px auto 1fr;gap:5px 9px;padding:12px}#explain{grid-area:2/1/3/4}#result button{grid-area:1/3/2/4}
+.name{font-size:12px;gap:6px}.name b{padding:3px;font-size:11px}.tick:nth-child(even){display:none}.transport{gap:6px}#seek{margin:0 3px}.panel{padding:16px}
+#clock{font-size:11px}#readout{font-size:12px}.lane{height:45px}.tick span{font-size:10px}.call{width:2px}
+}
+@media(max-width:425px){.board{--left:96px;padding:13px}.legend{gap:9px}.name b{display:none}#chart{margin-right:8px}.panel .spread{gap:5px}select{padding:7px}#download{font-size:12px}.transport button{width:29px;height:29px}}
+</style>
+</head>
+<body>
+<header><div class="bar">
+<div class="brand"><svg width="31" height="32" viewBox="0 0 32 32" aria-hidden="true"><path fill="#102c32" d="M1 8 16 0 31 8 16 16Z"/><path fill="#119781" d="M1 13 16 21 31 13V18L16 26 1 18Z"/><path fill="#55c4a4" d="M1 21 16 29 31 21V24L16 32 1 24Z"/></svg>Tomograph <span>Evidence lab</span></div>
+<div class="group"><span id="integrity">Checking recording…</span><button id="download" disabled>↓ Original JSON</button></div>
+</div></header>
+<main>
+<div class="heading"><div><div class="label">Virtax 0.1.21 · Offline replay</div>
+<h1>Who woke machine B?</h1>
+<p>Three processes competed to take over. The first to start acquired the lock last.</p></div></div>
+<noscript>Enable JavaScript to check this recording and inspect the timeline.</noscript>
+<p id="error" role="alert"></p>
+<div id="app" hidden>
+<div class="choice" role="group" aria-label="Test an offline edit">
+<span class="label">Challenge the trace</span>
+<button data-case="original">Original run</button><button data-case="duplicate-wake">Duplicate wake</button><button data-case="busy-read">Busy process read</button><button data-case="early-release">Early release</button>
+</div>
+<div id="result" role="status"><span id="symbol"></span><strong id="verdict"></strong><span id="explain"></span><button id="reset">Reset</button></div>
+<section class="board" aria-label="Interactive ownership timeline">
+<div class="spread"><h2>Lock ownership</h2><div class="legend"><span><i></i>Held lock</span><span><i class="wait"></i>Waiting</span><span><i class="dot"></i>CLI call</span><span><i class="diamond"></i>Mutation</span><span id="editKey" hidden><i style="background:#ff694c;width:9px;height:9px;border-radius:50%"></i>Edit</span></div></div>
+<div id="chart"><div id="grid"></div><div id="axis">Time · ms</div><div id="lanes"></div><div id="needle"><i></i></div></div>
+<div class="transport">
+<button id="play" aria-label="Play timeline"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path id="playIcon" fill="currentColor"/></svg></button>
+<button id="prev" aria-label="Previous event"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3 2h2v12H3zM13 2 5 8l8 6z"/></svg></button><button id="next" aria-label="Next event"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M11 2h2v12h-2zM3 2l8 6-8 6z"/></svg></button>
+<input id="seek" type="range" min="0" step="1" aria-label="Elapsed time in recording">
+<output id="clock"></output>
+</div><div id="readout"></div>
+</section>
+<div class="inspector">
+<section class="panel"><div class="spread"><h2>Command log</h2><select id="person" aria-label="Select process"></select></div>
+<div id="calls"></div></section>
+<section class="panel"><div class="spread"><h2>Event inspector</h2><span id="origin" class="label"></span></div>
+<div id="detail"><div id="action"></div><p id="detailText"></p><div id="facts"></div><p id="reason"></p></div></section>
+</div>
+<details><summary>Recording, checks and limitations</summary>
+<p>One Linux host, one machine B and a surviving measurement process. The original owner hibernated B. Two replacements raced while the third paused before trying the lock. Times use a single monotonic clock, starting at the first witness launch. A bar starts at lock verification and ends at observed exit. Dashed lines include startup and the deliberate delay.</p>
+<p>The initial lane shows the mutation counter only. The wake marker shows the per-process CLI log, recorded just after the independent counter. The two timestamps refer to one wake attempt. Other lanes show CLI action names from per-process logs. The command arguments were not published. Counts measure CLI invocations and cannot establish how many requests Virtax processed internally.</p>
+<p>The Python reviewer checked the complete recording at build time. This file checks its embedded SHA-256 fingerprint on open and evaluates the handoff rules in your browser. The fingerprint does not authenticate the host. Each challenge changes an in-memory copy. No VM starts and no commands are sent.</p>
+<div class="label">Pinned recording · SHA-256</div><code id="digest"></code>
+<p>Reproduce the selected check in the repository with <code id="command"></code>.</p>
+</details>
+<footer>Tomograph &nbsp; / &nbsp; Single-host recovery experiment &nbsp; · &nbsp; All times in milliseconds</footer>
+</div>
+</main>
+<script type="application/json" id="recording">__RECORDING__</script>
+<script>
+__ENGINE__
+</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const pin="__PIN__", raw=$("recording").textContent;
+let original, verdict, scenario, lanes, events, start, end, position, selected, frame=0;
+const ms=(ns,precision=3)=>((ns-start)/1e6).toFixed(precision);
+const pct=ns=>100*(ns-start)/(end-start)+"%";
+const explain={
+  original:"The wake owner sent one wake. The delayed process checked B again and found it running.",
+  "duplicate-wake":"The delayed process already confirmed B was running. Its final lookup was changed to a second wake.",
+  "busy-read":"A process that failed to get the lock now queries the VM. It must exit without calling Virtax.",
+  "early-release":"The delayed process is released 1 ns before the wake owner exits. This trial requires exit first."
+};
+const descriptions={
+  wait:"Wait for the requested VM phase. A separate lookup still has to confirm identity and placement.",
+  get:"Read machine state from Virtax. A lookup does not change the VM lifecycle.",
+  exec:"Run a guest probe. This log records the action name only.",
+  wake:"Ask Virtax to wake B. The command alone does not establish that B is running.",
+  hibernate:"Request hibernation of B. This timestamp comes from the independent mutation counter."
+};
+function build(data){
+  const {witness:w,schedule:s}=data, [a,b,c]=w.owners, parents=w.reply.supervisors;
+  start=a.launch_ns; end=c.exit_ns;
+  const win=s.contenders.find(x=>x.status===-9), busy=s.contenders.find(x=>x.status===75);
+  lanes=[
+    {name:"Initial owner",color:"#a8c4f1",owner:a,calls:[w.attempts[0]],note:"Mutation counter only"},
+    {name:"Wake owner",color:"#70e6c1",owner:b,calls:win.calls,note:"Won the lock"},
+    {name:"Busy process",color:"#ffbd80",owner:{launch_ns:busy.launch_ns,exit_ns:s.loser_exit_ns},calls:busy.calls,note:"Exited busy · 75"},
+    {name:"Delayed owner",color:"#c1afff",owner:c,calls:s.contenders[2].calls,note:"Finished recovery"}
+  ];
+  events=[];
+  function add(lane,t,title,description,edited=false,call=-1){
+    events.push({lane,t,title,description,edited,call});
+  }
+  lanes.forEach(({owner:o,calls},i)=>{
+    add(i,o.launch_ns,"Process launched",i===3?"This process started before both competitors and paused before attempting the lock.":"The process starts. It must verify ownership before accessing the VM.");
+    if(o.locked_ns) add(i,o.locked_ns,"Lock verified",i?"The process reopened the original lock and checked exclusive ownership.":"The first owner verified the inherited lab lock.");
+    add(i,o.exit_ns,i===2?"Busy exit":i===3?"Recovery complete":"Owner killed",i===2?"The lock was unavailable. The only allowed outcome is an exit with no Virtax calls.":i===3?"The final owner finished recovery. No later operation appears in this trace.":"The witness died by SIGKILL. A replacement must reconstruct pending work from disk.");
+    calls.forEach(({action,at_ns},j)=>{
+      const edited=i===2 || (i===3 && action==="wake");
+      add(i,at_ns,"vx machine "+action,edited?explain[scenario]:descriptions[action],edited,j);
+    });
+  });
+  add(0,parents[0].cli.observed.end_ns,"Hibernation observed","The witness checked B through separate provider reads.");
+  add(1,s.release_ns,"Race released","One write released both competing processes. The winner could proceed immediately.");
+  add(1,parents[1].confirmed.end_ns,"Hibernation confirmed","Fresh provider reads established that B was still hibernated before the wake.");
+  add(1,parents[1].cli.observed.end_ns,"Running observed","A witness independently observed B running after wake.");
+  add(3,s.resume_ns,"Delayed process released",scenario==="early-release"?explain[scenario]:"The wake owner has exited. The delayed process can now attempt ownership.",scenario==="early-release");
+  add(3,s.contenders[2].try_ns,"Lock attempted","The delayed process attempts to acquire the lock for the first time.");
+  add(3,parents[2].confirmed.end_ns,"Running confirmed","The delayed owner checked the VM again. It should finish recovery without sending wake.");
+  events.sort((a,b)=>a.t-b.t);
+}
+function chart(){
+  $("grid").innerHTML=[0,500,1000,1500,2000,2500].map(t=>'<div class="tick" style="left:'+pct(start+t*1e6)+'"><span>'+t+'</span></div>').join("");
+  $("person").replaceChildren();$("lanes").replaceChildren();
+  lanes.forEach(({name,owner:o,color,calls},i)=>{
+    $("person").add(new Option(name+" · "+calls.length,i));
+    const button=document.createElement("button");
+    button.className="lane"; button.style.setProperty("--color",color);
+    button.setAttribute("aria-label",name+", "+calls.length+" logged actions");
+    function mark(cls,t,until){
+      const width=until?";width:"+pct(start+until-t):"";
+      return '<i class="'+cls+'" style="left:'+pct(t)+width+'"></i>';
+    }
+    let html=mark("queue",o.launch_ns,o.locked_ns||o.exit_ns);
+    if(o.locked_ns)html+=mark("lease",o.locked_ns,o.exit_ns);
+    else html+='<i class="exit" style="left:'+pct(o.exit_ns)+'">×</i>';
+    for(const e of events.filter(e=>e.lane===i && (e.call>=0||e.edited))){
+      const mutation=e.call>=0 && ["wake","hibernate"].includes(calls[e.call].action);
+      html+=mark(e.edited?"diamond violation":mutation?"diamond":"call",e.t);
+    }
+    button.innerHTML='<span class="name"><b>0'+(i+1)+'</b>'+name+'<em>'+calls.length+'</em></span><span class="track">'+html+'</span>';
+    button.onclick=ev=>{
+      const rect=button.querySelector(".track").getBoundingClientRect();
+      if(!ev.detail || ev.clientX<rect.left) return selectLane(i);
+      const t=start+(ev.clientX-rect.left)/rect.width*(end-start);
+      const near=events.filter(e=>e.lane===i).sort((a,b)=>Math.abs(t-a.t)-Math.abs(t-b.t))[0];
+      go(near);
+    };
+    $("lanes").append(button);
+  });
+}
+function selectLane(i){
+  const rows=events.filter(e=>e.lane===i);
+  go(rows.find(e=>e.edited)||rows.find(e=>e.title==="vx machine wake")||rows.find(e=>e.call>=0)||rows.at(-1));
+}
+function show(e){
+  if(selected===e)return;
+  const lane=lanes[e.lane], change=selected?.lane!==e.lane;
+  selected=e;
+  $("readout").textContent=lane.name+"  /  "+e.title+(e.edited?"  ·  Edited":"");
+  $("person").value=String(e.lane);
+  document.querySelectorAll(".lane").forEach((b,i)=>b.setAttribute("aria-pressed",String(i===e.lane)));
+  if(change){
+    $("calls").replaceChildren();
+    lane.calls.forEach((item,j)=>{
+      const row=events.find(x=>x.lane===e.lane&&x.call===j);
+      const b=document.createElement("button");
+      b.className=row.edited?"edited":"";
+      b.innerHTML='<span>'+String(j+1).padStart(2,"0")+'</span><span>'+item.action+(row.edited?" · edited":"")+'</span><time>'+ms(item.at_ns)+' ms</time>';
+      b.onclick=()=>go(row);$("calls").append(b);
+    });
+    if(!lane.calls.length)$("calls").innerHTML="<p>No Virtax calls. This process exited busy before making a provider request.</p>";
+  }
+  Array.from($("calls").children).forEach((b,i)=>{
+    b.setAttribute("aria-pressed",String(i===e.call));
+    if(i===e.call){
+      const box=$("calls");
+      const offset=b.getBoundingClientRect().top-box.getBoundingClientRect().top;
+      if(offset<0||offset+b.offsetHeight>box.clientHeight)box.scrollTop+=offset-box.clientHeight/2+b.offsetHeight/2;
+    }
+  });
+  $("origin").textContent=e.edited?"Offline edit":"Recorded event";
+  $("action").textContent=e.title;
+  $("detailText").textContent=e.description;
+  const facts=[["Process",lane.name],["Elapsed",ms(e.t,6)+" ms"],["Role",lane.note]];
+  $("facts").innerHTML=facts.map(([key,value])=>'<div class="fact"><span>'+key+'</span><b>'+value+'</b></div>').join("");
+  $("reason").textContent=e.edited?"Verifier · "+verdict.reason:"";
+}
+function seek(t){
+  position=Math.max(start,Math.min(end,Math.round(t)));
+  $("seek").value=position-start;$("clock").textContent=ms(position)+" ms";
+  $("chart").style.setProperty("--x",pct(position));
+  show(events.filter(e=>e.t<=position).at(-1));
+}
+function pause(){
+  cancelAnimationFrame(frame);frame=0;
+  $("playIcon").setAttribute("d","M4 1 15 8 4 15Z");$("play").setAttribute("aria-label","Play timeline");
+}
+function go(e){pause();seek(e.t)}
+function choose(key){
+  pause();scenario=key;selected=null;
+  verdict=evaluateHandoff(original,key);
+  if(verdict.accepted!==(key==="original"))throw Error("Unexpected verifier outcome");
+  build(verdict.report);chart();
+  $("seek").max=end-start;
+  $("result").classList.toggle("bad",!verdict.accepted);
+  $("symbol").textContent=verdict.accepted?"✓":"×";
+  $("verdict").textContent=verdict.accepted?"Trace verified":"Edit rejected";
+  $("explain").textContent=explain[key];$("reset").hidden=verdict.accepted;
+  $("editKey").hidden=verdict.accepted;
+  $("command").textContent="python3 scripts/review.py --handoff "+key;
+  document.querySelectorAll("[data-case]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.case===key)));
+  go(events.find(e=>e.edited)||events.find(e=>e.title==="vx machine wake"));
+}
+function fail(error){
+  pause();$("app").hidden=true;$("download").disabled=true;$("integrity").textContent="Check failed";
+  $("error").textContent="Review unavailable. "+error.message;
+}
+async function initialize(){
+  if(!window.crypto?.subtle)throw Error("Open the downloaded HTML file directly in a modern browser for the SHA-256 check.");
+  const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(raw));
+  const hex=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,"0")).join("");
+  if(hex!==pin)throw Error("Recording fingerprint mismatch. Download a fresh copy.");
+  original=JSON.parse(raw);
+  $("digest").textContent=pin;$("integrity").textContent="✓ SHA-256 matched";
+  $("app").hidden=false;
+  choose("original");
+  $("download").disabled=false;
+  $("download").onclick=()=>{
+    const url=URL.createObjectURL(new Blob([raw],{type:"application/json"}));
+    const a=document.createElement("a");a.href=url;a.download="delayed.json";a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  };
+  document.querySelectorAll("[data-case]").forEach(b=>b.onclick=()=>{try{choose(b.dataset.case)}catch(err){fail(err)}});
+  $("reset").onclick=()=>choose("original");
+  $("person").onchange=()=>selectLane(Number($("person").value));
+  $("prev").onclick=()=>go(events.filter(e=>e.t<position).at(-1)||events[0]);
+  $("next").onclick=()=>go(events.find(e=>e.t>position)||events.at(-1));
+  $("seek").oninput=()=>{pause();seek(start+Number($("seek").value))};
+  $("play").onclick=()=>{
+    if(frame)return pause();
+    if(position>=end)seek(start);
+    const from=position, began=performance.now();
+    $("playIcon").setAttribute("d","M3 1h4v14H3zM10 1h4v14h-4z");$("play").setAttribute("aria-label","Pause timeline");
+    function tick(now){
+      seek(from+(now-began)*250000);
+      if(position>=end)pause();else frame=requestAnimationFrame(tick);
+    }
+    frame=requestAnimationFrame(tick);
+  };
+}
+initialize().catch(fail);
+</script>
+</body>
+</html>
