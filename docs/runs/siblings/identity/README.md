@@ -128,3 +128,24 @@ Each row starts at the observed death of its own supervisor. These are observati
 Run `python3 scripts/orphan_review.py` to check the recording digest, both orderings, replacement checks and nested lifecycle evidence. The [local tests](../../../../infra/test_sibling_epoch.py) also change placement between intent and release and verify that no mutation follows.
 
 The [drill](../../../../infra/#supervisor-loss-before-dispatch) requires cooperating supervisors using the same directory and a surviving witness holding the lab lock. It does not establish provider-side request counts, recovery during an in-flight CLI call, or safety across hosts.
+
+## When only the Virtax command survives
+
+Killing a writer does not cancel its child process. In a [separate Virtax 0.1.21 recording](cli.json), the writer launched the real `vx` command for B. The witness stopped the CLI with SIGSTOP and verified its stopped state and parent. It then killed and reaped both the supervisor and the writer. The CLI was still alive, adopted by the witness.
+
+A new supervisor tried to acquire the run directory lock. It returned busy both times. The witness resumed each surviving CLI and waited for a successful exit. Only then did the next supervisor acquire the lock and check the original machine's identity, phase and placement.
+
+| Event after the observed CLI stop | Hibernate | Wake |
+| --- | ---: | ---: |
+| Supervisor reaped | 1.110 ms | 3.167 ms |
+| Writer reaped | 1.256 ms | 3.396 ms |
+| Takeover refused | 30.282 ms | 33.874 ms |
+| Resume requested | 30.283 ms | 33.875 ms |
+| CLI exited successfully | 34.991 ms | 38.887 ms |
+| Replacement confirmed B | 185.908 ms | 103.994 ms |
+
+Each column uses its own monotonic clock origin. In this profile the first two writer markers mean the witness observed a stopped CLI. The final marker still means recovery completed. These timings describe one run. A made nine ordered updates over the surrounding lifecycle. CPU enforcement remained disabled.
+
+Run `python3 scripts/cli_review.py` to verify the pinned recording, event order, fresh provider checks and nested lifecycle. The [local fixture](../../../../infra/test_sibling_epoch.py) also checks that a CLI error after mutation and a placement change after success both stop advancement without a retry.
+
+The [live drill](../../../../infra/#when-the-virtax-command-survives-both-parents) exercises cooperating processes on one Linux host with the outer lab lock intact. The CLI inherits the run directory lock across exec. The stop occurs after process launch, with no observation of when the provider accepted the request. This leaves request counts, lost replies after acceptance and host failure unverified.

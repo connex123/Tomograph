@@ -96,6 +96,19 @@ fn dispatch(action: &str, b: &str) -> Result<()> {
         &format!("{action}.intent"),
         &json!({"machine":b,"action":action}),
     )?;
+    // The witness owns the timeout here. Keep the actual CLI as a direct
+    // child and its output independent of the writer's lifetime.
+    if env::var_os("TOMO_CLI_CUT").is_some() {
+        let mut child = Command::new("vx")
+            .args(["machine", action, b])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()?;
+        println!("CLI {action} {} {}", std::process::id(), child.id());
+        std::io::stdout().flush()?;
+        child.wait()?;
+        return Err("CLI exited before writer interruption".into());
+    }
     // Gate between durable intent and dispatch in the orphan drill only.
     if env::var_os("TOMO_ORPHAN_GATE").is_some() {
         println!("READY {action} {}", std::process::id());

@@ -17,10 +17,10 @@ BUSY = 75
 PR_SET_CHILD_SUBREAPER = 36
 
 
-def supervisor(binary, pin):
+def supervisor(binary, pin, *, cli=False):
     check_lock()
-    # Each contender independently opens the directory. Only the writer and
-    # its parent share this description. Explicit unlock would release both.
+    # Each contender independently opens the directory. Descendants inherit
+    # this open file description. An explicit unlock would release it for all.
     lease = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -28,10 +28,14 @@ def supervisor(binary, pin):
         return BUSY
     mode, confirmation = prepare(binary, pin)
     print(encode([mode, confirmation, time.monotonic_ns()]).decode(), flush=True)
+    env = os.environ.copy()
+    env.pop("TOMO_ORPHAN_GATE", None)
+    env.pop("TOMO_CLI_CUT", None)
+    env["TOMO_CLI_CUT" if cli else "TOMO_ORPHAN_GATE"] = "1"
     with open(mode+".stderr", "xb") as log:
         child = subprocess.Popen([binary, mode], pass_fds=(9, lease), stderr=log,
                                  stdout=subprocess.PIPE if mode == "recover" else None,
-                                 env=dict(os.environ, TOMO_ORPHAN_GATE="1"))
+                                 env=env)
     if mode == "recover":
         with child.stdout:
             require(line(child.stdout, 230) == "RECOVERED", "recovery failed")
@@ -101,8 +105,8 @@ def interrupt(child, mode, marker, command):
             dict(exit_ns=ended, status=status, ready_ns=ready, release_ns=release, blocked_ns=denials))
 
 
-def witness(binary, pin, expected):
-    command = [sys.executable, __file__, str(binary), pin]
+def witness(binary, pin, expected, script, cut):
+    command = [sys.executable, script, str(binary), pin]
     launch = time.monotonic_ns()
     with open(expected+".supervisor.log", "xb") as log:
         child = subprocess.Popen(command, pass_fds=(9,), start_new_session=True, stdin=subprocess.PIPE,
@@ -116,9 +120,13 @@ def witness(binary, pin, expected):
                 marked, finished = map(int, marker.split())
                 require(child.wait(timeout=10) == 0, "recovery supervisor failed")
                 writer = dict(marker_ns=marked, exit_ns=finished, status=0)
-                parent = dict(exit_ns=time.monotonic_ns(), status=0, ready_ns=None, release_ns=None, blocked_ns=[])
+                parent = dict(exit_ns=time.monotonic_ns(), status=0)
+                if cut is interrupt:
+                    parent.update(ready_ns=None, release_ns=None, blocked_ns=[])
+                else:
+                    parent.update(cli=None)
             else:
-                writer, parent = interrupt(child, mode, marker, command)
+                writer, parent = cut(child, mode, marker, command)
             return (dict(mode=mode, launch_ns=started, **writer),
                     dict(mode=mode, launch_ns=launch, confirmed=confirmation, **parent))
         finally:
@@ -127,12 +135,12 @@ def witness(binary, pin, expected):
                 child.wait(timeout=10)
 
 
-def campaign(binary):
+def campaign(binary, script=__file__, cut=interrupt):
     check_lock()
     require(ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0, "subreaper unavailable")
     pin, _, _ = anchor(binary)
     reserve("supervisor.intent", b"tomo.supervisor.v1\n")
-    results = [witness(binary, pin, mode) for mode in MODES]
+    results = [witness(binary, pin, mode, script, cut) for mode in MODES]
     check_lock()
     reserve("supervisor.json", encode(dict(schema="tomo.supervisor.v1", writers=[r[0] for r in results])))
     reserve("lifetimes.json", encode([r[1] for r in results]))

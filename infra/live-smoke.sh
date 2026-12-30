@@ -7,9 +7,10 @@ epoch=off
 supervisor=epoch_supervisor.py
 accounting=off
 probe=sibling_probe.py
-if [[ $# == 2 && ( $2 == --accounting || $2 == --identity || $2 == --epoch-crash || $2 == --supervisor-loss || $2 == --orphan-writer ) ]]; then
+if [[ $# == 2 && ( $2 == --accounting || $2 == --identity || $2 == --epoch-crash || $2 == --supervisor-loss || $2 == --orphan-writer || $2 == --cli-loss ) ]]; then
   if [[ $2 != --accounting ]]; then probe=identity_probe.py; fi
-  if [[ $2 == --epoch-crash || $2 == --supervisor-loss || $2 == --orphan-writer ]]; then
+  if [[ $2 == --epoch-crash || $2 == --supervisor-loss || $2 == --orphan-writer || $2 == --cli-loss ]]; then
+    if [[ $2 == --cli-loss ]]; then supervisor=cli_loss.py; fi
     if [[ $2 == --orphan-writer ]]; then supervisor=orphan_writer.py; fi
     if [[ $2 == --supervisor-loss ]]; then supervisor=supervisor_loss.py; fi
     epoch=on
@@ -21,7 +22,7 @@ if [[ $# == 2 && ( $2 == --accounting || $2 == --identity || $2 == --epoch-crash
   set -- "$1"
 fi
 if [ "$#" != 1 ] || [ "$1" != "--live-disposable" ]; then
-  echo "Usage: live-smoke.sh --live-disposable [--accounting|--identity|--epoch-crash|--supervisor-loss|--orphan-writer] (exclusive empty lab only)" >&2
+  echo "Usage: live-smoke.sh --live-disposable [--accounting|--identity|--epoch-crash|--supervisor-loss|--orphan-writer|--cli-loss] (exclusive empty lab only)" >&2
   exit 2
 fi
 : "${VIRTAX_API:?set the dedicated lab endpoint}"

@@ -32,11 +32,25 @@ else:
     valid = {"hibernate": ("running","hibernated"), "wake": ("hibernated","running")}
     before, after = valid[action]
     assert state == before
+    if Path("check-cli").exists():
+        import fcntl, os, time
+        # An independent open must conflict even inside the surviving CLI.
+        lease = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            Path(action+".mutation").write_text(str(time.monotonic_ns()))
+        else:
+            sys.exit("unlocked dispatch")
+        finally:
+            os.close(lease)
     Path("phase").write_text(after)
     if action == "hibernate" and Path("fault").exists():
         fault = Path("fault").read_text()
         if fault == "moving":
             Path("migration").touch()
+        elif fault == "cli-error":
+            sys.exit(42)
         elif fault == "worker":
             Path("different-worker").touch()
         elif fault == "alias":
@@ -208,3 +222,42 @@ class Controller(unittest.TestCase):
         self.assertEqual((self.work/"calls").read_text().splitlines(), ["get", "get"])
         self.assertEqual((self.work/"phase").read_text(), "running")
         self.assertFalse((self.work/"lifetimes.json").exists())
+
+    def test_cli_retains_lease_after_both_parents_die(self):
+        (self.work/"check-cli").touch()
+        self.assertEqual(self.launch("cli_loss.py"), 0)
+        self.assertNotEqual(self.launch("cli_loss.py"), 0)
+        parents = json.loads((self.work/"lifetimes.json").read_bytes())
+        writers = json.loads((self.work/"supervisor.json").read_bytes())["writers"]
+        self.assertEqual([p["status"] for p in parents], [-9, -9, 0])
+        self.assertEqual([w["status"] for w in writers], [-9, -9, 0])
+        self.assertIsNone(parents[-1]["cli"])
+        for i, action in enumerate(("hibernate", "wake")):
+            parent, writer, replacement = parents[i], writers[i], parents[i+1]
+            cli = parent["cli"]
+            self.assertEqual(cli["status"], 0)
+            mutation = int((self.work/(action+".mutation")).read_text())
+            times = [writer["marker_ns"], parent["exit_ns"], writer["exit_ns"],
+                     cli["blocked_ns"], cli["resume_ns"], mutation, cli["exit_ns"],
+                     replacement["launch_ns"], replacement["confirmed"]["start_ns"],
+                     replacement["confirmed"]["end_ns"], writers[i+1]["launch_ns"]]
+            self.assertEqual(times, sorted(set(times)))
+        self.assertEqual((self.work/"calls").read_text().splitlines(),
+                         ["get", "hibernate", "wait", "get", "wait", "get", "get",
+                          "wake", "wait", "get", "wait", "get", "get"])
+
+    def refuse_cli(self, fault, expected):
+        (self.work/"fault").write_text(fault)
+        self.assertNotEqual(self.launch("cli_loss.py"), 0)
+        self.assertNotEqual(self.launch("cli_loss.py"), 0)
+        self.assertEqual((self.work/"calls").read_text().splitlines(), expected)
+        self.assertEqual((self.work/"phase").read_text(), "hibernated")
+        self.assertTrue((self.work/"hibernate.intent").exists())
+        for name in ("wake.reserved", "wake.intent", "lifetimes.json", "supervisor.json"):
+            self.assertFalse((self.work/name).exists())
+
+    def test_cli_error_after_mutation_does_not_retry(self):
+        self.refuse_cli("cli-error", ["get", "hibernate"])
+
+    def test_cli_success_with_migration_does_not_advance(self):
+        self.refuse_cli("moving", ["get", "hibernate", "wait", "get"])

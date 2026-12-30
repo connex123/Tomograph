@@ -89,3 +89,16 @@ bash infra/live-smoke.sh --live-disposable --orphan-writer
 ```
 
 The witness adopts the surviving writer and checks its process handle during two independent attempts to acquire the run directory lock. The writer must inherit that lock. Never explicitly unlock its shared file description or replace the run directory. Only the test harness can release the writer's stdin gate. A failed gate can leave a durable intent without a provider request. Preserve the private directory and follow the reconciliation procedure above. Export only `orphan.json` from a completed drill.
+
+### When the Virtax command survives both parents
+
+Use the same empty lab and Linux prerequisites as the [surviving writer drill](#supervisor-loss-before-dispatch).
+
+```sh
+cargo build --locked -p tomo-controller --example epoch_worker
+bash infra/live-smoke.sh --live-disposable --cli-loss
+```
+
+Only this profile spawns the mutating `vx` command directly. The witness enforces a 100 second deadline after resume. It observes a stopped child of the writer, kills the supervisor and writer, then verifies adoption of the CLI before attempting takeover. The contender must exit busy. The witness resumes and reaps the CLI before launching the next supervisor.
+
+If the CLI exits early, times out or returns an error, treat the operation as unresolved. Keep the private directory, check for a surviving or stopped command, and reconcile the exact VM under the lab lock before any cleanup. A failed CLI can still have changed the VM. Never repeat the operation based on its exit status. Only export `cli.json` after the complete lifecycle and inventory checks.
