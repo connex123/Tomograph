@@ -47,3 +47,16 @@ The [drill](examples/budget_drill.rs) starts two finite CPU workers and reverses
 The example uses Linux process user and system ticks, a process start time check and a pidfd opened for each owned child. The remaining binding fields are local labels. Only the target receives SIGSTOP. The supervisor verifies the stopped state and a stable CPU counter while the sibling advances by at least three ticks. It checks that polling cannot deliver a second breach, then terminates and reaps both workers. A parent-death signal protects against leaving a stopped worker behind if the supervising thread dies.
 
 This exercises the [cumulative policy](../collector/#cumulative-budgets) on processes. CPU ticks measure scheduling progress, not useful guest work. The [live Virtax trials](../../docs/runs/siblings/) still lack exclusive per-VM attribution. Do not signal KVM holders based on this example. Durable pause dispatch, recovery of a pending breach and forensic capture remain open.
+
+## Recover a wall deadline
+
+[DeadlineGuard](src/deadline.rs) records one wall-clock pause request per dedicated journal. The owner must serialize the target's lifecycle, use a stable private directory, retain the original schedule outside the journal and use a single path per target generation. The request digest covers the machine, worker, generation, host boot and absolute monotonic deadline. Reopening the journal with any of these changed fails.
+
+1. Create the journal once. A pending request survives a writer restart. Poll with fresh provider observations even when CPU samples are unavailable.
+2. At the deadline, require the expected running incarnation. Commit the dispatch marker, then check again before making a single pause call. A changed precondition after the commit consumes the opportunity to dispatch.
+3. If the reply is lost, reopen with `recover` and inspect the target. The controller never repeats a marked pause. A still-running machine remains uncertain. A crash between commit and the call can leave the operation unperformed.
+4. Only a paused observation for the scheduled incarnation completes the journal. The receipt contains the observation time and a provider-supplied digest. Confirmation describes that observation. It cannot prove that the machine stayed paused or which actor paused it.
+
+Run `cargo test --locked -p tomo-controller --test deadline_crash` for writer deaths before and after a simulated provider effect. Run the [local Linux drill](#local-linux-budget-drill) for actual child processes. In the wall-clock trials the drill signals an owned pidfd, discards the successful reply, reopens the journal and checks the stopped state. Its temporary journal is deleted after the trial. CPU-triggered trials still exercise the in-memory policy.
+
+The provider must supply a fresh identity, reject moving targets and bind the action to that incarnation. The journal lock protects one file. It cannot exclude unrelated lifecycle writers, authenticate receipts or detect rollback of an entire database. Virtax 0.1.21 exposes placement but no authoritative machine-to-host-PID binding in its public machine record. Its pause request lacks an incarnation precondition. This implementation does not connect the deadline guard to Virtax.

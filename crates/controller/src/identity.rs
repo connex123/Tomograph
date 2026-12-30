@@ -1,11 +1,7 @@
 //! Durable issuance for one shadow-policy slot. A restart always recovers
 //! unbound. Samples and advisory decisions deliberately never survive a writer.
 use sha2::{Digest, Sha256};
-use std::{
-    fs::{self, File},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
-    path::Path,
-};
+use std::path::Path;
 use tomo_collector::shadow::{Binding, Decision, Guard, Invalid, Sample};
 use tomo_journal::{Error, Journal, Result, Run};
 
@@ -19,15 +15,6 @@ pub struct DurableGuard {
     current: Option<u64>,
     guard: Guard,
     failed: bool,
-}
-
-fn directory(path: &Path) -> Result<&Path> {
-    let dir = path.parent().ok_or(Error::InvalidTransition)?;
-    let meta = fs::symlink_metadata(dir).map_err(Error::Io)?;
-    if !meta.is_dir() || meta.mode() & 0o077 != 0 {
-        return Err(Error::InvalidTransition);
-    }
-    Ok(dir)
 }
 
 fn fingerprint(b: Binding) -> [u8; 32] {
@@ -48,33 +35,22 @@ fn fingerprint(b: Binding) -> [u8; 32] {
 impl DurableGuard {
     /// Provision once in a private stable directory. Never use as a recovery fallback.
     pub fn create(path: &Path, slot: [u8; 32]) -> Result<Self> {
-        let dir = directory(path)?;
         if slot == [0; 32] {
             return Err(Error::InvalidTransition);
         }
-        File::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(Error::Io)?;
-        let mut journal = Journal::open(path)?;
+        let mut journal = crate::private::create(path)?;
         let run = journal.begin_run(DEPLOYMENT, SLOT, &slot)?;
         journal.initialize_epochs(&run)?;
-        File::open(dir)
-            .and_then(|f| f.sync_all())
-            .map_err(Error::Io)?;
+        crate::private::sync_parent(path)?;
         Ok(Self::unbound(journal, run, 0))
     }
 
     /// Reopen only this slot. A concurrent writer or missing state is fatal.
     pub fn recover(path: &Path, slot: [u8; 32]) -> Result<Self> {
-        directory(path)?;
-        let meta = fs::symlink_metadata(path).map_err(Error::Io)?;
-        if !meta.is_file() || meta.nlink() != 1 || meta.mode() & 0o077 != 0 || slot == [0; 32] {
+        if slot == [0; 32] {
             return Err(Error::InvalidTransition);
         }
-        let mut journal = Journal::open_existing(path)?;
+        let mut journal = crate::private::recover(path)?;
         let run = journal.resume_run(DEPLOYMENT, SLOT, &slot)?;
         let high = journal.recover_epochs(&run)?;
         Ok(Self::unbound(journal, run, high))

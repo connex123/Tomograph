@@ -1,7 +1,9 @@
 //! Local experiment using only compiled-in sources and controlled test images.
 //! Never execute bytes supplied in a report or read from an image.
+pub mod deadline;
 mod evidence;
 pub mod identity;
+mod private;
 pub use evidence::verify_evidence;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

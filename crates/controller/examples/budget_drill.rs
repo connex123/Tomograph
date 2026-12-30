@@ -1,4 +1,6 @@
 //! Linux-only local demonstration. Never accepts a PID, command, or VM target.
+#[path = "budget_drill/receipt.rs"]
+mod receipt;
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -196,6 +198,7 @@ impl Worker {
 }
 
 fn drill(target: usize, telemetry: bool) -> Result<Value> {
+    let deadline_us = receipt::now()? + DEADLINE_US;
     let clock = Instant::now();
     let mut workers = Vec::new();
     for slot in 0..2 {
@@ -234,7 +237,11 @@ fn drill(target: usize, telemetry: bool) -> Result<Value> {
         _ => return Err(Error::other("unexpected trigger")),
     };
     let decision_us = clock.elapsed().as_micros() as u64;
-    workers[target].pause()?;
+    if telemetry {
+        workers[target].pause()?;
+    } else {
+        receipt::exercise(&workers[target], deadline_us)?;
+    }
     let confirmed_us = clock.elapsed().as_micros() as u64;
     let paused = workers[target].reading()?.ticks;
     let before = workers[sibling].reading()?.ticks;
@@ -268,7 +275,7 @@ fn drill(target: usize, telemetry: bool) -> Result<Value> {
         final_state.stopped && final_state.ticks == paused,
         "pause lost",
     )?;
-    let result = json!({"target": target, "trigger": trigger, "pause_confirmed": true,
+    let result = json!({"target": target, "trigger": trigger, "lost_reply_reconciled": !telemetry, "pause_confirmed": true,
         "decision_us":decision_us, "pause_confirmed_us":confirmed_us,
         "cpu_limit_us":CPU_US, "deadline_us":if telemetry {8_000_000} else {DEADLINE_US},
         "cpu_charged_us": telemetry.then(|| workers[target].window.charged_us()),
