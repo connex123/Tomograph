@@ -177,3 +177,32 @@ The writer saved an intent, launched the real CLI with its output discarded and 
 The [local controls](../../../../infra/test_sibling_epoch.py) count CLI calls. A simulated exit code of 42 after mutation allowed recovery with one hibernate and one wake. A successful exit without a state change stopped the run. A migration between the witness check and the replacement check also stopped it.
 
 The [live drill](../../../../infra/#lost-command-results) withheld the CLI result from the controller. It did not drop network packets or independently count provider requests. The outer witness and lab lock survived. This experiment cannot establish exactly-once execution by the provider.
+
+## When the replacement cannot confirm the VM
+
+The [previous experiment](#when-the-writer-never-reads-the-result) withheld each mutating command's exit status. This drill also withholds the machine lookup from two successive recovery supervisors after each writer dies. A successful wait alone cannot establish the machine's identity and placement.
+
+The [completed Virtax 0.1.21 run](pending.json) recorded one hibernate and one wake across four failed recovery checks. Each replacement waited for fresh state before advancing. A completed nine ordered updates over the surrounding lifecycle.
+
+| Pending action | CLI attempt | First refusal | Second refusal | Fresh confirmation |
+| --- | ---: | ---: | ---: | ---: |
+| Hibernate | 125.235 ms | 443.739 ms | 585.430 ms | 711.788 ms |
+| Wake | 1381.060 ms | 1620.316 ms | 1751.544 ms | 1881.107 ms |
+
+Times are offsets from the first supervisor launch on one host. Replay the pinned evidence offline from the repository root.
+
+```sh
+python3 scripts/pending_review.py --timeline
+```
+
+### What counts as an attempt
+
+A [private CLI wrapper](../../../../infra/count_vx.py) records each hibernate or wake invocation for B before executing Virtax. The counter runs independently of the writer's intent files. The witness checks that failed recovery leaves the counter unchanged, the original intent intact and the next step unreserved. The [offline verifier](../../../../scripts/pending_review.py) checks both attempts against the writer lifetimes and all four recovery intervals against the nested VM observations.
+
+The wrapper forwards the real read, checks the returned machine ID, discards the response and signals failure. The witness requires a fresh fault marker as well as the expected supervisor exit and an empty launch channel. A real provider failure or a changed placement on the final check stops the run. The [local tests](../../../../infra/test_sibling_epoch.py) exercise both cases.
+
+### Interrupted trial
+
+The first live attempt stopped after one hibernate invocation. The harness had mistaken routine progress output from `vx machine wait` on stderr for a failed protocol check. The VM was hibernated and the wake step remained unreserved. The operator matched the lab resources to the creation receipts and removed them. The revised harness keeps stderr in private logs and checks stdout for a writer launch. The interrupted trial contributes no counts to the completed run.
+
+The [drill](../../../../infra/#missing-vm-reads-after-a-lost-result) counts invocations in the supervised process tree. It cannot see retries inside the CLI or establish exactly-once processing by Virtax. The missing reads are injected and the lab lock stays held.

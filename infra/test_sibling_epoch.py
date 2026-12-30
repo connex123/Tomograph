@@ -19,6 +19,14 @@ with open("calls","a") as f:
     print(action, file=f)
 if action == "get":
     data = dict(id=mid,name="tomo-fixture-B",phase=state,wanted=state)
+    if state == "hibernated" and Path("pending-fault").exists():
+        # The first read is the witness, then two injected outages, then recovery.
+        read = Path("calls").read_text().splitlines().count("wait")
+        fault = Path("pending-fault").read_text()
+        if read == 2 and fault == "get-error":
+            sys.exit(74)
+        if read == 4 and fault == "migration":
+            data["moving"] = "other"
     if state == "running":
         data["on"] = "lab"
     if Path("migration").exists() or (Path("drift").exists() and Path("hibernate.intent").exists()):
@@ -30,6 +38,7 @@ if action == "get":
     if state == "hibernated" and Path("drift-after-witness").exists():
         Path("migration").touch()
 elif action == "wait":
+    print("Waiting for the machine to be "+state, file=sys.stderr)
     assert args == [state]
 else:
     valid = {"hibernate": ("running","hibernated"), "wake": ("hibernated","running")}
@@ -313,3 +322,50 @@ class Controller(unittest.TestCase):
     def test_reply_replacement_cannot_reuse_witness_observation(self):
         self.refuse_reply("drift-after-witness", "hibernated",
                           ["get", "hibernate", "wait", "get", "wait", "get"])
+
+    def pending_attempts(self):
+        return [json.loads(line) for line in (self.work/"attempts.jsonl").read_text().splitlines()]
+
+    def test_pending_reads_resume_without_repeating_mutations(self):
+        self.assertEqual(self.launch("pending_loss.py"), 0)
+        self.assertNotEqual(self.launch("pending_loss.py"), 0)
+        # Compare the independent counter with the real arguments seen by the fake.
+        checks = ["wait", "get"] * 5 + ["get"]
+        self.assertEqual((self.work/"calls").read_text().splitlines(),
+                         ["get", "hibernate"] + checks + ["wake"] + checks)
+        attempts = self.pending_attempts()
+        self.assertEqual([(a["action"], a["machine"]) for a in attempts],
+                         [("hibernate", 1), ("wake", 1)])
+        refusals = json.loads((self.work/"refusals.json").read_bytes())
+        self.assertEqual(len(refusals), 4)
+        parents = json.loads((self.work/"lifetimes.json").read_bytes())
+        writers = json.loads((self.work/"supervisor.json").read_bytes())["writers"]
+        for i, attempt in enumerate(attempts):
+            cli = parents[i]["cli"]
+            times = [writers[i]["launch_ns"], attempt["at_ns"], cli["done_ns"], cli["reaped_ns"]]
+            for j, refusal in enumerate(refusals[2*i:2*i+2]):
+                log = self.work / f"{attempt['action']}.{j}.stderr"
+                self.assertIn("Waiting for the machine", log.read_text())
+                self.assertEqual(refusal["pending"], attempt["action"])
+                self.assertEqual(refusal["status"], 76)
+                times.extend([refusal["start_ns"], refusal["drop_ns"], refusal["end_ns"]])
+            times.extend([parents[i+1]["launch_ns"], parents[i+1]["confirmed"]["start_ns"]])
+            self.assertEqual(times, sorted(set(times)))
+
+    def refuse_pending(self, fault, reads):
+        (self.work/"pending-fault").write_text(fault)
+        self.assertNotEqual(self.launch("pending_loss.py"), 0)
+        self.assertNotEqual(self.launch("pending_loss.py"), 0)
+        self.assertEqual((self.work/"calls").read_text().splitlines(),
+                         ["get", "hibernate"] + ["wait", "get"] * reads)
+        self.assertEqual([a["action"] for a in self.pending_attempts()], ["hibernate"])
+        self.assertEqual((self.work/"phase").read_text(), "hibernated")
+        self.assertTrue((self.work/"hibernate.intent").exists())
+        for name in ("wake.reserved", "wake.intent", "lifetimes.json", "supervisor.json", "refusals.json"):
+            self.assertFalse((self.work/name).exists())
+
+    def test_pending_real_get_error_is_not_an_injected_drop(self):
+        self.refuse_pending("get-error", 2)
+
+    def test_pending_recovery_rechecks_placement_after_two_drops(self):
+        self.refuse_pending("migration", 4)

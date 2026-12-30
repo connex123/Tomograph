@@ -115,3 +115,16 @@ bash infra/live-smoke.sh --live-disposable --reply-loss
 The writer parks after launching the mutating CLI. The witness polls the process handle without collecting its exit status. It requires an exited, unreaped child of the original writer, checks the pinned target and observes the requested phase through separate read-only commands. Only after both parents die can the witness reap the CLI. The next supervisor receives no exit status or observation. It must query the provider again before starting a new writer.
 
 Treat an interrupted run as unresolved. Preserve the private run directory and reconcile the exact VM and inventories under the lab lock before cleanup. Never retry based on a missing reply. Publish only `reply.json` from a complete run.
+
+### Missing VM reads after a lost result
+
+Use the same [dedicated Linux lab and build](#lost-command-results). Run from the checkout root.
+
+```sh
+cargo build --locked -p tomo-controller --example epoch_worker
+bash infra/live-smoke.sh --live-disposable --pending-loss
+```
+
+The witness installs a private `vx` wrapper only for the recovery subprocess tree. It records hibernate and wake attempts against B immediately before forwarding them. It does not change the host installation. During each deliberately impaired recovery, it runs the real machine lookup and withholds the successful response. Two separate supervisors must return unresolved for each pending action. The witness checks the receipts, reservations, intents and attempt log before allowing another recovery.
+
+An unexpected failure, missing fault marker or changed placement stops the run. Preserve all private evidence, check the exact target under the lab lock, and reconcile all inventories. Never clear an intent to force another command. Export only `pending.json` after successful cleanup. The CLI counter cannot see provider-internal retries.

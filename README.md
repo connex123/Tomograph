@@ -12,7 +12,7 @@ Tomograph records what changes when you fork a running Virtax machine. Follow a 
 
 **What if the supervisor dies first?** [Replay four blocked takeovers](docs/runs/siblings/identity/#when-the-writer-outlives-its-supervisor) while the original writers still held the lock, before and after their Virtax commands. Then [watch what happens when only the command survives](docs/runs/siblings/identity/#when-only-the-virtax-command-survives).
 
-**What if the VM changes but the writer never reads the result?** [Replay both lost results](docs/runs/siblings/identity/#when-the-writer-never-reads-the-result) with `python3 scripts/reply_review.py --timeline`. Each replacement checked the original VM again before advancing.
+**What if the VM changes but the writer never reads the result?** [Replay both lost results](docs/runs/siblings/identity/#when-the-writer-never-reads-the-result) with `python3 scripts/reply_review.py --timeline`. Each replacement checked the original VM again before advancing. [Withhold four more reads](docs/runs/siblings/identity/#when-the-replacement-cannot-confirm-the-vm) and count the commands. The live run recorded one hibernate and one wake.
 
 **Which sibling used the CPU?** [Replay two live trials](docs/runs/siblings/). A quiet sibling used 30 ms while the shared cgroup accumulated 95 ms. The budget evaluator refused to charge the sibling for the group.
 
