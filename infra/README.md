@@ -141,3 +141,16 @@ bash infra/live-smoke.sh --live-disposable --witness-loss
 The shell and measurement process close their copies of the original lock descriptor. The first witness inherits it. Each successor opens the existing lock file independently, takes a nonblocking exclusive lock and checks the saved device, inode, host boot, worker binary and VM receipts. The original intent and reservations select the next operation. A CLI attempt log must agree with them. The replacement supervisor confirms provider state before launching its writer.
 
 A busy or mismatched lock, an ambiguous intent or changed inputs must stop the run. Preserve the private directory. Check for other owners and surviving processes before acquiring the lock and reconciling the exact targets. Never replace the lock file, clear a reservation or repeat a command to force recovery. Only export `witness.json` from a completed lifecycle. The shell must reacquire and verify the original lock before proceeding to teardown.
+
+### Concurrent replacement witnesses
+
+Use the same [dedicated lab and lock precautions](#losing-the-lab-lock-holder). No other job may use the host during this run.
+
+```sh
+cargo build --locked -p tomo-controller --example epoch_worker
+bash infra/live-smoke.sh --live-disposable --race-loss
+```
+
+After each witness death the measurement process launches two fresh contenders. Each records a local control through its own CLI logger before signaling readiness. A single pipe write releases both lock attempts. The winner holds the lock until the measurement process verifies the other contender exited busy with no forwarded calls. It then follows the normal witness recovery path. A failed control, a second owner or a missing busy exit stops the drill.
+
+Preserve the private audit logs and receipts on any interruption. Follow the same reconciliation procedure as for witness loss. Publish only `race.json` after the full lifecycle, cleanup and verification succeed.

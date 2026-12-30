@@ -232,3 +232,31 @@ The [measurement process](../../../../infra/witness_loss.py) and [shell](../../.
 Each replacement checked the lock device and inode, Linux boot ID, original machine receipts, worker binding and binary fingerprint. The reservations and matching intents identified the next step. The attempt log had to agree. A replacement supervisor then checked B through Virtax before starting another writer. The [local controls](../../../../infra/test_sibling_epoch.py) also replaced the lock file during a command and between owners. Both cases stopped before wake.
 
 This [disposable drill](../../../../infra/#losing-the-lab-lock-holder) used one trusted host and a private directory. The witnesses died after their descendants exited. The replacement processes ran sequentially. Simultaneous restarts, a host reboot and provider-internal retry counts remain untested.
+
+## When two replacements race
+
+The [sequential trial](#when-the-lab-lock-holder-dies) started one replacement at a time. In this [live Virtax recording](race.json), two fresh processes competed after each of the two witness deaths. **One acquired the lock in each race. Neither loser issued a Virtax CLI call.**
+
+| Pending operation | Winner | Gap between attempt markers | Winner CLI calls | Loser CLI calls | Fresh VM observation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Hibernate | 2 | 2.725 µs | 16 | 0 | Hibernated |
+| Wake | 1 | 5.232 µs | 15 | 0 | Running |
+
+The per-contender logs include reads and guest probes. The independent mutation counter across the whole lifecycle recorded one hibernate and one wake. A completed nine ordered updates. Times come from the same host's monotonic clock immediately before each process tried to acquire the lock. They measure scheduling in this run, not lock latency.
+
+Replay the pinned timeline from the repository root without AWS access.
+
+```sh
+python3 scripts/race_review.py --timeline
+```
+
+### How the race worked
+
+1. The [driver](../../../../infra/race_loss.py) started both contenders without an inherited lock. Each ran a local control through its [own logger](../../../../infra/audit_vx.py) before announcing readiness. That control never contacted Virtax.
+2. One write released both contenders through a shared pipe. Each attempted to open and lock the existing file independently. The kernel decided ownership.
+3. The winner held the lock until the driver observed the other process exit busy with an empty call log after its control. Only then could the winner start recovery. The driver supplied no VM phase or operation.
+4. The winner reconstructed the pending operation from disk, checked B's identity and placement through Virtax and advanced. The [verifier](../../../../scripts/race_review.py) checks the timing, winner identity, loser exit, fresh reads and agreement with the separate wake counter.
+
+The [local tests](../../../../infra/test_sibling_epoch.py) compare logged calls with the simulated provider and stop on placement drift. Ten additional local repetitions exercised 20 races. The first contender won eight and the second won twelve. These are separate from the two live races.
+
+The [disposable drill](../../../../infra/#concurrent-replacement-witnesses) tests cooperating processes on a single Linux host. The winner waits for the loser to exit, so this run does not exercise an unrestricted winner proceeding while a delayed contender is still alive. CLI logs cannot count retries internal to Virtax.

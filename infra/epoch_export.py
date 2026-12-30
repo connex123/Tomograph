@@ -42,17 +42,22 @@ def export(profile):
                   journal=dict(generation=generation, high=high, receipts=receipts), verdict=read("verdict.json"))
     analyze(report)
     name = "epoch.json"
-    if profile in ("reply_loss.py", "pending_loss.py", "witness_loss.py"):
+    if profile in ("reply_loss.py", "pending_loss.py", "witness_loss.py", "race_loss.py"):
         import reply_review
         name = "reply.json"
         report = dict(schema="tomo.reply.v1", epoch=report, supervisors=read("lifetimes.json"))
         reply_review.analyze(report)
-        if profile == "witness_loss.py":
+        if profile in ("witness_loss.py", "race_loss.py"):
             import witness_review
             name = "witness.json"
             attempts = [json.loads(line) for line in Path("attempts.jsonl").read_bytes().splitlines()]
             report = dict(schema="tomo.witness.v1", reply=report, attempts=attempts, owners=read("owners.json"))
             witness_review.analyze(report)
+            if profile == "race_loss.py":
+                import race_review
+                name = "race.json"
+                report = dict(schema="tomo.race.v1", witness=report, races=read("races.json"))
+                race_review.analyze(report)
         elif profile == "pending_loss.py":
             import pending_review
             name = "pending.json"
@@ -79,6 +84,6 @@ def export(profile):
 
 
 if __name__ == "__main__":
-    profiles = ("epoch_supervisor.py", "supervisor_loss.py", "orphan_writer.py", "cli_loss.py", "reply_loss.py", "pending_loss.py", "witness_loss.py")
+    profiles = ("epoch_supervisor.py", "supervisor_loss.py", "orphan_writer.py", "cli_loss.py", "reply_loss.py", "pending_loss.py", "witness_loss.py", "race_loss.py")
     require(len(sys.argv) == 1 or (len(sys.argv) == 2 and sys.argv[1] in profiles), "unknown profile")
     export(sys.argv[1] if len(sys.argv) == 2 else profiles[0])

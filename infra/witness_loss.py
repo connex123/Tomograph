@@ -42,11 +42,13 @@ def identity(binary, initial=False):
     return pin, target
 
 
-def owner(binary, initial):
+def owner(binary, initial, gate=None):
     if not initial:
         acquire()
     check_lock()
     locked = time.monotonic_ns()
+    if gate:
+        gate()
     pin, target = identity(binary, initial)
     mode = pending(pin, target)
     require(initial == (mode == "hibernate"), "unexpected initial reservation")
@@ -69,29 +71,36 @@ def owner(binary, initial):
         os.kill(os.getpid(), signal.SIGKILL)
 
 
-def measure(binary):
+def single(binary, first):
+    command = [sys.executable, __file__, str(binary), "--initial" if first else "--owner"]
+    launch = time.monotonic_ns()
+    # No phase, CLI status, pin, or measurement is passed to replacements.
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          pass_fds=(9,) if first else ()) as process:
+        if first:
+            os.close(9)
+        try:
+            raw, _ = process.communicate(timeout=600)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            raise
+        end = time.monotonic_ns()
+        return raw, launch, end, process.returncode
+
+
+def measure(binary, race=None):
     check_lock()
-    writers, parents, owners = [], [], []
+    writers, parents, owners, races = [], [], [], []
     for index, expected in enumerate(MODES):
-        first = index == 0
-        command = [sys.executable, __file__, str(binary), "--initial" if first else "--owner"]
-        launch = time.monotonic_ns()
-        # No phase, CLI status, pin, or measurement is passed to replacements.
-        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              pass_fds=(9,) if first else ()) as process:
-            if first:
-                os.close(9)
-            try:
-                raw, _ = process.communicate(timeout=600)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                raise
-            end = time.monotonic_ns()
-            require(process.returncode == (0 if expected == "recover" else -signal.SIGKILL),
-                    "unexpected witness exit")
+        if index and race:
+            raw, launch, end, status, evidence = race(binary)
+            races.append(evidence)
+        else:
+            raw, launch, end, status = single(binary, index == 0)
+        require(status == (0 if expected == "recover" else -signal.SIGKILL), "unexpected witness exit")
         writer, parent, event = json.loads(raw)
         require(event["mode"] == expected, "wrong reconstructed operation")
-        owners.append(dict(event, launch_ns=launch, exit_ns=end, status=process.returncode))
+        owners.append(dict(event, launch_ns=launch, exit_ns=end, status=status))
         writers.append(writer)
         parents.append(parent)
     acquire()
@@ -99,6 +108,8 @@ def measure(binary):
     reserve("supervisor.json", encode(dict(schema="tomo.supervisor.v1", writers=writers)))
     reserve("lifetimes.json", encode(parents))
     reserve("owners.json", encode(owners))
+    if race:
+        reserve("races.json", encode(races))
 
 
 if __name__ == "__main__":

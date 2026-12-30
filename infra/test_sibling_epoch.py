@@ -311,10 +311,10 @@ class Controller(unittest.TestCase):
         (self.work/"fault").write_text("cli-error")
         self.recover_reply(42)
 
-    def refuse_reply(self, fault, state, expected):
+    def refuse_reply(self, fault, state, expected, script="reply_loss.py"):
         (self.work/fault).touch()
-        self.assertNotEqual(self.launch("reply_loss.py"), 0)
-        self.assertNotEqual(self.launch("reply_loss.py"), 0)
+        self.assertNotEqual(self.launch(script), 0)
+        self.assertNotEqual(self.launch(script), 0)
         self.assertEqual((self.work/"calls").read_text().splitlines(), expected)
         self.assertEqual((self.work/"phase").read_text(), state)
         self.assertTrue((self.work/"hibernate.intent").exists())
@@ -436,3 +436,36 @@ class Controller(unittest.TestCase):
         result = subprocess.run(["bash", "-c", cmd, "test", str(ROOT/"infra/witness-lock.sh"),
                                  script, str(BINARY)], env=self.env, cwd=self.work, capture_output=True, timeout=18)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_race_only_winner_calls_provider(self):
+        parents = self.recover_reply(0, "race_loss.py")
+        races = json.loads((self.work/"races.json").read_bytes())
+        owners = json.loads((self.work/"owners.json").read_bytes())
+        self.assertEqual(len(races), 2)
+        self.assertEqual([a["action"] for a in self.pending_attempts()], ["hibernate", "wake"])
+        reads = ["wait", "get", "wait", "get", "get"]
+        for i, race in enumerate(races, 1):
+            owner = owners[i]
+            contenders = race["contenders"]
+            self.assertCountEqual([c["status"] for c in contenders], [75, owner["status"]])
+            for c in contenders:
+                times = [owners[i-1]["exit_ns"], c["launch_ns"], c["ready_ns"],
+                         race["release_ns"], c["try_ns"]]
+                if c["status"] == 75:
+                    self.assertEqual(c["calls"], [])
+                    times.append(race["loser_exit_ns"])
+                else:
+                    self.assertEqual(c["launch_ns"], owner["launch_ns"])
+                    times.append(owner["locked_ns"])
+                    expected = reads + ["wake", "wait", "get"] if i == 1 else reads
+                    self.assertEqual([call["action"] for call in c["calls"]], expected)
+                times.extend([race["proceed_ns"], parents[i]["launch_ns"]])
+                times.extend(call["at_ns"] for call in c["calls"])
+                times.append(owner["blocked_ns"])
+                self.assertEqual(times, sorted(set(times)))
+
+    def test_race_winner_stops_on_placement_drift(self):
+        self.refuse_reply("drift-after-witness", "hibernated",
+                          ["get", "hibernate", "wait", "get", "wait", "get"], "race_loss.py")
+        self.assertEqual([a["action"] for a in self.pending_attempts()], ["hibernate"])
+        self.assertFalse((self.work/"races.json").exists())

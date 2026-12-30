@@ -10,7 +10,7 @@ Tomograph records what changes when you fork a running Virtax machine. Follow a 
 
 **Can the same guest wake in a different host process?** [Follow B through pause, hibernation, restart and replacement](docs/runs/siblings/identity/). Its boot ID and memory survived hibernation while the KVM process changed. A kept processing requests.
 
-**Can recovery repeat a command?** Each row links to a separate live Virtax run. The last three trials track what happens after the writer loses the command result.
+**Can recovery repeat a command?** Each row links to a separate live Virtax run. The last four trials track what happens after the writer loses the command result.
 
 | Failure | Observed outcome |
 | --- | --- |
@@ -20,8 +20,9 @@ Tomograph records what changes when you fork a running Virtax machine. Follow a 
 | [Writers never read their results](docs/runs/siblings/identity/#when-the-writer-never-reads-the-result) | Independent VM checks confirmed both transitions. |
 | [Four recovery reads were withheld](docs/runs/siblings/identity/#when-the-replacement-cannot-confirm-the-vm) | The counter recorded one hibernate and one wake. |
 | [The lab lock holder died twice](docs/runs/siblings/identity/#when-the-lab-lock-holder-dies) | Both replacements reopened the lock and reconstructed the next step from disk. |
+| [Two replacements raced after each death](docs/runs/siblings/identity/#when-two-replacements-race) | Each race had one owner. Neither loser called the Virtax CLI. |
 
-Replay the last trial offline with `python3 scripts/witness_review.py --timeline`. The counter measures CLI invocations. Retries within Virtax are outside its view.
+Replay the two races offline with `python3 scripts/race_review.py --timeline`. The counter measures CLI invocations. Retries within Virtax are outside its view.
 
 **Which sibling used the CPU?** [Replay two live trials](docs/runs/siblings/). A quiet sibling used 30 ms while the shared cgroup accumulated 95 ms. The budget evaluator refused to charge the sibling for the group.
 

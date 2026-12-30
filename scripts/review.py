@@ -35,6 +35,7 @@ import cli_review
 import reply_review
 import pending_review
 import witness_review
+import race_review
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -92,6 +93,7 @@ def review(case, batch):
                               reply=reply_review.published(),
                               pending=pending_review.published(),
                               witness=witness_review.published(),
+                              race=race_review.published(),
                               ledger_active=multifile_active.published(ledger),
                               ledger_driver=multifile_driver.published(ledger),
                               ledger_twice=multifile_driver.published(ledger, twice=True),
@@ -187,6 +189,9 @@ def render(report):
     witness = recorded["witness"]
     lines.append(f"  Lost witnesses   {witness['kills']} killed   |   {witness['reopened']} lock reacquisitions"
                  f"   |   {witness['blocked']} contenders refused   |   {witness['attempts']} CLI mutations")
+    race = recorded["race"]
+    lines.append(f"  Concurrent replacements   {race['winners']} owners across {race['races']} races"
+                 f"   |   {race['busy']} busy exits   |   {race['loser_calls']} CLI calls by losers")
     fork = recorded["repository"]
     lines.extend([
         "",
