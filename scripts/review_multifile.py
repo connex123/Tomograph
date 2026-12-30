@@ -188,11 +188,22 @@ def reconcile(directory, root, binary, scanner, pin, *, reservation, prefix):
     return capture(directory, root, binary, scanner, pin, recovery=(reservation, prefix))
 
 
-def dispatch_grade(lab, lock, env, driver, job, inspection, mode, scanner_pin, local, *, on_reserved=None):
-    """Revalidate both reports at the final boundary before publishing a grading request."""
+class HandoffMismatch(RuntimeError):
+    pass
+
+
+def grade_payload(inspection, mode, scanner_pin, local):
+    """Bind the submitted request to this exact fork."""
     request = admit(inspection["rows"], mode, scanner_pin, local)
     payload = repo.compact(request)
-    require(payload == repo.compact(inspection["request"]), "grading handoff changed")
+    if payload != repo.compact(inspection["request"]):
+        raise HandoffMismatch("grading handoff changed")
+    return payload
+
+
+def dispatch_grade(lab, lock, env, driver, job, inspection, mode, scanner_pin, local, *, on_reserved=None):
+    """Revalidate both reports at the final boundary before publishing a grading request."""
+    payload = grade_payload(inspection, mode, scanner_pin, local)
     require(repo.live.publish(job, "request.json", payload), "duplicate grading request")
     if on_reserved:
         on_reserved()

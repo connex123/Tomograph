@@ -25,6 +25,7 @@ import multifile_driver
 import recovery_challenge
 import inspection_challenge
 import inspection_gate
+import fork_swap
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -72,6 +73,7 @@ def review(case, batch):
     return dict(schema="tomo.review.v1", live_run=False,
                 recorded=dict(multifile=ledger, ledger_drill=multifile_drill.published(ledger),
                               ledger_gate=inspection_gate.published(),
+                              ledger_swap=fork_swap.published(),
                               ledger_active=multifile_active.published(ledger),
                               ledger_driver=multifile_driver.published(ledger),
                               ledger_twice=multifile_driver.published(ledger, twice=True),
@@ -116,6 +118,7 @@ def render(report):
     ])
     ledger = recorded["multifile"]
     gate = recorded["ledger_gate"]
+    swap = recorded["ledger_swap"]
     grades = {name: result for pair in ledger["pairs"] for name, result in pair["results"].items()}
     lines.extend(["", "Recorded two-file ledger   |   two inspections per fork and four clean VM grades",
                   "  " + "   |   ".join(f"{label} {grades[key]['passed']}/{ledger['cases']}"
@@ -134,7 +137,10 @@ def render(report):
                   "   |   both VM removals confirmed once   |   grades unchanged",
                   f"  Live grading gate   {gate['blocked']} blocked ({gate['agreeing_blocked']} agreeing pairs)"
                   f"   |   {gate['blocked_launches']} driver launches on rejection"
-                  f"   |   control {gate['approved_launches']} driver, {gate['approved_boots']} VM boots"])
+                  f"   |   control {gate['approved_launches']} driver, {gate['approved_boots']} VM boots",
+                  f"  Same files, different forks   {swap['blocked']} swaps blocked"
+                  f"   |   {swap['blocked_launches']} launches on rejection"
+                  f"   |   matched requests booted {swap['approved_boots']} grading VMs"])
     fork = recorded["repository"]
     lines.extend([
         "",

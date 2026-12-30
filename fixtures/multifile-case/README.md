@@ -81,3 +81,15 @@ python3 scripts/inspection_gate.py live-disposable "$OUT" "$PLAN" --binary "$DRI
 ```
 
 Record the returned sha256 separately. Only plan.json and gate.json belong in the [public recording](../../docs/runs/multifile/gate/). This run has no resume mode. After interruption preserve started.json and the private journals, reconcile the lab and use a fresh directory for another run.
+
+### Cross-fork grading requests
+
+Use a fresh private directory and the same pinned lab setup as the live grading gate. The operator holds one lock through two inspections, two swapped requests and two matched controls. Each accepted request grades the original and the repair.
+
+```sh
+OUT=$LAB/ledger-swap-01
+PLAN=$(python3 scripts/fork_swap.py freeze "$OUT" --binary "$DRIVER" --scanner-pin "$SCANNER_SHA256")
+python3 scripts/fork_swap.py live-disposable "$OUT" "$PLAN" --binary "$DRIVER" --scanner "$SCANNER" --root "$LAB"
+```
+
+Save the returned sha256 outside the lab. Publish only plan.json and swap.json from the run directory. If interrupted, preserve the reservation and private journals and reconcile the lab before starting a new run in another directory.

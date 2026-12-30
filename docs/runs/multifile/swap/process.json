@@ -1,0 +1,189 @@
+{
+  "schema": "tomo.process-cpu.v1",
+  "ticks_per_second": 100,
+  "clock_resolution_ns": 1,
+  "tolerance_ns": 20032524,
+  "target_ns": 120000000,
+  "phases": {
+    "idle": {
+      "A": {
+        "before": [
+          20093,
+          2,
+          0
+        ],
+        "after": [
+          20093,
+          2,
+          0
+        ],
+        "start_ns": 200990367697,
+        "end_ns": 201110456307,
+        "clock_ns": 27677,
+        "proc_ns": 0,
+        "residual_ns": -27677
+      },
+      "B": {
+        "before": [
+          20096,
+          2,
+          0
+        ],
+        "after": [
+          20096,
+          2,
+          0
+        ],
+        "start_ns": 200990523243,
+        "end_ns": 201110658611,
+        "clock_ns": 32522,
+        "proc_ns": 0,
+        "residual_ns": -32522
+      }
+    },
+    "quiet": {
+      "A": {
+        "before": [
+          20093,
+          2,
+          0
+        ],
+        "after": [
+          20093,
+          2,
+          0
+        ],
+        "start_ns": 201110891407,
+        "end_ns": 201230978364,
+        "clock_ns": 27380,
+        "proc_ns": 0,
+        "residual_ns": -27380
+      },
+      "B": {
+        "before": [
+          20096,
+          2,
+          0
+        ],
+        "after": [
+          20096,
+          2,
+          0
+        ],
+        "start_ns": 201111064161,
+        "end_ns": 201231146667,
+        "clock_ns": 29287,
+        "proc_ns": 0,
+        "residual_ns": -29287
+      }
+    },
+    "A": {
+      "A": {
+        "before": [
+          20093,
+          2,
+          0
+        ],
+        "after": [
+          20093,
+          6,
+          8
+        ],
+        "start_ns": 201231402377,
+        "end_ns": 201351403644,
+        "clock_ns": 120000573,
+        "proc_ns": 120000000,
+        "residual_ns": -573
+      },
+      "B": {
+        "before": [
+          20096,
+          2,
+          0
+        ],
+        "after": [
+          20096,
+          2,
+          0
+        ],
+        "start_ns": 201231517460,
+        "end_ns": 201351604408,
+        "clock_ns": 27643,
+        "proc_ns": 0,
+        "residual_ns": -27643
+      }
+    },
+    "B": {
+      "A": {
+        "before": [
+          20093,
+          6,
+          8
+        ],
+        "after": [
+          20093,
+          6,
+          8
+        ],
+        "start_ns": 201351778070,
+        "end_ns": 201471862280,
+        "clock_ns": 25278,
+        "proc_ns": 0,
+        "residual_ns": -25278
+      },
+      "B": {
+        "before": [
+          20096,
+          2,
+          0
+        ],
+        "after": [
+          20096,
+          6,
+          7
+        ],
+        "start_ns": 201351930365,
+        "end_ns": 201471932580,
+        "clock_ns": 120000841,
+        "proc_ns": 110000000,
+        "residual_ns": -10000841
+      }
+    },
+    "AB": {
+      "A": {
+        "before": [
+          20093,
+          6,
+          8
+        ],
+        "after": [
+          20093,
+          12,
+          14
+        ],
+        "start_ns": 201472235313,
+        "end_ns": 201592236659,
+        "clock_ns": 120000590,
+        "proc_ns": 120000000,
+        "residual_ns": -590
+      },
+      "B": {
+        "before": [
+          20096,
+          7,
+          8
+        ],
+        "after": [
+          20096,
+          11,
+          15
+        ],
+        "start_ns": 201472393369,
+        "end_ns": 201592395619,
+        "clock_ns": 120000923,
+        "proc_ns": 110000000,
+        "residual_ns": -10000923
+      }
+    }
+  }
+}

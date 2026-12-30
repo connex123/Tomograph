@@ -46,6 +46,10 @@ def validate_attempt(version, scan, rejected, events):
     require(rejected == expected, "wrong inspection decision")
     # Every attempt is bracketed by two complete inventory sweeps. The live
     # executor itself adds one sweep before launch and two after completion.
+    validate_trace(approved, events)
+
+
+def validate_trace(approved, events):
     trace = INVENTORY*2
     if approved:
         trace += ["driver"]+INVENTORY*3
@@ -136,8 +140,8 @@ def published():
     return replay(op.ROOT/"gate", "98b1952006e81932ce01f872c2daebead20b63350dca9540f647cb1018e4ec2a")
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def cli(description, freeze, capture, replay):
+    parser = argparse.ArgumentParser(description=description)
     modes = parser.add_subparsers(required=True, dest="mode")
     for name in ("freeze", "live-disposable", "replay"):
         sub = modes.add_parser(name)
@@ -156,3 +160,7 @@ if __name__ == "__main__":
     command = {"freeze": freeze, "live-disposable": capture, "replay": replay}[args.pop("mode")]
     result = command(**args)
     print(result if isinstance(result, str) else op.archive.canonical(result).decode())
+
+
+if __name__ == "__main__":
+    cli(__doc__, freeze, capture, replay)
