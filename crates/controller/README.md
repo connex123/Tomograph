@@ -19,3 +19,16 @@ See the [317-item comparison](../../docs/runs/grading/) for the original bug, ch
 Use `tomo replay results-local/report.json` to validate these specific controls, the simulated reservation sequence, the nine journal event records, reported change paths, changed file digests and recomputed grades. This report-only mode accepts v1 and v2 and reads only that JSON. It cannot authenticate origin or prove an arbitrary reported program ran. It does not reread disk images or SQLite. The independent Python integration test compares the actual SQLite replies and outbox to the exported report at both size boundaries.
 
 The local process limits do not constitute a VM sandbox. Keep PATH, working directories and fixture sources trusted. This experiment has no live forks, CPU enforcement, hidden test guarantee, user-provided execution or automated resumption of interrupted trials. The journal crash tests exercise separate file-backed provider fixtures.
+
+## Durable advisory identity
+
+[DurableGuard](src/identity.rs) owns a dedicated single-writer SQLite journal and an in-memory shadow guard for one controller slot. The journal records the highest issued epoch, a fingerprint of each binding, a unique observation digest, and the writer generations that issued and retired it. It never restores CPU counters or pending advice.
+
+1. Provision a new file once with `create` in a trusted private directory (0700). Use a stable nonzero 32-byte slot identifier. Store the slot identifier independently. After interruption call `recover` on that exact database. Recovery never creates a missing database.
+2. Reconcile the provider and obtain a fresh authoritative observation. Supply its canonical digest and the corresponding binding to `bind`. The caller must verify freshness, identity and exclusivity. The library detects receipt reuse but cannot authenticate caller-supplied observations.
+3. Tag samples with the returned epoch at collection. Use `observe` and consume a fresh advisory once via `take` under the controller lock. This library has no actuator.
+4. Call `retire` before a provider transition or after the guard invalidates a faulty binding. Wait for success before continuing. On a storage failure stop, drop the writer and recover. A crash may consume an epoch without publishing it. Never reuse it.
+
+Keep the file and SQLite sidecars together on a durable local filesystem with working advisory locks. After loss or rollback of that state, quarantine the slot. An independent monotonic witness would be required to detect rollback to a consistent older snapshot. Receipt history grows with each issuance. The controller currently retains it to reject replay.
+
+[Run the SIGKILL campaign](../../docs/runs/siblings/identity/#kill-the-controller-between-identities)

@@ -410,6 +410,7 @@ dependencies = [
  "libc",
  "serde_json",
  "sha2",
+ "tomo-collector",
  "tomo-grader",
  "tomo-guest",
  "tomo-inspector",

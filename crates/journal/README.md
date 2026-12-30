@@ -38,3 +38,9 @@ Run `cargo test --locked --offline -p tomo-journal --test process_crash` on Linu
 | Dispatch committed before the first provider write | A blank or incomplete listing leaves the outcome unknown across restarts. Do not redispatch. |
 
 The test-only cleanup driver uses ordinary journal commands. Its directory listing can establish definitive absence after a removal. A live adapter must independently qualify that guarantee before using this strategy. These tests exercise OS process death with a local fake, without simulating disk power loss, Virtax propagation delays or the behavior of a live control plane. Unknown and quarantined runs remain unresolved. Disposable test teardown does not count as successful cleanup.
+
+## Recovery-only opens and advisory epochs
+
+`Journal::open_existing` requires an existing v3 WAL database and the writer lock. It refuses schema creation and migration. `resume_run` advances only an existing matching run. Both run acquisition paths wait for transaction commit before returning a handle.
+
+The [epoch tables](src/epochs.rs) are initialized only in a dedicated [advisory controller](../controller/#durable-advisory-identity) database. Epoch issuance advances the counter and inserts the observation and binding digests in one transaction. A partial unique index permits at most one open issuance. On recovery a new writer verifies the contiguous receipt history against the counter and retires any open issuance. An interrupted recovery can be repeated by another writer. Ordinary command journals do not need the optional tables.

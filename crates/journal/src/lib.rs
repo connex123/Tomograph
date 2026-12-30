@@ -1,6 +1,7 @@
 //! Local, single-writer command journal. A dispatching command without a reply
 //! has an unknown external outcome. Only reconciliation can resolve it.
 //! Request digests must cover canonical semantic inputs, excluding retry metadata.
+mod epochs;
 #[cfg(feature = "fault-drills")]
 mod faults;
 mod local;
@@ -8,7 +9,7 @@ pub use local::verify_local;
 mod native;
 pub mod recovery;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use std::{fs::File, path::Path, sync::Arc};
 
 #[derive(Debug)]
@@ -84,21 +85,54 @@ pub struct Event {
 impl Journal {
     /// Requires a durable local file and an exclusive fs2 advisory lock.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
+        Self::open_file(path.as_ref(), true)
+    }
+
+    /// Recovery only. Never create an empty replacement or migrate an old journal.
+    /// The caller must keep the journal in a trusted, stable local directory.
+    pub fn open_existing(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_file(path.as_ref(), false)
+    }
+
+    fn open_file(path: &Path, initialize: bool) -> Result<Self> {
         let lock = File::options()
             .read(true)
             .write(true)
-            .create(true)
+            .create(initialize)
             .truncate(false)
             .open(path)
             .map_err(Error::Io)?;
         fs2::FileExt::try_lock_exclusive(&lock).map_err(Error::Io)?;
-        let db = Connection::open(path)?;
+        let db = if initialize {
+            Connection::open(path)?
+        } else {
+            Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                    | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )?
+        };
         let version = db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
-        if !(0..=3).contains(&version) {
+        if !(0..=3).contains(&version) || (!initialize && version != 3) {
             return Err(Error::Schema(version));
         }
-        let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        let pragma = if initialize {
+            "PRAGMA journal_mode=WAL"
+        } else {
+            // A user_version marker alone does not establish initialization.
+            let tables: i64 = db.query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE type='table'
+                 AND name IN ('runs','commands','outbox','effects','observed_ids','native_events')",
+                [],
+                |row| row.get(0),
+            )?;
+            if tables != 6 {
+                return Err(Error::Schema(version));
+            }
+            "PRAGMA journal_mode"
+        };
+        let mode: String = db.query_row(pragma, [], |row| row.get(0))?;
         if mode != "wal" {
             return Err(Error::WalUnavailable);
         }
@@ -121,22 +155,51 @@ impl Journal {
 
     /// Each acquisition supersedes previous handles for the deployment and run.
     pub fn begin_run(&mut self, deployment: &str, name: &str, policy: &[u8; 32]) -> Result<Run> {
-        self.db
-            .query_row(
-                "INSERT INTO runs(deployment,name,policy,generation) VALUES (?1,?2,?3,1)
+        self.acquire_run(
+            "INSERT INTO runs(deployment,name,policy,generation) VALUES (?1,?2,?3,1)
              ON CONFLICT(deployment,name) DO UPDATE SET generation=generation+1
-             WHERE policy=excluded.policy RETURNING id,generation",
-                params![deployment, name, policy],
-                |r| {
-                    Ok(Run {
-                        session: self.session.clone(),
-                        id: r.get(0)?,
-                        generation: r.get(1)?,
-                    })
-                },
-            )
+             WHERE policy=excluded.policy AND generation < ?4 RETURNING id,generation",
+            deployment,
+            name,
+            policy,
+        )
+    }
+
+    /// Advance a previously initialized run only. A missing run, different
+    /// policy or exhausted generation leaves the stored generation unchanged.
+    pub fn resume_run(&mut self, deployment: &str, name: &str, policy: &[u8; 32]) -> Result<Run> {
+        self.acquire_run(
+            "UPDATE runs SET generation=generation+1
+             WHERE deployment=?1 AND name=?2 AND policy=?3 AND generation < ?4
+             RETURNING id,generation",
+            deployment,
+            name,
+            policy,
+        )
+    }
+
+    fn acquire_run(
+        &mut self,
+        sql: &str,
+        deployment: &str,
+        name: &str,
+        policy: &[u8; 32],
+    ) -> Result<Run> {
+        // RETURNING yields a row before SQLite finishes committing. Never
+        // publish a handle when a deferred constraint or commit fails.
+        let tx = self.db.transaction()?;
+        let (id, generation) = tx
+            .query_row(sql, params![deployment, name, policy, i64::MAX], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
             .optional()?
-            .ok_or(Error::Conflict)
+            .ok_or(Error::Conflict)?;
+        tx.commit()?;
+        Ok(Run {
+            session: self.session.clone(),
+            id,
+            generation,
+        })
     }
 
     fn transaction(&self, run: &Run) -> Result<Transaction<'_>> {

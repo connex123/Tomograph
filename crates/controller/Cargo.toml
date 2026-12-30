@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+tomo-collector = { path = "../collector" }
 tomo-guest = { path = "../guest" }
 tomo-journal = { path = "../journal" }
 tomo-grader = { path = "../grader" }
