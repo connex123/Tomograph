@@ -171,13 +171,13 @@ impl Worker {
             .map_err(|_| Error::other("invalid poll"))
     }
 
-    fn pause(&self) -> Result<()> {
+    fn signal(&self, signal: i32) -> Result<()> {
         // SAFETY: signal only this owned pidfd. Null siginfo asks for default delivery.
         let rc = unsafe {
             libc::syscall(
                 libc::SYS_pidfd_send_signal,
                 self.handle.as_raw_fd(),
-                libc::SIGSTOP,
+                signal,
                 std::ptr::null::<libc::siginfo_t>(),
                 0,
             )
@@ -185,6 +185,11 @@ impl Worker {
         if rc != 0 {
             return Err(Error::last_os_error());
         }
+        Ok(())
+    }
+
+    fn pause(&self) -> Result<()> {
+        self.signal(libc::SIGSTOP)?;
         let start = Instant::now();
         while !self.reading()?.stopped {
             require(
@@ -295,6 +300,7 @@ fn main() -> Result<()> {
                 std::hint::spin_loop();
             }
         }
+        [arg] if arg == "--containment" => receipt::containment::run()?,
         [] => {
             let mut trials = Vec::new();
             for target in 0..2 {

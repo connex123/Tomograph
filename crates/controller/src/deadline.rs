@@ -5,6 +5,8 @@ use sha2::{Digest, Sha256};
 use std::{io, path::Path};
 use tomo_journal::{Command, Error, Journal, Result, Run};
 
+pub mod containment;
+
 const DOMAIN: &str = "tomo.deadline.v1";
 const REQUEST: &str = "pause";
 
@@ -50,6 +52,7 @@ impl Schedule {
 pub enum Phase {
     Running,
     Paused,
+    Stopped,
 }
 
 pub struct Observation {

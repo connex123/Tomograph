@@ -46,7 +46,7 @@ The [drill](examples/budget_drill.rs) starts two finite CPU workers and reverses
 
 The example uses Linux process user and system ticks, a process start time check and a pidfd opened for each owned child. The remaining binding fields are local labels. Only the target receives SIGSTOP. The supervisor verifies the stopped state and a stable CPU counter while the sibling advances by at least three ticks. It checks that polling cannot deliver a second breach, then terminates and reaps both workers. A parent-death signal protects against leaving a stopped worker behind if the supervising thread dies.
 
-This exercises the [cumulative policy](../collector/#cumulative-budgets) on processes. CPU ticks measure scheduling progress, not useful guest work. The [live Virtax trials](../../docs/runs/siblings/) still lack exclusive per-VM attribution. Do not signal KVM holders based on this example. Durable pause dispatch, recovery of a pending breach and forensic capture remain open.
+This exercises the [cumulative policy](../collector/#cumulative-budgets) on processes. CPU ticks measure scheduling progress, not useful guest work. The [live Virtax trials](../../docs/runs/siblings/) still lack exclusive per-VM attribution. Do not signal KVM holders based on this example. The following drills cover durable wall deadlines and a limited CPU sample. CPU-triggered recovery and full forensic capture remain open.
 
 ## Recover a wall deadline
 
@@ -60,3 +60,25 @@ This exercises the [cumulative policy](../collector/#cumulative-budgets) on proc
 Run `cargo test --locked -p tomo-controller --test deadline_crash` for writer deaths before and after a simulated provider effect. Run the [local Linux drill](#local-linux-budget-drill) for actual child processes. In the wall-clock trials the drill signals an owned pidfd, discards the successful reply, reopens the journal and checks the stopped state. Its temporary journal is deleted after the trial. CPU-triggered trials still exercise the in-memory policy.
 
 The provider must supply a fresh identity, reject moving targets and bind the action to that incarnation. The journal lock protects one file. It cannot exclude unrelated lifecycle writers, authenticate receipts or detect rollback of an entire database. Virtax 0.1.21 exposes placement but no authoritative machine-to-host-PID binding in its public machine record. Its pause request lacks an incarnation precondition. This implementation does not connect the deadline guard to Virtax.
+
+## Bounded escalation
+
+Use [Containment](src/deadline/containment.rs) only when the owner explicitly authorizes termination. Create a separate journal with a fixed target and three increasing absolute times on the same host boot's monotonic clock. Keep the original plan for recovery. Poll `step` on a timer even after a paused or uncertain result.
+
+| Window | Controller action |
+| --- | --- |
+| Before the deadline | Observe the scheduled incarnation. |
+| Deadline to `stop_us` | Attempt pause once. Accept a diagnostic sample only between two matching paused observations before the cutoff. |
+| `stop_us` to `expires_us` | Skip unfinished stages and attempt stop once, even if pause or capture failed. Verify exit by fresh observation. |
+| From `expires_us` | Never dispatch a new action. A previously marked stop can still be confirmed by observation. Treat unresolved expiry as requiring operator review. |
+
+Each action gets a durable dispatch marker before the provider call. A crash can consume that opportunity before the call starts. Recovery never retries a marked action. Check `snapshot()` separately from the final outcome. Only a committed 48-byte sample (observation time, receipt digest and CPU ticks) counts. A missing sample means there is a gap in the evidence.
+
+The calls are synchronous. The adapter must bound call duration, enforce cutoffs, serialize lifecycle changes and keep the same target identity observable through exit. A blocked adapter can delay escalation. The journal cannot interrupt a call in flight.
+
+```sh
+cargo test --locked -p tomo-controller --test containment_crash --test containment_windows
+cargo run --locked -p tomo-controller --example budget_drill -- --containment
+```
+
+The crash tests kill the controller against a simulated provider. The Linux drill alternates two owned children as targets and exercises normal capture, failed pause and failed capture. It withholds the stop reply and exit observation from the first writer, then reopens the temporary journal. The replacement checks pidfd readiness before reaping the target and verifies sibling CPU progress. The drill checks SIGKILL exit status and removes its temporary journal. It never signals a Virtax worker.

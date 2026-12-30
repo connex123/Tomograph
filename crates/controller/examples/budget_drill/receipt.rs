@@ -1,5 +1,8 @@
 //! Exercise the durable wall deadline with a real stopped child and lost reply.
+#[path = "containment.rs"]
+pub mod containment;
 use super::{Worker, require};
+
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
