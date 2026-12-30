@@ -12,6 +12,7 @@ PINS = {"restart": "7923237c508a1d386cc3fcbbfe5d5db074118fbbf9d7645bd95631898b7b
 
 def analyze(report, version):
     require(version in (1, 2) and report["schema"] == f"tomo.identity.v{version}", "wrong recording")
+    require(set(report) == {"schema", "steps"}, "unexpected identity fields")
     steps = report["steps"]
     setup = ["empty", "parent", "A", "B", "cold"]
     stages = ["before", "paused", "resumed"]
@@ -27,9 +28,12 @@ def analyze(report, version):
         nonlocal last_end
         require(last_end < number(snap["start_ns"]) < number(snap["end_ns"]), "sample order")
         last_end = snap["end_ns"]
+        require(set(snap) == {"start_ns", "end_ns", "holders"}, "unexpected host fields")
         rows = snap["holders"]
         require([r["holder"] for r in rows] == sorted(expected), "wrong KVM holder")
         for row in rows:
+            require(set(row) == {"holder", "vm", "vcpu", "scope", "members", "task_set", "threads",
+                                 "clock_ns", "cpu_ticks", "group_us"}, "unexpected holder fields")
             for value in row.values():
                 number(value)
             key = row["holder"]
@@ -50,6 +54,7 @@ def analyze(report, version):
     changes = []
     for progress, stage in enumerate(stages, 1):
         step = steps[stage]
+        require(set(step) == {"a", "b", "host"}, "unexpected observation fields")
         left = dict(machine=0, phase="running", worker=0, boot=0, disk="A", progress=progress)
         require(json.dumps(step["a"], sort_keys=True) == json.dumps(left, sort_keys=True), "sibling lost progress")
         if stage in ("hibernated", "stopped", "absent"):

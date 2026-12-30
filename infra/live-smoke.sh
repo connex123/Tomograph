@@ -3,15 +3,22 @@ set -Eo pipefail
 set -eu
 umask 077
 probe_dir=$(cd "$(dirname "$0")" && pwd)
+epoch=off
 accounting=off
 probe=sibling_probe.py
-if [[ $# == 2 && ( $2 == --accounting || $2 == --identity ) ]]; then
-  if [[ $2 == --identity ]]; then probe=identity_probe.py; fi
+if [[ $# == 2 && ( $2 == --accounting || $2 == --identity || $2 == --epoch-crash ) ]]; then
+  if [[ $2 != --accounting ]]; then probe=identity_probe.py; fi
+  if [[ $2 == --epoch-crash ]]; then
+    epoch=on
+    writer="$probe_dir/../target/debug/examples/epoch_worker"
+    [[ -x "$writer" ]]
+    export TOMO_IDENTITY_PROBE="$probe_dir/identity_probe.py"
+  fi
   accounting=on
   set -- "$1"
 fi
 if [ "$#" != 1 ] || [ "$1" != "--live-disposable" ]; then
-  echo "Usage: live-smoke.sh --live-disposable [--accounting|--identity] (exclusive empty lab only)" >&2
+  echo "Usage: live-smoke.sh --live-disposable [--accounting|--identity|--epoch-crash] (exclusive empty lab only)" >&2
   exit 2
 fi
 : "${VIRTAX_API:?set the dedicated lab endpoint}"
@@ -153,7 +160,11 @@ if [[ $accounting == on && $probe == identity_probe.py ]]; then
     timeout 90 vx machine wait "$b" running >/dev/null
     sample resumed "$a" "$b"
   fi
-  if [[ $accounting == on ]]; then
+  if [[ $accounting == on && $epoch == on ]]; then
+    record supervise "$b"
+    python3 "$probe_dir/epoch_supervisor.py" "$writer"
+    record recovered "$b"
+  elif [[ $accounting == on ]]; then
     record hibernate "$b"
     timeout 120 vx machine hibernate "$b" >/dev/null
     timeout 90 vx machine wait "$b" hibernated >/dev/null
@@ -219,4 +230,7 @@ sample final
 if [[ $accounting == failed ]]; then
   echo "Incomplete accounting observations. Lab cleanup completed." >&2
   exit 1
+fi
+if [[ $epoch == on ]]; then
+  python3 "$probe_dir/epoch_export.py"
 fi

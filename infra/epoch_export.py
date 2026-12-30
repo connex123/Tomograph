@@ -1,0 +1,47 @@
+"""Validate the closed drill against private SQLite state before publishing."""
+from hashlib import sha256
+import json
+from pathlib import Path
+import sqlite3
+import sys
+
+from grade_store import publish
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"scripts"))
+from epoch_review import analyze, require
+
+
+def read(name):
+    return json.loads(Path(name).read_bytes())
+
+
+def export():
+    identity = read("samples.json")
+    b = read("B.json")["id"]
+    for action in ("hibernate", "wake"):
+        require(read(action+".intent") == dict(action=action, machine=b), "wrong dispatch target")
+    require(Path("journal").read_text().splitlines()[-1] == "complete", "incomplete smoke run")
+    db = sqlite3.connect("file:epoch.db?mode=ro", uri=True)
+    try:
+        db.execute("BEGIN")
+        require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "bad journal")
+        [(generation, policy)] = db.execute("SELECT generation, policy FROM runs")
+        require(sha256(Path("B.json").read_bytes()).digest() == policy, "wrong slot")
+        [(high,)] = db.execute("SELECT high FROM epoch_head")
+        rows = db.execute("SELECT epoch,writer,retired_by,receipt FROM epoch_receipts ORDER BY epoch")
+        receipts = []
+        for stage, (epoch, writer, retired, digest) in zip(("resumed", "awake"), rows, strict=True):
+            data = json.dumps(identity["steps"][stage], sort_keys=True, separators=(",", ":")).encode()
+            require(sha256(data).digest() == digest, "wrong observation digest")
+            receipts.append([epoch, writer, retired])
+    finally:
+        db.close()
+    report = dict(schema="tomo.live-epoch.v1", identity=identity, supervisor=read("supervisor.json"),
+                  journal=dict(generation=generation, high=high, receipts=receipts), verdict=read("verdict.json"))
+    analyze(report)
+    require(publish(Path.cwd(), "epoch.json", json.dumps(report, separators=(",", ":")).encode()),
+            "duplicate epoch report")
+
+
+if __name__ == "__main__":
+    export()

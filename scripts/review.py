@@ -28,6 +28,7 @@ import inspection_gate
 import fork_swap
 import sibling_review
 import identity_review
+import epoch_review
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -78,6 +79,7 @@ def review(case, batch):
                               ledger_swap=fork_swap.published(),
                               siblings=sibling_review.published(),
                               identity=identity_review.published(),
+                              epoch=epoch_review.published(),
                               ledger_active=multifile_active.published(ledger),
                               ledger_driver=multifile_driver.published(ledger),
                               ledger_twice=multifile_driver.published(ledger, twice=True),
@@ -151,6 +153,9 @@ def render(report):
                   "   |   per-VM enforcement disabled"])
     wake = recorded["identity"]["wake"]
     lines.append(f"  Hibernation   same guest boot, new KVM process   |   sibling advanced at {wake['progress']} checks")
+    epoch = recorded["epoch"]
+    lines.append(f"  Live controller recovery   {epoch['kills']} SIGKILLs, {epoch['writers']} writers"
+                 f"   |   {epoch['retired']} epochs retired   |   stale sample rejected")
     fork = recorded["repository"]
     lines.extend([
         "",

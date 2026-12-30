@@ -22,6 +22,7 @@ jobs:
       - run: python3 scripts/check_checkpoints.py
       - run: python3 scripts/test_runtime_upgrade.py
       - run: python3 infra/test_host.py
+      - run: cargo build --locked -p tomo-controller --example epoch_worker
       - run: python3 -m unittest discover -s infra -p "test_sibling*.py"
       - run: python3 -m unittest discover -s scripts -p test_live_report.py
       - run: python3 -m unittest discover -s scripts -p test_check_native_ledger.py

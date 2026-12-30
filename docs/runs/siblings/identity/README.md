@@ -52,3 +52,29 @@ The [crash harness](../../../../crates/controller/tests/epoch_crash.rs) waits fo
 The first three cases use synthetic exclusive counters so the test can verify that one fresh advisory still works exactly once. The fourth derives receipts from the recorded observations in wake.json. It keeps the shared group unattributed throughout. Together these cases exercise six real writer deaths per run. The Virtax observations were collected earlier. No VM was interrupted by these tests.
 
 The journal tests additionally force SQLite commit failures during issuance, retirement and recovery. They check missing history, generation exhaustion and an incomplete database. This covers controller process loss on a stable local filesystem. It does not establish safety after restoring an older database snapshot or losing the database and its WAL. See the [storage contract](../../../../crates/controller/#durable-advisory-identity).
+
+## Two controller deaths during a live hibernation cycle
+
+In a separate [Virtax 0.1.21 recording](epoch.json), B woke with its original guest boot ID and memory value. Its KVM holder changed from alias 2 to 4. Two controllers died before checking the outcome of their commands. **The third writer rejected B's old CPU sample and issued no pause advice.**
+
+| Writer | What it observed and did | Outcome |
+| --- | --- | --- |
+| 1 | Verified B was running, issued and retired epoch 1, then requested hibernation | SIGKILL after CLI success |
+| 2 | Reopened the journal, confirmed B was hibernated with no worker, then requested wake | SIGKILL after CLI success |
+| 3 | Reopened the journal, confirmed B was running and checked guest and host state | Rejected the old receipt, issued and retired epoch 2, exited successfully |
+
+A completed all nine progress checks in the surrounding lifecycle test. Its in-memory counter advanced from 3 to 4 during the hibernated observation and to 5 after wake. The new CPU sample still described shared cgroup usage. The guard refused to assign that usage to B.
+
+### Replay locally
+
+From the repository root, run the offline verifier with Python 3.10 or later.
+
+```sh
+python3 scripts/epoch_review.py
+```
+
+The [verifier](../../../../scripts/epoch_review.py) checks the pinned bytes, observation order, host monotonic timestamps, process exit statuses, journal generations, epoch retirements and recorded guard verdict. The [exporter](../../../../infra/epoch_export.py) checked the private SQLite database against the two observation digests and B's creation receipt before publishing the summary. The raw database and provider IDs stay private.
+
+The [supervisor](../../../../infra/epoch_supervisor.py) killed each of the first two [writers](../../../../crates/controller/examples/epoch_worker.rs) after the CLI returned success and before that writer queried the resulting phase. The provider may already have completed the operation. The supervisor survived and retained the lab lock. This test covers those two interruption points on one host. It cannot establish when the provider completed the operations, authenticate the collector independently or prove recovery from loss of the supervisor. No CPU threshold controlled a VM.
+
+[Live procedure](../../../../infra/#live-controller-recovery)

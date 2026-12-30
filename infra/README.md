@@ -50,3 +50,16 @@ bash infra/live-smoke.sh --live-disposable --identity
 ```
 
 This mode deliberately pauses, resumes, hibernates, wakes, stops and starts the B guest it created. It removes B, boots a replacement on B's retained disk and verifies A's progress throughout. It uses provider receipts for control and never targets a PID. Keep bindings.json, the journal and all raw machine and disk receipts private. Verify empty inventories after the run. On interruption reconcile the last journal intent and observed resources before attempting recovery. The public [identity recordings](../docs/runs/siblings/identity/) use aliases local to each run.
+
+### Live controller recovery
+
+Use the same exclusive, empty Linux lab and private environment as the machine identity drill. This mode uses Virtax 0.1.21, Python 3.10+, a local filesystem supporting SQLite WAL and O_TMPFILE, and the Rust example built into the default debug target directory. From the checkout root, run
+
+```sh
+cargo build --locked -p tomo-controller --example epoch_worker
+bash infra/live-smoke.sh --live-disposable --epoch-crash
+```
+
+The supervisor holds the existing lab lock across three Rust writers. It kills the first two by process handle after the hibernate and wake requests return successfully. The next writer must confirm the provider phase before proceeding. Other lifecycle operations use the standard identity drill. The exporter runs after teardown and empty inventory checks.
+
+Only epoch.json is intended for publication. Keep stderr, raw receipts, bindings, SQLite sidecars, intents and the lab journal private. If the supervisor stops unexpectedly, preserve the directory and reconcile B's exact creation receipt and outstanding intent against fresh inventory before further actions. Do not replay an intent or delete the one-shot reservation. [Inspect the recorded outcome](../docs/runs/siblings/identity/#two-controller-deaths-during-a-live-hibernation-cycle).
