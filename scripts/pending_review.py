@@ -11,16 +11,11 @@ PIN = "384a56f2f53c6ff568010e4e8b4afb3a08edc0daa48c66333a9858d274822a12"
 ACTIONS = ("hibernate", "wake")
 
 
-def analyze(report):
-    require(type(report) is dict and set(report) == {"schema", "reply", "attempts", "refusals"}
-            and report["schema"] == "tomo.pending.v1", "invalid pending recording")
-    reply = report["reply"]
+def counted_reply(reply, attempts):
     result = reply_review.analyze(reply)
-    attempts, refusals = report["attempts"], report["refusals"]
     require(type(attempts) is list and len(attempts) == 2, "expected two mutation attempts")
-    require(type(refusals) is list and len(refusals) == 4, "expected four refused recoveries")
     for i, action in enumerate(ACTIONS):
-        parent, replacement = reply["supervisors"][i:i+2]
+        parent = reply["supervisors"][i]
         writer = reply["epoch"]["supervisor"]["writers"][i]
         cli = parent["cli"]
         attempt = attempts[i]
@@ -31,6 +26,19 @@ def analyze(report):
             after = reply["epoch"]["identity"]["steps"]["hibernated"]["host"]["end_ns"]
         # The CLI observer can run before or after the writer's spawn marker.
         require(after < number(attempt["at_ns"]) < cli["done_ns"], "mutation outside dispatch window")
+    return result
+
+
+def analyze(report):
+    require(type(report) is dict and set(report) == {"schema", "reply", "attempts", "refusals"}
+            and report["schema"] == "tomo.pending.v1", "invalid pending recording")
+    reply = report["reply"]
+    attempts, refusals = report["attempts"], report["refusals"]
+    result = counted_reply(reply, attempts)
+    require(type(refusals) is list and len(refusals) == 4, "expected four refused recoveries")
+    for i, action in enumerate(ACTIONS):
+        parent, replacement = reply["supervisors"][i:i+2]
+        cli = parent["cli"]
         previous = cli["reaped_ns"]
         for refusal in refusals[2*i:2*i+2]:
             require(type(refusal) is dict and set(refusal) == {"pending", "start_ns", "drop_ns", "end_ns", "status"}

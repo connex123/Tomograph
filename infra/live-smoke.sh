@@ -16,6 +16,7 @@ if [[ $# == 2 ]]; then
     --orphan-writer) epoch=on; supervisor=orphan_writer.py ;;
     --cli-loss) epoch=on; supervisor=cli_loss.py ;;
     --reply-loss) epoch=on; supervisor=reply_loss.py ;;
+    --witness-loss) epoch=on; supervisor=witness_loss.py ;;
     --pending-loss) epoch=on; supervisor=pending_loss.py ;;
   esac
   if [[ $epoch == on ]]; then
@@ -28,7 +29,7 @@ if [[ $# == 2 ]]; then
   if [[ $accounting == on ]]; then set -- "$1"; fi
 fi
 if [ "$#" != 1 ] || [ "$1" != "--live-disposable" ]; then
-  echo "Usage: live-smoke.sh --live-disposable [--accounting|--identity|--epoch-crash|--supervisor-loss|--orphan-writer|--cli-loss|--reply-loss|--pending-loss] (exclusive empty lab only)" >&2
+  echo "Usage: live-smoke.sh --live-disposable [--accounting|--identity|--epoch-crash|--supervisor-loss|--orphan-writer|--cli-loss|--reply-loss|--pending-loss|--witness-loss] (exclusive empty lab only)" >&2
   exit 2
 fi
 : "${VIRTAX_API:?set the dedicated lab endpoint}"
@@ -172,7 +173,12 @@ if [[ $accounting == on && $probe == identity_probe.py ]]; then
   fi
   if [[ $accounting == on && $epoch == on ]]; then
     record supervise "$b"
-    python3 "$probe_dir/$supervisor" "$writer"
+    if [[ $supervisor == witness_loss.py ]]; then
+      source "$probe_dir/witness-lock.sh"
+      run_witness_drill "$probe_dir/$supervisor" "$writer"
+    else
+      python3 "$probe_dir/$supervisor" "$writer"
+    fi
     record recovered "$b"
   elif [[ $accounting == on ]]; then
     record hibernate "$b"

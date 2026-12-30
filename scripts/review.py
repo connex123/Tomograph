@@ -34,6 +34,7 @@ import orphan_review
 import cli_review
 import reply_review
 import pending_review
+import witness_review
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "target/debug/tomo"
@@ -90,6 +91,7 @@ def review(case, batch):
                               cli=cli_review.published(),
                               reply=reply_review.published(),
                               pending=pending_review.published(),
+                              witness=witness_review.published(),
                               ledger_active=multifile_active.published(ledger),
                               ledger_driver=multifile_driver.published(ledger),
                               ledger_twice=multifile_driver.published(ledger, twice=True),
@@ -182,6 +184,9 @@ def render(report):
     pending = recorded["pending"]
     lines.append(f"  Missing VM reads   {pending['refusals']} recoveries deferred"
                  f"   |   {pending['attempts']} CLI mutation attempts for {pending['confirmed']} transitions")
+    witness = recorded["witness"]
+    lines.append(f"  Lost witnesses   {witness['kills']} killed   |   {witness['reopened']} lock reacquisitions"
+                 f"   |   {witness['blocked']} contenders refused   |   {witness['attempts']} CLI mutations")
     fork = recorded["repository"]
     lines.extend([
         "",

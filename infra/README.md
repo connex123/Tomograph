@@ -128,3 +128,16 @@ bash infra/live-smoke.sh --live-disposable --pending-loss
 The witness installs a private `vx` wrapper only for the recovery subprocess tree. It records hibernate and wake attempts against B immediately before forwarding them. It does not change the host installation. During each deliberately impaired recovery, it runs the real machine lookup and withholds the successful response. Two separate supervisors must return unresolved for each pending action. The witness checks the receipts, reservations, intents and attempt log before allowing another recovery.
 
 An unexpected failure, missing fault marker or changed placement stops the run. Preserve all private evidence, check the exact target under the lab lock, and reconcile all inventories. Never clear an intent to force another command. Export only `pending.json` after successful cleanup. The CLI counter cannot see provider-internal retries.
+
+### Losing the lab lock holder
+
+Use the same [isolated lab prerequisites](#lost-command-results). The drill deliberately leaves gaps between owners. During the run, keep other jobs off this lab, including jobs that normally respect the lock.
+
+```sh
+cargo build --locked -p tomo-controller --example epoch_worker
+bash infra/live-smoke.sh --live-disposable --witness-loss
+```
+
+The shell and measurement process close their copies of the original lock descriptor. The first witness inherits it. Each successor opens the existing lock file independently, takes a nonblocking exclusive lock and checks the saved device, inode, host boot, worker binary and VM receipts. The original intent and reservations select the next operation. A CLI attempt log must agree with them. The replacement supervisor confirms provider state before launching its writer.
+
+A busy or mismatched lock, an ambiguous intent or changed inputs must stop the run. Preserve the private directory. Check for other owners and surviving processes before acquiring the lock and reconciling the exact targets. Never replace the lock file, clear a reservation or repeat a command to force recovery. Only export `witness.json` from a completed lifecycle. The shell must reacquire and verify the original lock before proceeding to teardown.

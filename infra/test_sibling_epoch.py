@@ -1,4 +1,5 @@
 """Run the real epoch controller against a local CLI fixture without a cloud."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -79,6 +80,9 @@ else:
             Path("hibernate.intent").write_text('{"machine":"mch_a","action":"hibernate"}')
         elif fault == "missing":
             Path("hibernate.intent").unlink()
+        elif fault == "replace-lock":
+            Path("../native.lock").rename("../old.lock")
+            Path("../native.lock").touch(mode=0o600)
 
 """
 PROBE = """
@@ -276,9 +280,9 @@ class Controller(unittest.TestCase):
     def test_cli_success_with_migration_does_not_advance(self):
         self.refuse_cli("moving", ["get", "hibernate", "wait", "get"])
 
-    def recover_reply(self, first_status):
-        self.assertEqual(self.launch("reply_loss.py"), 0)
-        self.assertNotEqual(self.launch("reply_loss.py"), 0)
+    def recover_reply(self, first_status, script="reply_loss.py"):
+        self.assertEqual(self.launch(script), 0)
+        self.assertNotEqual(self.launch(script), 0)
         parents = json.loads((self.work/"lifetimes.json").read_bytes())
         writers = json.loads((self.work/"supervisor.json").read_bytes())["writers"]
         self.assertEqual([p["status"] for p in parents], [-9, -9, 0])
@@ -298,6 +302,7 @@ class Controller(unittest.TestCase):
         self.assertEqual((self.work/"calls").read_text().splitlines(),
                          ["get", "hibernate", "wait", "get", "wait", "get", "wait", "get", "get",
                           "wake", "wait", "get", "wait", "get", "wait", "get", "get"])
+        return parents
 
     def test_reply_lost_after_success(self):
         self.recover_reply(0)
@@ -369,3 +374,65 @@ class Controller(unittest.TestCase):
 
     def test_pending_recovery_rechecks_placement_after_two_drops(self):
         self.refuse_pending("migration", 4)
+
+    def test_witness_reopens_lock_and_reconstructs_pending_action(self):
+        parents = self.recover_reply(0, "witness_loss.py")
+        owners = json.loads((self.work/"owners.json").read_bytes())
+        self.assertEqual([o["mode"] for o in owners], ["hibernate", "wake", "recover"])
+        self.assertEqual([o["source"] for o in owners], ["inherited", "reopened", "reopened"])
+        self.assertEqual([o["status"] for o in owners], [-9, -9, 0])
+        times = []
+        for owner, parent in zip(owners, parents, strict=True):
+            times.extend([owner["launch_ns"], owner["locked_ns"], parent["launch_ns"], parent["exit_ns"]])
+            if parent["cli"] is not None:
+                times.append(parent["cli"]["reaped_ns"])
+            times.extend([owner["blocked_ns"], owner["exit_ns"]])
+        self.assertEqual(times, sorted(set(times)))
+        self.assertEqual([(a["action"], a["machine"]) for a in self.pending_attempts()],
+                         [("hibernate", 1), ("wake", 1)])
+
+    def test_witness_rejects_replacement_lock_inode(self):
+        (self.work/"fault").write_text("replace-lock")
+        self.assertNotEqual(self.launch("witness_loss.py"), 0)
+        lab = self.work.parent
+        self.assertFalse((lab/"native.lock").samefile(lab/"old.lock"))
+        self.assertEqual((self.work/"phase").read_text(), "hibernated")
+        self.assertEqual([a["action"] for a in self.pending_attempts()], ["hibernate"])
+        self.assertNotIn("wake", (self.work/"calls").read_text().splitlines())
+        self.assertFalse((self.work/"wake.reserved").exists())
+        self.assertFalse((self.work/"owners.json").exists())
+
+    def test_witness_busy_before_recovery_reads(self):
+        with (self.work.parent/"native.lock").open("xb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = subprocess.run([sys.executable, str(ROOT/"infra/witness_loss.py"), str(BINARY), "--owner"],
+                                    env=self.env, cwd=self.work, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 75)
+        self.assertEqual(result.stdout, b"")
+        self.assertFalse((self.work/"calls").exists())
+        self.assertFalse((self.work/"supervisor.intent").exists())
+
+    def test_witness_rejects_lock_replaced_between_owners(self):
+        script = str(ROOT/"infra/witness_loss.py")
+        start = 'umask 077; exec 9>>../native.lock; flock -n 9 || exit 2; exec "$@"'
+        cmd = [sys.executable, script, str(BINARY)]
+        result = subprocess.run(["bash", "-c", start, "test", *cmd, "--initial"],
+                                env=self.env, cwd=self.work, capture_output=True, timeout=12)
+        self.assertEqual(result.returncode, -9)
+        calls = (self.work/"calls").read_bytes()
+        lock = self.work.parent/"native.lock"
+        lock.rename(lock.with_name("detached.lock"))
+        lock.touch(mode=0o600)
+        result = subprocess.run([*cmd, "--owner"], env=self.env, cwd=self.work,
+                                capture_output=True, timeout=5)
+        self.assertIn(b"changed lab identity", result.stderr)
+        self.assertEqual((self.work/"calls").read_bytes(), calls)
+        self.assertFalse((self.work/"wake.reserved").exists())
+
+    def test_witness_shell_releases_and_reacquires(self):
+        script = str(ROOT/"infra/witness_loss.py")
+        cmd = ('set -eu; umask 077; exec 9>>../native.lock; flock -n 9; '
+               'source "$1"; run_witness_drill "$2" "$3"')
+        result = subprocess.run(["bash", "-c", cmd, "test", str(ROOT/"infra/witness-lock.sh"),
+                                 script, str(BINARY)], env=self.env, cwd=self.work, capture_output=True, timeout=18)
+        self.assertEqual(result.returncode, 0, result.stderr)

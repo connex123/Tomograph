@@ -206,3 +206,29 @@ The wrapper forwards the real read, checks the returned machine ID, discards the
 The first live attempt stopped after one hibernate invocation. The harness had mistaken routine progress output from `vx machine wait` on stderr for a failed protocol check. The VM was hibernated and the wake step remained unreserved. The operator matched the lab resources to the creation receipts and removed them. The revised harness keeps stderr in private logs and checks stdout for a writer launch. The interrupted trial contributes no counts to the completed run.
 
 The [drill](../../../../infra/#missing-vm-reads-after-a-lost-result) counts invocations in the supervised process tree. It cannot see retries inside the CLI or establish exactly-once processing by Virtax. The missing reads are injected and the lab lock stays held.
+
+## When the lab lock holder dies
+
+The earlier experiments kept an outer witness alive. In this [separate Virtax 0.1.21 run](witness.json), that process died twice. Each new witness opened the original lab lock file independently and reconstructed the next action from private files. The CLI counter recorded one hibernate and one wake.
+
+Replay the verified timeline offline from the repository root.
+
+```sh
+python3 scripts/witness_review.py --timeline
+```
+
+| Witness | Lock verified | What the replacement confirmed | Contender refused | Witness exit |
+| --- | ---: | --- | ---: | ---: |
+| First | 31.631 ms, inherited | Initial operation | 432.003 ms | SIGKILL at 434.796 ms |
+| Second | 466.930 ms, reopened | B was hibernated at 599.790 ms | 1445.345 ms | SIGKILL at 1448.196 ms |
+| Third | 1479.484 ms, reopened | B was running at 1617.725 ms | 2482.341 ms | Normal at 2488.947 ms |
+
+Times are offsets from the first witness launch. Each contender tried an independent open after the supervisor, writer and command had exited. This isolated the lock held by the witness. During the surrounding lifecycle A completed nine ordered updates. The final writer rejected the stale sample and duplicate receipt. Automatic CPU enforcement stayed disabled.
+
+### What survived
+
+The [measurement process](../../../../infra/witness_loss.py) and [shell](../../../../infra/witness-lock.sh) stayed alive but closed their copies of the lab lock. The measurement process recorded exit statuses and started each replacement with the same executable path and working directory. It supplied no operation, provider observation, fingerprint or previous command result.
+
+Each replacement checked the lock device and inode, Linux boot ID, original machine receipts, worker binding and binary fingerprint. The reservations and matching intents identified the next step. The attempt log had to agree. A replacement supervisor then checked B through Virtax before starting another writer. The [local controls](../../../../infra/test_sibling_epoch.py) also replaced the lock file during a command and between owners. Both cases stopped before wake.
+
+This [disposable drill](../../../../infra/#losing-the-lab-lock-holder) used one trusted host and a private directory. The witnesses died after their descendants exited. The replacement processes ran sequentially. Simultaneous restarts, a host reboot and provider-internal retry counts remain untested.

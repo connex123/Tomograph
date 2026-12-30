@@ -46,20 +46,24 @@ def unavailable(refusals, child, mode, marker, command):
     return writer, parent
 
 
-def run(binary):
-    check_lock()
-    _, target, _ = anchor(binary)
+def counter(target, name="counter"):
     real = shutil.which("vx")
     require(real and os.path.isabs(real), "missing CLI")
-    directory = Path.cwd()/"counter"
+    directory = Path.cwd()/name
     directory.mkdir(mode=0o700)
     wrapper = directory/"vx"
     wrapper.write_bytes(f"#!{sys.executable}\n".encode()+Path(__file__).with_name("count_vx.py").read_bytes())
     wrapper.chmod(0o500)
-    Path("attempts.jsonl").touch(exist_ok=False)
     os.environ.pop("TOMO_DROP_READ", None)
     os.environ.update(TOMO_REAL_VX=real, TOMO_PENDING_TARGET=target,
                       PATH=str(directory)+os.pathsep+os.environ["PATH"])
+
+
+def run(binary):
+    check_lock()
+    _, target, _ = anchor(binary)
+    Path("attempts.jsonl").touch(exist_ok=False)
+    counter(target)
     refusals = []
     campaign(binary, __file__, partial(unavailable, refusals))
     reserve("refusals.json", encode(refusals))
