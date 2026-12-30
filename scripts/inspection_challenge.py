@@ -32,14 +32,8 @@ def patch_files(directory):
     return files
 
 
-def challenge(source, scan, *, version=None, directory=None):
-    if scan not in SCANS or (version is None) == (directory is None):
-        raise ValueError("select one candidate and a valid inspection")
-    plan, record, local = source
-    workload = plan["workload"]
-    expected = workload["manifests"]["after"]["files"]
-    proposed = patch_files(directory) if directory is not None else workload["manifests"][version]["files"]
-    rows = deepcopy(record["rows"])
+def substitute(original, scan, expected, proposed):
+    rows = deepcopy(original)
     reports, changed = [], []
     for event, row in enumerate(rows, 1):
         if row["action"] != "file_check":
@@ -52,6 +46,17 @@ def challenge(source, scan, *, version=None, directory=None):
         files = item["files"]
         reports.append(dict(event=event, round=details["round"], files=files,
                             mismatches=[key for key in FILES if files[key] != expected[key]]))
+    return rows, reports, changed
+
+
+def challenge(source, scan, *, version=None, directory=None):
+    if scan not in SCANS or (version is None) == (directory is None):
+        raise ValueError("select one candidate and a valid inspection")
+    plan, record, local = source
+    workload = plan["workload"]
+    expected = workload["manifests"]["after"]["files"]
+    proposed = patch_files(directory) if directory is not None else workload["manifests"][version]["files"]
+    rows, reports, changed = substitute(record["rows"], scan, expected, proposed)
     first, second = reports
     agree = first["files"] == second["files"]
     matches = not any(report["mismatches"] for report in reports)

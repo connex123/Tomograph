@@ -188,6 +188,17 @@ def reconcile(directory, root, binary, scanner, pin, *, reservation, prefix):
     return capture(directory, root, binary, scanner, pin, recovery=(reservation, prefix))
 
 
+def dispatch_grade(lab, lock, env, driver, job, inspection, mode, scanner_pin, local, *, on_reserved=None):
+    """Revalidate both reports at the final boundary before publishing a grading request."""
+    request = admit(inspection["rows"], mode, scanner_pin, local)
+    payload = repo.compact(request)
+    require(payload == repo.compact(inspection["request"]), "grading handoff changed")
+    require(repo.live.publish(job, "request.json", payload), "duplicate grading request")
+    if on_reserved:
+        on_reserved()
+    repo.live.execute(lab, lock, env, [driver, "--grade-ledger-"+mode], payload, work=job)
+
+
 def capture(directory, root, binary, scanner, pin, *, resume=None, checkpoint=None,
             reserved=None, recovery=None):
     repo.ledger.private(directory, directory=True)
@@ -237,14 +248,18 @@ def capture(directory, root, binary, scanner, pin, *, resume=None, checkpoint=No
                 job.mkdir(mode=0o700)
                 marker = dict(previous=head, phase=phase, work=work.name)
                 publish(directory, intent, marker)
+
+                def notify():
+                    if reserved:
+                        reserved(phase, digest(marker), job)
+
                 if payload is None:
-                    command = [driver, "--inspect-ledger-"+mode, tool, scanner_pin]
+                    notify()
+                    repo.live.execute(lab, lock, env, [driver, "--inspect-ledger-"+mode, tool, scanner_pin],
+                                      work=job)
                 else:
-                    require(repo.live.publish(job, "request.json", payload), "duplicate grading request")
-                    command = [driver, "--grade-ledger-"+mode]
-                if reserved:
-                    reserved(phase, digest(marker), job)
-                repo.live.execute(lab, lock, env, command, payload, work=job)
+                    dispatch_grade(lab, lock, env, driver, job, inspection, mode, scanner_pin, local,
+                                   on_reserved=notify)
 
             if stage == "inspected":
                 rows = repo.public_journal(job, repo.INSPECTED)
