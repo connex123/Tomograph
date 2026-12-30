@@ -78,3 +78,14 @@ The outer test harness keeps the exclusive lock while it starts three separate s
 Keep all private files, including supervisor logs, timestamps, reservations, machine receipts and the database, inside the private lab. Only supervisor-loss.json is intended for export. If any process stops unexpectedly, preserve the directory and reconcile the exact target and all four inventories under the lab lock. Never clear a reservation or infer failure from a missing acknowledgement. A reservation without its matching intent requires manual reconciliation.
 
 For a local check with the real controller and a simulated provider, build the example above and run `python3 -m unittest discover -s infra -p 'test_sibling_epoch.py'`.
+
+### Supervisor loss before dispatch
+
+Use the [same dedicated lab](#supervisor-loss-after-dispatch) with Linux pidfds and child subreaper support. From the checkout root run
+
+```sh
+cargo build --locked -p tomo-controller --example epoch_worker
+bash infra/live-smoke.sh --live-disposable --orphan-writer
+```
+
+The witness adopts the surviving writer and checks its process handle during two independent attempts to acquire the run directory lock. The writer must inherit that lock. Never explicitly unlock its shared file description or replace the run directory. Only the test harness can release the writer's stdin gate. A failed gate can leave a durable intent without a provider request. Preserve the private directory and follow the reconciliation procedure above. Export only `orphan.json` from a completed drill.

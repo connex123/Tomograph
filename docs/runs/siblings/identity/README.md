@@ -111,3 +111,20 @@ The [outer harness](../../../../infra/supervisor_loss.py) kept the lab lock and 
 The CLI returned success before each cut. A provider transition may already have finished. This drill does not cover host failure, loss of the outer lock or an orphaned writer still capable of dispatch. The [local tests](../../../../infra/test_sibling_epoch.py) check CLI call counts with a simulated provider and stop on changed targets, missing intents, placement drift or unknown state. Independent provider-side request counts were unavailable in the live run.
 
 [Run the disposable supervisor drill](../../../../infra/#supervisor-loss-after-dispatch)
+
+## When the writer outlives its supervisor
+
+A dead supervisor can leave a writer capable of changing a VM. In this [separate Virtax 0.1.21 run](orphan.json), the witness killed each supervisor after the writer saved its intent and before it issued the command. The writer inherited an exclusive Linux file lock on the run directory. A competing supervisor opened the same directory independently and had to return busy before reading the recovery state.
+
+The witness then released the original writer. It checked B's placement again and successfully issued the command. A second contender still had to return busy. The witness used a pidfd to kill the adopted writer and waited for its exit. Only then did a replacement acquire the lock and check B before starting another writer.
+
+| Operation | First refusal | CLI success observed | Second refusal | Writer reaped | Replacement confirmed |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Hibernate | 31.103 ms | 44.205 ms | 85.604 ms | 85.842 ms | Hibernated |
+| Wake | 29.398 ms | 42.169 ms | 86.184 ms | 86.549 ms | Running |
+
+Each row starts at the observed death of its own supervisor. These are observations from one host, not latency estimates. A completed nine ordered updates over the full lifecycle. The final writer rejected the stale sample and the reused receipt. CPU attribution remained shared and automatic enforcement stayed disabled.
+
+Run `python3 scripts/orphan_review.py` to check the recording digest, both orderings, replacement checks and nested lifecycle evidence. The [local tests](../../../../infra/test_sibling_epoch.py) also change placement between intent and release and verify that no mutation follows.
+
+The [drill](../../../../infra/#supervisor-loss-before-dispatch) requires cooperating supervisors using the same directory and a surviving witness holding the lab lock. It does not establish provider-side request counts, recovery during an in-flight CLI call, or safety across hosts.

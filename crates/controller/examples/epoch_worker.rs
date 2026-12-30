@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{
     env,
     fs::{self, File},
-    io::Write,
+    io::{Read, Write},
     os::unix::fs::MetadataExt,
     path::Path,
     process::{Command, Stdio},
@@ -96,6 +96,22 @@ fn dispatch(action: &str, b: &str) -> Result<()> {
         &format!("{action}.intent"),
         &json!({"machine":b,"action":action}),
     )?;
+    // Gate between durable intent and dispatch in the orphan drill only.
+    if env::var_os("TOMO_ORPHAN_GATE").is_some() {
+        println!("READY {action} {}", std::process::id());
+        std::io::stdout().flush()?;
+        let mut release = [0];
+        std::io::stdin().read_exact(&mut release)?;
+        require(release == *b"G")?;
+        placement(
+            b,
+            if action == "hibernate" {
+                "running"
+            } else {
+                "hibernated"
+            },
+        )?;
+    }
     vx(&[action, b])?;
     // No wait or completion receipt before the supervisor kills this writer.
     println!("DISPATCHED {action}");

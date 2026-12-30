@@ -15,7 +15,7 @@ def read(name):
     return json.loads(Path(name).read_bytes())
 
 
-def export(loss=False):
+def export(loss=False, orphan=False):
     require(Path("lifetimes.json").exists() == loss, "wrong recovery profile")
     identity = read("samples.json")
     b = read("B.json")["id"]
@@ -41,7 +41,12 @@ def export(loss=False):
                   journal=dict(generation=generation, high=high, receipts=receipts), verdict=read("verdict.json"))
     analyze(report)
     name = "epoch.json"
-    if loss:
+    if orphan:
+        import orphan_review
+        name = "orphan.json"
+        report = dict(schema="tomo.orphan.v1", epoch=report, supervisors=read("lifetimes.json"))
+        orphan_review.analyze(report)
+    elif loss:
         import supervisor_review
         name = "supervisor-loss.json"
         report = dict(schema="tomo.supervisor-loss.v1", epoch=report, supervisors=read("lifetimes.json"))
@@ -51,5 +56,6 @@ def export(loss=False):
 
 
 if __name__ == "__main__":
-    require(sys.argv[1:] in ([], ["epoch_supervisor.py"], ["supervisor_loss.py"]), "unknown profile")
-    export(sys.argv[1:] == ["supervisor_loss.py"])
+    require(sys.argv[1:] in ([], ["epoch_supervisor.py"], ["supervisor_loss.py"], ["orphan_writer.py"]), "unknown profile")
+    orphan = sys.argv[1:] == ["orphan_writer.py"]
+    export(orphan or sys.argv[1:] == ["supervisor_loss.py"], orphan)

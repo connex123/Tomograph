@@ -21,7 +21,7 @@ if action == "get":
     data = dict(id=mid,name="tomo-fixture-B",phase=state,wanted=state)
     if state == "running":
         data["on"] = "lab"
-    if Path("migration").exists():
+    if Path("migration").exists() or (Path("drift").exists() and Path("hibernate.intent").exists()):
         data["moving"] = "other"
     if Path("different-worker").exists():
         data["on"] = "other"
@@ -185,3 +185,26 @@ class Controller(unittest.TestCase):
 
     def test_worker_alias_replaced(self):
         self.refuse("alias")
+
+    def test_orphan_keeps_lease_before_and_after_dispatch(self):
+        self.assertEqual(self.launch("orphan_writer.py"), 0)
+        self.assertNotEqual(self.launch("orphan_writer.py"), 0)
+        parents = json.loads((self.work/"lifetimes.json").read_bytes())
+        writers = json.loads((self.work/"supervisor.json").read_bytes())["writers"]
+        for parent, writer in zip(parents[:2], writers[:2], strict=True):
+            first, last = parent["blocked_ns"]
+            times = [parent["ready_ns"], parent["exit_ns"], first, parent["release_ns"],
+                     writer["marker_ns"], last, writer["exit_ns"]]
+            self.assertEqual(times, sorted(set(times)))
+        self.assertEqual([p["status"] for p in parents], [-9, -9, 0])
+        self.assertEqual([w["status"] for w in writers], [-9, -9, 0])
+        self.assertEqual((self.work/"calls").read_text().splitlines(),
+                         ["get", "get", "hibernate", "wait", "get", "wait", "get", "get",
+                          "get", "wake", "wait", "get", "wait", "get", "get"])
+
+    def test_orphan_rechecks_placement_after_release(self):
+        (self.work/"drift").touch()
+        self.assertNotEqual(self.launch("orphan_writer.py"), 0)
+        self.assertEqual((self.work/"calls").read_text().splitlines(), ["get", "get"])
+        self.assertEqual((self.work/"phase").read_text(), "running")
+        self.assertFalse((self.work/"lifetimes.json").exists())

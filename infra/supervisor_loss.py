@@ -78,7 +78,7 @@ def confirm(target, worker, phase):
     return dict(phase=phase, start_ns=start, end_ns=time.monotonic_ns())
 
 
-def supervise(binary, pin):
+def prepare(binary, pin):
     check_lock()
     actual, target, worker = anchor(binary)
     require(actual == pin, "changed lab inputs")
@@ -89,6 +89,11 @@ def supervise(binary, pin):
         confirmation = confirm(target, worker, phase)
         require(anchor(binary)[0] == pin and pending(pin, target) == mode, "input drift")
     reserve(mode+".reserved", pin.encode())
+    return mode, confirmation
+
+
+def supervise(binary, pin):
+    mode, confirmation = prepare(binary, pin)
     outcome = writer(binary, mode, 240)
     # This pipe is for measurements only. It is never fed to the next supervisor.
     print(encode([outcome, confirmation]).decode(), flush=True)

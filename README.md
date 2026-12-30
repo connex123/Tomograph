@@ -10,6 +10,8 @@ Tomograph records what changes when you fork a running Virtax machine. Follow a 
 
 **Can the same guest wake in a different host process?** [Follow B through pause, hibernation, restart and replacement](docs/runs/siblings/identity/). Its boot ID and memory survived hibernation while the KVM process changed. A kept processing requests. [Replay the loss of two supervisors and two writers](docs/runs/siblings/identity/#when-the-supervisor-dies-too) to see how the replacements checked B’s state and rejected stale CPU advice.
 
+**What if the supervisor dies first?** [Replay four blocked takeovers](docs/runs/siblings/identity/#when-the-writer-outlives-its-supervisor) while the original writers still held the lock, before and after their Virtax commands.
+
 **Which sibling used the CPU?** [Replay two live trials](docs/runs/siblings/). A quiet sibling used 30 ms while the shared cgroup accumulated 95 ms. The budget evaluator refused to charge the sibling for the group.
 
 **Try to fool the verifier.** [Download the offline receipt challenge](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/multifile/twice/challenge.html) and open it in a browser. Change both VM IDs on receipt 23, then reset the timestamp. Both edits fail for different reasons. [Run the checks yourself](docs/runs/multifile/twice/#challenge-a-receipt) with Python and the recorded evidence.
