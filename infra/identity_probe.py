@@ -27,7 +27,8 @@ def machine(ids, mid, expected):
             or data.get("moving") or data.get("arriving") or (expected != "hibernated" and data.get("from"))):
         raise ValueError("unexpected machine state")
     worker = data.get("on")
-    if (expected in ("stopped", "hibernated")) != (worker is None):
+    if (worker is not None and (not isinstance(worker, str) or not worker.strip())) or (
+            (expected in ("stopped", "hibernated")) != (worker is None)):
         raise ValueError("unexpected placement")
     return dict(machine=alias(ids["machines"], mid), phase=expected,
                 worker=alias(ids["workers"], worker) if worker else None)
@@ -69,6 +70,13 @@ def inspect(ids, stage, a, b):
         else:
             uuid.UUID(value)
         right.update(witness(ids, b, "B"), memory=alias(ids["memory"], value))
+    if "batches" in ids and stage in ("before", "paused", "resumed"):
+        import sibling_work
+        if (left["machine"], left["worker"], left["boot"], right["machine"], right["worker"]) != (0, 0, 0, 1, 0):
+            raise ValueError("unexpected workload placement")
+        ids["batches"].append(sibling_work.batch(guest, a, stage, ids["batches"]))
+        if witness(ids, a, "A")["boot"] != left["boot"]:
+            raise ValueError("sibling rebooted during workload")
     host = snapshot(ids)
     for mid, state, observed in [(a, "running", left), (b, expected, right)]:
         if state and not machine(ids, mid, state).items() <= observed.items():
@@ -81,21 +89,31 @@ def ask(mid, message):
                  "while [ ! -f /reply ]; do sleep 0.05; done; cat /reply; rm /reply")
 
 
-def main(stage, *machines):
+def main(stage, *machines, work=False):
     private = Path("bindings.json")
     if stage == "empty":
         ids = {name: {} for name in ("holders", "groups", "tasks", "machines", "workers", "boots", "memory")}
+        if work:
+            ids["batches"] = []
         ids["boot"] = Path("/proc/sys/kernel/random/boot_id").read_text()
         report = dict(schema="tomo.identity.v2", steps={})
     else:
         ids = json.loads(private.read_text())
         report = json.loads(Path("samples.json").read_text())
+    if work != ("batches" in ids):
+        raise ValueError("workload mode changed")
     if stage != ORDER[len(report["steps"])]:
         raise ValueError("out of order")
     report["steps"][stage] = inspect(ids, stage, *machines) if stage in STATES else snapshot(ids)
+    if work and stage == "final":
+        evidence = dict(schema="tomo.work.v1", identity=report, batches=ids["batches"])
+        Path("work.json").write_text(json.dumps(evidence, separators=(",", ":")))
     private.write_text(json.dumps(ids))
     Path("samples.json").write_text(json.dumps(report, separators=(",", ":")))
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    if sys.argv[1] == "--work":
+        main(*sys.argv[2:], work=True)
+    else:
+        main(*sys.argv[1:])

@@ -51,6 +51,19 @@ bash infra/live-smoke.sh --live-disposable --identity
 
 This mode deliberately pauses, resumes, hibernates, wakes, stops and starts the B guest it created. It removes B, boots a replacement on B's retained disk and verifies A's progress throughout. It uses provider receipts for control and never targets a PID. Keep bindings.json, the journal and all raw machine and disk receipts private. Verify empty inventories after the run. On interruption reconcile the last journal intent and observed resources before attempting recovery. The public [identity recordings](../docs/runs/siblings/identity/) use aliases local to each run.
 
+### Sibling transactions during a controlled pause
+
+Run in the same exclusive empty lab as the identity drill. Use the CLI endpoint format and the private operator environment. For manual replay set RUN_DIRECTORY to the run directory printed by the drill.
+
+```sh
+bash infra/live-smoke.sh --live-disposable --work
+python3 scripts/work_review.py "$RUN_DIRECTORY/work.json"
+```
+
+The drill runs the identity lifecycle and adds three batches on A. A guest awk program applies 128 signed transactions to four balances per batch. Each batch uses a fresh public random input. The guest reads the preceding balances from its own file, checks the preceding batch identifier and replaces the file. The collector checks the output and a separate read against host calculations. The middle batch runs after B reaches paused and before the resume request. The probe checks placement and phase at both ends and checks A's guest boot and disk marker.
+
+Replay verifies the identity lifecycle, observation order, distinct inputs and cumulative balances. It relies on the collector for execution and timing. The checks sample availability and do not establish continuous isolation, storage durability or exclusive CPU attribution. Review work.json in place. Keep recordings, private receipts and logs in the lab. A failed sample makes the drill fail after cleanup. On interruption reconcile the journal as in the identity drill.
+
 ### Live controller recovery
 
 Use the same exclusive, empty Linux lab and private environment as the machine identity drill. This mode uses Virtax 0.1.21, Python 3.10+, a local filesystem supporting SQLite WAL and O_TMPFILE, and the Rust example built into the default debug target directory. From the checkout root, run

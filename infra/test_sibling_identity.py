@@ -13,7 +13,7 @@ class Identity(unittest.TestCase):
 
     def test_refuse_movement_transitions_and_wrong_machine(self):
         for change in (dict(id="mch_a"), dict(phase="paused"), dict(wanted="stopped"),
-                       dict(moving="worker2"), dict(arriving="worker3"), dict(on=None),
+                       dict(moving="worker2"), dict(arriving="worker3"), dict(on=None), dict(on=""), dict(on=1),
                        {"from": "pnt_1"}):
             with self.subTest(change=change), patch.object(probe, "vx", return_value=json.dumps(
                     self.machine | change)), self.assertRaises(ValueError):

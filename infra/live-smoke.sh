@@ -4,12 +4,14 @@ set -eu
 umask 077
 probe_dir=$(cd "$(dirname "$0")" && pwd)
 epoch=off
+work_args=()
 supervisor=epoch_supervisor.py
 accounting=off
 probe=sibling_probe.py
 if [[ $# == 2 ]]; then
   case "$2" in
     --accounting) accounting=on ;;
+    --work) accounting=on; probe=identity_probe.py; work_args=(--work) ;;
     --identity) accounting=on; probe=identity_probe.py ;;
     --epoch-crash) epoch=on ;;
     --supervisor-loss) epoch=on; supervisor=supervisor_loss.py ;;
@@ -31,7 +33,7 @@ if [[ $# == 2 ]]; then
   if [[ $accounting == on ]]; then set -- "$1"; fi
 fi
 if [ "$#" != 1 ] || [ "$1" != "--live-disposable" ]; then
-  echo "Usage: live-smoke.sh --live-disposable [--accounting|--identity|--epoch-crash|--supervisor-loss|--orphan-writer|--cli-loss|--reply-loss|--pending-loss|--witness-loss|--race-loss|--delayed-loss] (exclusive empty lab only)" >&2
+  echo "Usage: live-smoke.sh --live-disposable [--accounting|--identity|--work|--epoch-crash|--supervisor-loss|--orphan-writer|--cli-loss|--reply-loss|--pending-loss|--witness-loss|--race-loss|--delayed-loss] (exclusive empty lab only)" >&2
   exit 2
 fi
 : "${VIRTAX_API:?set the dedicated lab endpoint}"
@@ -76,7 +78,7 @@ while true; do
 done'
 sample() {
   if [[ $accounting == on ]]; then
-    timeout 120 python3 "$probe_dir/$probe" "$@" || accounting=failed
+    timeout 120 python3 "$probe_dir/$probe" "${work_args[@]}" "$@" || accounting=failed
   fi
 }
 sample empty
@@ -251,4 +253,7 @@ if [[ $accounting == failed ]]; then
 fi
 if [[ $epoch == on ]]; then
   python3 "$probe_dir/epoch_export.py" "$supervisor"
+fi
+if [[ ${#work_args[@]} == 1 ]]; then
+  python3 "$probe_dir/../scripts/work_review.py" work.json
 fi

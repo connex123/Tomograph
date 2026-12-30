@@ -14,6 +14,14 @@ The [first recording](restart.json) covers pause, restart and replacement. The [
 
 A completed seven ordered memory updates in the first run and nine in the second. These include updates while B was paused, stopped and absent, plus one during hibernation in the second run. The probe read A's previous value, wrote the next marker and read it back. A retained its boot, machine, KVM holder and disk marker. These are discrete checks and cannot establish continuous availability.
 
+## Can A complete transactions while B is paused?
+
+One additional [controlled lab trial](../../../../infra/#sibling-transactions-during-a-controlled-pause) passed. A processed 128 signed transactions before B paused, 128 during the pause and 128 after resume. A carried four balances across the three batches. The [collector](../../../../infra/sibling_work.py) checked each guest result and a separate file read. The [offline verifier](../../../../scripts/work_review.py) recomputed every cumulative balance on the lab host. All four resource inventories were empty after teardown.
+
+The recording remains private on the lab volume. This is a reported lab result. The two public recordings below cover marker updates only. The [public tests](../../../../scripts/test_work_review.py) use synthetic batches over the recorded wake lifecycle. They demonstrate replay checks independently of the private trial.
+
+The pause came from the lab driver using a creation receipt. The trial establishes sampled sibling progress. It does not establish a safe CPU-triggered intervention, continuous service or an authoritative process binding.
+
 ## Replay the evidence
 
 From the repository root on Linux with Python 3.10 or later, run
