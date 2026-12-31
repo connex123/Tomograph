@@ -185,6 +185,19 @@ def prefix(strategy, rows, reverse=False):
     return events
 
 
+def placement_prefix(reverse=False):
+    events = prefix("paired-restore", 1000, reverse)
+    events[1]["details"]["placement_validation"] = 2
+    check = next(i for i, e in enumerate(events) if e["details"].get("action") == "check")
+    events[check:check] = [
+        dict(stage="observed", action="prefix_trial", details=dict(
+            role=role, machine="vm-" + role, action="verify-" + branch,
+            sha256=PREFIX_DIGESTS[1000][branch]))
+        for role, branch in (("a", "A"), ("b", "B"))
+    ]
+    return events
+
+
 def repo_inspected(left="baseline", right="repair"):
     fork, scans = repo_fork(left=left, right=right), file_inspection()
     lengths = {"baseline": 5234, "mask": 5407, "repair": 5052}
@@ -695,6 +708,65 @@ class Ledger(unittest.TestCase):
                                                   generations=1, machines=2 if cold else 3,
                                                   disks=2 if cold else 3, points=0 if cold else 1))
                     self.assertEqual(verified, rows)
+
+    def test_placement_v2_accepts_both_receipt_orders(self):
+        for reverse in (False, True):
+            events = placement_prefix(reverse)
+            self.write(events)
+            counts, verified = verify_records(self.path)
+            self.assertEqual(counts, dict(events=50, operations=17, generations=1,
+                                         machines=3, disks=3, points=1))
+            self.assertEqual(verified, events)
+
+    def test_placement_v2_requires_explicit_mode_and_exact_workload(self):
+        for marker in (None, False, 1, 2.0, "2", 3):
+            with self.subTest(marker=marker):
+                rows = placement_prefix()
+                rows[1]["details"]["placement_validation"] = marker
+                self.write(rows)
+                self.reject()
+        rows = placement_prefix()
+        del rows[1]["details"]["placement_validation"]
+        self.write(rows)
+        self.reject()
+        # A complete six-step sequence for the larger workload is still invalid.
+        rows = placement_prefix()
+        rows[1]["details"]["rows"] = 100000
+        for event in rows:
+            if event["action"] == "prefix_trial":
+                d = event["details"]
+                key = {"check": "prepare", "verify-A": "A", "verify-B": "B"}.get(d["action"], d["action"])
+                d["sha256"] = PREFIX_DIGESTS[100000][key]
+        self.write(rows)
+        self.reject()
+        for strategy, size in (("paired-restore", 1000), ("paired-restore", 100000),
+                               ("disk-copy", 1000), ("cold-replay", 1000), ("repeat-restore", 100000)):
+            with self.subTest(strategy=strategy, size=size):
+                rows = prefix(strategy, size)
+                rows[1]["details"]["placement_validation"] = 2
+                self.write(rows)
+                self.reject()
+
+    def test_placement_v2_binds_readbacks_to_each_guest_after_both_writes(self):
+        original = placement_prefix()
+        trials = [i for i, e in enumerate(original) if e["action"] == "prefix_trial"]
+        for index in trials:
+            self.write(deepcopy(original[:index] + original[index+1:]))
+            self.reject()
+        for left, right in zip(trials[1:], trials[2:]):
+            rows = deepcopy(original)
+            rows[left], rows[right] = rows[right], rows[left]
+            self.write(rows)
+            self.reject()
+        for index, other in ((trials[3], trials[4]), (trials[4], trials[3])):
+            for field in ("role", "machine", "action", "sha256"):
+                with self.subTest(index=index, field=field):
+                    rows = deepcopy(original)
+                    rows[index]["details"][field] = rows[other]["details"][field]
+                    self.write(rows)
+                    self.reject()
+            self.write(deepcopy(original[:index+1] + original[index:]))
+            self.reject()
 
     def test_repeat_restore_preserves_lineage_and_unique_counts(self):
         for reverse in (False, True):

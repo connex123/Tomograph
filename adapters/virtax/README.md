@@ -437,11 +437,12 @@ umask 077
 run=$(mktemp -d)
 cd "$run" || exit 1
 flock -n "$LAB_ROOT/native.lock" "$LIVE" --live-placement-demo >placement.json &&
-  python3 "$CHECKOUT/scripts/placement_review.py" placement.json
+  python3 "$CHECKOUT/scripts/placement_review.py" --require-final-reads placement.json &&
+  python3 "$CHECKOUT/scripts/check_native_ledger.py" "$run"
 ```
 
-The parent posts 1,000 entries to SQLite. Two guests resume from one Point with separate boot copies. A adds 700 cents and B subtracts 300 cents from account 42 at the same sequence number. Tomograph checks both results and reads the parent again. Its digest must match the original.
+The parent posts 1,000 entries to SQLite. Two guests resume from one Point with separate boot copies. A adds 700 cents and B subtracts 300 cents from account 42 at the same sequence number. After both writes commit, two fresh guest commands reopen each ledger read-only and verify all rows, the posting index and the expected adjustment. Finally the parent digest must match the original. A late change to A during B’s write must fail even if A’s first reply was correct.
 
-Before and after those three guest operations, the driver checks the receipts for the parent, both children, the Point and their disks. Each worker health check sits between two machine inventory reads. The four sets of decoded machine records must agree, ignoring list order. All machines must be running on one serving worker with a compatible build. A failed check prevents a success report. The driver attempts ordinary cleanup before reporting. Follow the live recovery instructions on any interruption.
+Before and after the two writes and three final reads, the driver checks the receipts for the parent, both children, the Point and their disks. Each worker health check sits between two machine inventory reads. The four sets of decoded machine records must agree, ignoring list order. All machines must be running on one serving worker with a compatible build. A failed check prevents a success report. The driver attempts ordinary cleanup before reporting. Follow the live recovery instructions on any interruption.
 
-The verifier runs the SQLite workload locally using replay and database backups. It checks the four digests and the reported placement and cleanup fields. The guest and verifier share workload code. This checks logical results and internal consistency. It cannot authenticate an execution, establish continuous placement or authorize enforcement. Keep the run directory private.
+The verifier runs the SQLite workload locally using replay and database backups. It checks the six ordered digests and the reported placement and cleanup fields. The private journal check also ties each read to its original machine and checks the cleanup sequence. Keep both checks on the host. Without the strict flag, the verifier can still review historical four-step v1 reports and returns `final_sibling_reads: false` for them. The guest and verifier share workload code. This checks logical results and internal consistency. It cannot authenticate an execution, establish continuous placement or authorize enforcement. Keep the run directory private.

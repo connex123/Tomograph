@@ -63,8 +63,8 @@ impl<'a> Trial<'a> {
     fn checked(&self, action: &str, raw: &[u8]) -> Result<Value> {
         let hash = match action {
             "prepare" | "check" => self.hashes[0],
-            "A" => self.hashes[1],
-            "B" => self.hashes[2],
+            "A" | "verify-A" => self.hashes[1],
+            "B" | "verify-B" => self.hashes[2],
             _ => return Err("unknown prefix operation".into()),
         };
         let expected = json!({"action":action,"sha256":hash});
@@ -96,11 +96,11 @@ impl<'a> Trial<'a> {
 
     async fn execute(mut self, lab: &mut Lab, placement: bool) -> Result<Value> {
         let rows = self.size.parse::<u32>().map_err(|_| "invalid size")?;
-        lab.record(
-            "observed",
-            "prefix_start",
-            json!({"strategy":self.strategy,"rows":rows}),
-        )?;
+        let mut start = json!({"strategy":self.strategy,"rows":rows});
+        if placement {
+            start["placement_validation"] = json!(2);
+        }
+        lab.record("observed", "prefix_start", start)?;
         if self.strategy == "cold-replay" {
             let a = lab.prefix_boot("repoleft").await?;
             self.step(lab, &a, "repoleft", "prepare").await?;
@@ -132,6 +132,10 @@ impl<'a> Trial<'a> {
                 };
                 self.step(lab, &a, left, "A").await?;
                 self.step(lab, &b, right, "B").await?;
+                if placement {
+                    self.step(lab, &a, left, "verify-A").await?;
+                    self.step(lab, &b, right, "verify-B").await?;
+                }
                 self.step(lab, &parent, "repo", "check").await?;
                 if let Some(before) = before
                     && before != lab.prefix_placement().await?
@@ -175,7 +179,7 @@ async fn experiment(strategy: &str, size: &str, placement: bool) -> Result<Value
     let mut report = outcome.map_err(|_| "prefix deadline")??;
     report["inventory_empty"] = json!(true);
     if placement {
-        report["schema"] = json!("tomo.placement-demo.v1");
+        report["schema"] = json!("tomo.placement-demo.v2");
         report["build"] = json!(tomo_inventory::BUILD);
         report["sdk"] = json!(tomo_inventory::SDK);
         report["rules"] = json!(tomo_inventory::RULES);
@@ -201,4 +205,20 @@ fn binds_size_and_distinct_sibling_hashes() {
     assert!(large.checked("A", result.as_bytes()).is_err());
     let wrong = format!("{}\n", json!({"action":"B","sha256":small.hashes[1]}));
     assert!(small.checked("B", wrong.as_bytes()).is_err());
+}
+
+#[test]
+fn final_reads_require_a_new_action_and_the_correct_branch() {
+    let demo = Trial::new("paired-restore", "1000").unwrap();
+    for (read, write, index) in [("verify-A", "A", 1), ("verify-B", "B", 2)] {
+        let reply =
+            |action, i: usize| format!("{}\n", json!({"action":action,"sha256":demo.hashes[i]}));
+        assert!(demo.checked(read, reply(read, index).as_bytes()).is_ok());
+        assert!(demo.checked(read, reply(write, index).as_bytes()).is_err());
+        assert!(
+            demo.checked(read, reply(read, 3 - index).as_bytes())
+                .is_err()
+        );
+        assert!(demo.checked(read, reply(read, 0).as_bytes()).is_err());
+    }
 }

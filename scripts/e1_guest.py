@@ -34,8 +34,11 @@ def private(path, directory=False):
         raise ValueError("unexpected prefix ownership or mode")
 
 
+ACTIONS = ("prepare", "check", "A", "B", "verify-A", "verify-B")
+
+
 def run(root, rows, action):
-    if type(rows) is not int or rows not in DIGESTS or action not in ("prepare", "check", "A", "B"):
+    if type(rows) is not int or rows not in DIGESTS or action not in ACTIONS:
         raise ValueError("invalid prefix request")
     private(root, directory=True)
     path = root/"state"/"ledger.db"
@@ -48,7 +51,13 @@ def run(root, rows, action):
     if set(root.iterdir()) != {path.parent} or set(path.parent.iterdir()) != {path}:
         raise ValueError("unexpected prefix files")
     pins = DIGESTS[rows]
-    if action in ADJUSTMENTS:
+    if action in ("verify-A", "verify-B"):
+        # A fresh guest exec opens its own read-only connection after both commits.
+        branch = action.removeprefix("verify-")
+        digest = verify(path, rows, branch)
+        if digest != pins[branch]:
+            raise ValueError("unexpected final branch result")
+    elif action in ADJUSTMENTS:
         # Reserve the writer before verifying the inherited database on a read-only connection.
         with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db, db:
             db.execute("PRAGMA synchronous=FULL")
@@ -63,7 +72,7 @@ def run(root, rows, action):
         digest = verify(path, rows)
         if digest != pins["prefix"]:
             raise ValueError("unapproved prefix")
-    if action != "check":
+    if action in ("prepare", "A", "B"):
         sync_path(path)
         sync_path(path.parent, directory=True)
         sync_path(root, directory=True)
@@ -72,7 +81,7 @@ def run(root, rows, action):
 
 if __name__ == "__main__":
     size, operation = sys.argv[1:]
-    if (size not in ("1000", "100000") or operation not in ("prepare", "check", "A", "B")
+    if (size not in ("1000", "100000") or operation not in ACTIONS
             or not sys.flags.isolated or not sys.flags.no_site or not sys.flags.dont_write_bytecode
             or os.geteuid() != 0):
         raise SystemExit("expected isolated guest bootstrap")

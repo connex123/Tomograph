@@ -884,7 +884,13 @@ class Lifecycle:
         require((inventory["build"], inventory["rules"]) == ("8c7846ee18fee6db", 10))
         require(self.restart is None and self.again is None)
         start = self.take("observed", "prefix_start")
-        require(set(start) == {"strategy", "rows"})
+        placement = "placement_validation" in start
+        if placement:
+            require(set(start) == {"strategy", "rows", "placement_validation"})
+            require(type(start["placement_validation"]) is int and start["placement_validation"] == 2)
+            require(start["strategy"] == "paired-restore" and start["rows"] == 1000)
+        else:
+            require(set(start) == {"strategy", "rows"})
         strategy, rows = start["strategy"], start["rows"]
         require(strategy in ("cold-replay", "disk-copy", *PREFIX_PAIRS))
         pairs = PREFIX_PAIRS.get(strategy, 0)
@@ -893,7 +899,7 @@ class Lifecycle:
         pins = PREFIX_DIGESTS[rows]
 
         def trial(role, action):
-            digest = pins["prepare" if action == "check" else action]
+            digest = pins["prepare" if action == "check" else action.removeprefix("verify-")]
             result = self.take("observed", "prefix_trial", role=role,
                                machine=self.machines[role], sha256=digest)
             require(result == {"action": action})
@@ -921,6 +927,10 @@ class Lifecycle:
         left, right = ("a", "b") if pairs else REPO_GRADERS
         trial(left, "A")
         trial(right, "B")
+        if placement:
+            # Both readbacks must occur after both writes, on the original siblings.
+            trial(left, "verify-A")
+            trial(right, "verify-B")
         if not cold:
             trial("repo", "check")
 

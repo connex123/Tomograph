@@ -35,6 +35,32 @@ class Guest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         self.guest(child, n, repeat)
 
+    def test_final_reads_detect_late_overwrite_without_writing(self):
+        self.guest(self.parent, 1000, "prepare")
+        a, b = (shutil.copytree(self.parent, self.root / side) for side in "AB")
+        for side, child in [("A", a), ("B", b)]:
+            self.guest(child, 1000, side)
+        for side, child in [("A", a), ("B", b)]:
+            path = child/"state"/"ledger.db"
+            original = path.read_bytes()
+            self.assertEqual(self.guest(child, 1000, "verify-"+side),
+                             dict(action="verify-"+side, sha256=self.scope["DIGESTS"][1000][side]))
+            self.assertEqual(original, path.read_bytes())
+            self.assertEqual(list(path.parent.iterdir()), [path])
+        # Both initial results were right. A one-cent edit after B commits
+        # leaves B and the parent correct, so only A's fresh read catches it.
+        path = a/"state"/"ledger.db"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE postings SET cents=cents+1 WHERE seq=1001")
+        changed = path.read_bytes()
+        self.guest(self.parent, 1000, "check")
+        self.guest(b, 1000, "verify-B")
+        with self.assertRaisesRegex(ValueError, "wrong branch adjustment"):
+            self.guest(a, 1000, "verify-A")
+        self.assertEqual(path.read_bytes(), changed)
+        with self.assertRaises(ValueError):
+            self.guest(b, 1000, "verify-A")
+
     def test_wrong_pin_before_commit_and_wrong_branch_after(self):
         self.guest(self.parent, 1000, "prepare")
         db = self.parent/"state"/"ledger.db"

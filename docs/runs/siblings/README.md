@@ -54,6 +54,10 @@ For a second calculation run `python3 scripts/e1_prefix.py --rows 1000` from the
 
 ### Reported live result
 
-Three runs of [the pinned lab driver](../../../adapters/virtax/#placement-demo) at revision [4762613](https://github.com/connex123/Tomograph/commit/4762613) passed on one dedicated Virtax 0.1.21 host. Each run prepared a 1,000-row parent, restored two guests from its Point and checked the parent again after the two writes. The driver compared four machine inventories and checked the assigned worker twice. The on-host [verifier](../../../scripts/placement_review.py) recomputed all four digests for each run. Separate CLI inventory checks found zero machines, disks, networks and Points after teardown.
+Three version 1 runs of [the pinned lab driver](../../../adapters/virtax/#placement-demo) at revision [4762613](https://github.com/connex123/Tomograph/commit/4762613) passed on one dedicated Virtax 0.1.21 host. Each run prepared a 1,000-row parent, restored two guests from its Point and checked the parent again after the two writes. The driver compared four machine inventories and checked the assigned worker twice. The on-host [verifier](../../../scripts/placement_review.py) recomputed all four digests for each run. Separate CLI inventory checks found zero machines, disks, networks and Points after teardown.
 
 The recordings remain private on the lab volume. The browser demonstrates the workload and deliberate edits. It cannot prove where the workload ran. Matching placement samples do not prove continuous placement, host process identity or exclusive CPU attribution.
+
+### Why the final reads matter
+
+Version 1 recorded A's ledger before B wrote. A delayed overwrite of A could leave both initial write receipts and the final parent check correct. Version 2 opens both guest ledgers read-only after B commits. It checks each branch against its original expected rows and digest, then checks the parent. The [one-cent regression](../../../scripts/test_e1_guest_review.py) reproduces this failure locally. The [private journal verifier](../../../scripts/check_native_ledger.py) checks that each read used the correct machine. Historical v1 recordings cannot demonstrate these final reads.
