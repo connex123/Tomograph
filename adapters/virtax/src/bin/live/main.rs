@@ -260,6 +260,8 @@ async fn main() -> ExitCode {
         grade::recover(grade::RecoveryMode::ResumeSeeded).await
     } else if args == ["--live-template-grade"] {
         grade::run(grade::Profile::Template, None).await
+    } else if args == ["--prepared-template-grade"] {
+        grade::run(grade::Profile::PreparedTemplate, None).await
     } else if args == ["--cancel-template-grade"] {
         grade::run(grade::Profile::Template, Some("between-pairs")).await
     } else if args == ["--recover-template-grade"] {

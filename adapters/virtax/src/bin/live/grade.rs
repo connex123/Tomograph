@@ -6,7 +6,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{io::Read, time::Duration};
-use tokio::time::timeout;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::UnixStream,
+    time::timeout,
+};
 use virtax::Exec;
 
 pub(super) const ORIGINAL: &str = include_str!("../../../../../crates/grader/fixtures/original.py");
@@ -21,6 +25,7 @@ pub(super) enum Profile {
     Fixed,
     Seeded,
     Template,
+    PreparedTemplate,
 }
 
 type Cases = Vec<Vec<(u32, u32)>>;
@@ -74,7 +79,7 @@ fn load(reader: impl Read, profile: Profile) -> Result<Input> {
     }
     match (profile, data.seed) {
         (Profile::Fixed, None) if cases_digest(&data)? == CASES => {}
-        (Profile::Seeded | Profile::Template, Some(seed))
+        (Profile::Seeded | Profile::Template | Profile::PreparedTemplate, Some(seed))
             if data.cases == tomo_grader::seeded_cases(seed.get())? => {}
         _ => return Err(INVALID.into()),
     }
@@ -142,15 +147,50 @@ fn checked(raw: &[u8], input: &Input, side: &str, isolation: bool) -> Result<Val
     Ok(details)
 }
 
+// The operator owns the socket in the private job directory. Its reply
+// releases the first disk copy only after the external policy is installed.
+async fn isolation_gate(mut socket: impl AsyncRead + AsyncWrite + Unpin) -> Result<()> {
+    socket
+        .write_all(b"ready\n")
+        .await
+        .map_err(|_| "gate write failed")?;
+    socket
+        .shutdown()
+        .await
+        .map_err(|_| "gate shutdown failed")?;
+    let mut reply = Vec::new();
+    // One extra byte rejects trailing data. A precise reply still needs EOF.
+    socket
+        .take(10)
+        .read_to_end(&mut reply)
+        .await
+        .map_err(|_| "gate read failed")?;
+    if reply != b"isolated\n" {
+        return Err("grading isolation refused".into());
+    }
+    Ok(())
+}
+
 async fn exercise(
     lab: &mut Lab,
     input: &Input,
     cut: Option<&str>,
-    template: bool,
+    profile: Profile,
 ) -> Result<Vec<Value>> {
+    let template = matches!(profile, Profile::Template | Profile::PreparedTemplate);
     let mut trials = Vec::new();
     if template {
         lab.grade_template().await?;
+        if profile == Profile::PreparedTemplate {
+            timeout(Duration::from_secs(45), async {
+                let gate = UnixStream::connect("gate.sock")
+                    .await
+                    .map_err(|_| "grading gate unavailable")?;
+                isolation_gate(gate).await
+            })
+            .await
+            .map_err(|_| "grading isolation deadline")??;
+        }
     }
     // Reverse the second pair to separate candidate identity from position.
     let order = [
@@ -230,14 +270,14 @@ pub async fn run(profile: Profile, cut: Option<&str>) -> Result<Value> {
     let schema = match profile {
         Profile::Fixed => "tomo.grade.v1",
         Profile::Seeded => "tomo.grade.v2",
-        Profile::Template => "tomo.grade-template.v2",
+        Profile::Template | Profile::PreparedTemplate => "tomo.grade-template.v2",
     };
     let mut lab = timeout(Duration::from_secs(30), Lab::connect())
         .await
         .map_err(|_| "grading connection deadline")??;
     let result = timeout(
         Duration::from_secs(420),
-        exercise(&mut lab, &input, cut, profile == Profile::Template),
+        exercise(&mut lab, &input, cut, profile),
     )
     .await;
     if cut == Some("cleanup") && matches!(result, Ok(Ok(_))) {
@@ -433,6 +473,33 @@ pub async fn recover(mode: RecoveryMode) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn isolation_gate_requires_exact_reply_and_eof() {
+        for response in [
+            b"isolated\n".as_slice(),
+            b"",
+            b"isolated",
+            b"wrong\n",
+            b"isolated\nx",
+        ] {
+            let (client, mut server) = tokio::io::duplex(128);
+            let gate = tokio::spawn(isolation_gate(client));
+            let mut request = Vec::new();
+            server.read_to_end(&mut request).await.unwrap();
+            assert_eq!(request, b"ready\n");
+            server.write_all(response).await.unwrap();
+            server.shutdown().await.unwrap();
+            assert_eq!(gate.await.unwrap().is_ok(), response == b"isolated\n");
+        }
+        let (client, mut server) = tokio::io::duplex(128);
+        server.write_all(b"isolated\n").await.unwrap();
+        assert!(
+            timeout(Duration::from_millis(50), isolation_gate(client))
+                .await
+                .is_err()
+        );
+    }
+
     fn sample() -> Value {
         let base = (1..=317).map(|i| [i, i]).collect::<Vec<_>>();
         let mut retry = base.clone();
