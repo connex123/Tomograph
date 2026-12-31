@@ -589,6 +589,8 @@ def run(args, challenges, *, finish_held=None, held_lock=None):
             job = Path(tempfile.mkdtemp(prefix="branch-", dir=root))
             identity = branch_capture.identity(job, expected, challenges, binary, args.grader, env, held=held)
             require(live.publish(job, "capture.json", identity), "duplicate capture")
+            if held_lock is not None:
+                require(live.publish(job, "questions.bin", b"".join(challenges)), "duplicate questions")
             print(f"Private branch job {job.name}", file=sys.stderr, flush=True)
         arms = []
         artifacts = [worker, expected[0], scanner, expected[1]]

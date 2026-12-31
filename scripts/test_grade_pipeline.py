@@ -2,6 +2,9 @@
 from copy import deepcopy
 import hashlib
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from infra import review_pipeline as pipeline, test_branch_grade as branch
 from test_grade_flow import CLI
@@ -79,3 +82,26 @@ class GradePipeline(unittest.TestCase):
             bundle = held.HeldBranchReview.make_bundle(recovered)
             with self.subTest(recovered=recovered), self.assertRaises(RuntimeError):
                 self.verify([bundle["positive"], bundle["negative"]])
+
+    def test_first_dispatch_already_has_private_recovery_material(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            driver = root / "adapters/virtax/target/debug/live"
+            bins = root / "target/x86_64-unknown-linux-musl/release"
+            for path in (driver, bins / "tomo-worker", bins / "tomo-scan"):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            with (root / "native.lock").open("a") as lock, \
+                    patch.object(pipeline.grade, "ROOT", root), \
+                    patch.object(pipeline.live, "_digest", side_effect=self.pins), \
+                    patch.object(pipeline, "REVIEW_WORKER", self.pins[0]), \
+                    patch.object(pipeline.grade, "SCANNER_PIN", self.pins[1]), \
+                    patch.object(pipeline.secrets, "token_bytes", side_effect=self.challenges), \
+                    patch.object(branch.live, "cli_env", return_value={}), \
+                    patch.object(branch.branch_capture, "identity", return_value=b"test"), \
+                    patch.object(branch.branch_capture, "drive", side_effect=InterruptedError):
+                with self.assertRaises(InterruptedError):
+                    pipeline.run(root, lock, "unused", "unused", 1)
+            [questions] = root.glob("branch-*/questions.bin")
+            self.assertEqual(questions.stat().st_mode & 0o777, 0o400)
+            self.assertEqual(questions.read_bytes(), b"".join(self.challenges))

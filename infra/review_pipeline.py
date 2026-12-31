@@ -39,8 +39,6 @@ def run(root, lock, device, address, seed):
         pending = branch.run(args, challenges, held_lock=lock)
         if args.resume_capture is None:
             args.resume_capture = pending["job"]
-            require(live.publish(root / args.resume_capture, "questions.bin", b"".join(challenges)),
-                    "duplicate questions")
         expected = dict(arm=name, events=10, generation=1, published=False)
         require(pending == dict(expected, schema="tomo.held-pending.v1", job=args.resume_capture),
                 "wrong pending checkpoint")
