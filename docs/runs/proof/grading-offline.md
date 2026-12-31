@@ -2,6 +2,8 @@
 
 [Operator](../../../infra/review_grade.py) · [Guest driver](../../../adapters/virtax/src/bin/live/grade.rs) · [Isolation guard](../../../infra/review_offline.py)
 
+[Follow-up disk experiment](disconnected.md) · Four offline boots from two prepared sources and a failed loopback import.
+
 ## From recovered forks to offline grades
 
 On December 31, 2026 the project ran [107fda1](https://github.com/connex123/Tomograph/commit/107fda1cc1b07840a6f2943f0cdeebbe2e97d527) on a new Ubuntu 26.04 m7i.xlarge with nested KVM and Virtax 0.1.21. The [combined operator](../../../infra/review_pipeline.py) used seed `123456789`.
