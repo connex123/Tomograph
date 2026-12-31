@@ -8,6 +8,8 @@ Save the file as `lab.html` and open it in a browser. Can you fix the balance, p
 
 **Can a second host reproduce it?** [Two live controls on a fresh Ubuntu host](docs/runs/proof/#second-host-review) verified 18 observations using a worker that built identically on both Linux systems. [Build and run the pair](adapters/virtax/PROOF.md#build).
 
+**Can grading survive an interruption?** [Two fresh-host runs](docs/runs/branch-grade/held.md#fresh-host-results) recovered lost checkpoints, a terminated grading process and a missing VM removal reply. Both rejected the protected-test edit. Rebuilding each result from its journals reproduced the original bytes.
+
 **What does a fork preserve?** In the [317-item experiment](docs/runs/operator/), the parent, sibling and late restore kept a sum of 50,403 after one child advanced to 50,404. A cold boot lost the sum. Deliberately resetting the child made the verifier reject the run.
 
 **Why did two different patches score 6/8?** [Save the offline comparison](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/multifile/repairs.html) and open the HTML file. Turn on **Reader fix** to see the east balance change from 400¢ to 700¢. [Compare the failing cases and SQL](docs/runs/multifile/#compare-the-repairs-offline) across all four revisions.

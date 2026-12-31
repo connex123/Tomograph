@@ -28,7 +28,7 @@ Only the summary and digests were retained for these trials. They cannot be repl
 - We first built [2144ff4](https://github.com/connex123/Tomograph/commit/2144ff4f820388f83b3474cd52fa48ee831b0295). The direct reviewer still expected a historical worker. Even identical current sources produced different worker hashes on the two systems. Rust embedded absolute Cargo registry paths.
 - We checked out [64163a1](https://github.com/connex123/Tomograph/commit/64163a1ed0bddc0438b7c9c2ea1960addc03beb6) on the same fresh host for the live runs. Remapping registry paths and using the bundled linker produced the same worker SHA-256 on both systems, `b74698cdea521ed7ef3495af0fdd779988a97d51897aa05f7025c8989e2162de`. The driver embeds a host-specific private address.
 
-This establishes a second-host run of the trusted continuity fixture by the project team. Independent operator reproduction, a run with external egress disabled, and the full inspection and grading workflow on a second host remain open. The disposable instance and its encrypted root disk were removed.
+This establishes a second-host run of the trusted continuity fixture by the project team. [Inspection and grading](../branch-grade/held.md#fresh-host-results) subsequently ran on another fresh host. Independent operator reproduction and a run with external egress disabled remain open. The disposable instance and its encrypted root disk were removed.
 
 ## Original runs on Virtax 0.1.20
 
