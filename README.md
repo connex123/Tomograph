@@ -6,7 +6,7 @@ Tomograph records what changes when you fork a running Virtax machine. Follow a 
 
 Save the file as `lab.html` and open it in a browser. Can you fix the balance, prove the right files reached inspection, catch a duplicate wake and spot a one-cent error? Follow **Next** through three separate Virtax recordings and a local ledger replay. Select **Review** to check your answers. No server or cloud account is needed.
 
-**What works offline?** [After importing one boot disk](docs/runs/proof/offline.md), a disconnected host booted the parent, restored two siblings and ran a cold control. It also verified a previously recorded grade. A new image import stalled with egress blocked.
+**Can a disconnected host grade a new attempt?** [Eight fresh grading VMs](docs/runs/proof/grading-offline.md) reproduced 1/9 for the original and 9/9 for the repair across two seeds. Inspection and template import ran online. The host blocked external traffic before making the first boot disk copy. [A separate live fork test](docs/runs/proof/offline.md) checked two restores and a cold control.
 
 **Can a second host reproduce it?** [Two live controls on a fresh Ubuntu host](docs/runs/proof/#second-host-review) verified 18 observations using a worker that built identically on both Linux systems. [Build and run the pair](adapters/virtax/PROOF.md#build).
 

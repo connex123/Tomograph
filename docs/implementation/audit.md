@@ -1,6 +1,6 @@
 # Engineering audit · release blocked
 
-**Egress test.** [The prepared-disk test](../runs/proof/offline.md) passed live branching and closed-journal replay under an outbound block. A new import with cached image layers failed to reach disk readiness. V04 still needs a fresh end-to-end grade without external imports and an independent operator.
+**Egress test.** [The prepared-disk test](../runs/proof/offline.md) passed live branching and closed-journal replay under an outbound block. A new import with cached image layers failed to reach disk readiness. The [next two trials](../runs/proof/grading-offline.md) ran fresh grading offline using an unbooted disk prepared online. V04 still needs a continuous offline run including inspection and an independent operator.
 
 **Fresh-host evidence.** The [continuity controls](../runs/proof/#second-host-review) and [two recovery experiments](../runs/branch-grade/held.md#fresh-host-results) reproduced on new Linux hosts. The latter verified the scanner and worker builds, independent inspection, protected-test refusal, grading and cleanup. The project team ran them with external egress available. Independent reproduction remains open.
 
