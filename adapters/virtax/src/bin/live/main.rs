@@ -7,6 +7,8 @@ mod branch_recovery;
 mod candidates;
 mod checkpoint;
 mod checkpoint_inspect;
+#[cfg(feature = "disk-pool")]
+mod disk_pool;
 mod file_probe;
 mod fork;
 mod fork_inspect;
@@ -210,6 +212,11 @@ fn batch(args: &[String]) -> Option<u32> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    #[cfg(feature = "disk-pool")]
+    if !disk_pool::allowed(&args) {
+        eprintln!("disk-pool build requires the pooled review operator");
+        return ExitCode::FAILURE;
+    }
     let result = if let Some(n) = batch(&args) {
         run(n).await
     } else if args == ["--live-placement-demo"] {

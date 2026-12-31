@@ -29,6 +29,7 @@ hyper-util = { version = "0.1", features=["tokio"], optional = true }
 tower = { version = "0.5", features=["util"], optional = true }
 
 [features]
+disk-pool = []
 local-registry = []
 fault-drills = ["tomo-journal/fault-drills", "dep:virtax-control-api", "dep:virtax-machine", "dep:tonic", "dep:hyper-util", "dep:tower", "tokio/net"]
 default = []

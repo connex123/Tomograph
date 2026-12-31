@@ -25,18 +25,21 @@ ROOT = guard.ROOT
 SCANNER_PIN = "ed659b15fdbb2d0cf04c1cc01844453db31ef5a8b23f36a6c73939233732a25a"
 
 
-def verify_template(work, env):
+def verify_template(work, env, *, pool=None):
+    inventory = live.inventory if pool is None else pool.inventory
     rows = [json.loads(r[3], object_pairs_hook=live.unique) for r in verify_native(work)]
     live.require([(r["stage"], r["action"]) for r in rows] == [
         ("observed", "inventory"), ("intent", "import_image"),
         ("receipt", "import_image"), ("observed", "disk_ready")], "not at template boundary")
     disk = rows[2]["details"]["disk"]
+    if pool is not None:
+        pool.verify_template(work, disk)
     live.require(rows[0]["details"]["empty_reads"] == 2 and
                  rows[1]["details"] == dict(operation=2, role="gradetemplate", source=GRADE_IMAGE) and
                  rows[2]["details"] == dict(operation=2, role="gradetemplate", disk=disk) and
                  rows[3]["details"] == dict(role="gradetemplate", disk=disk),
                  "unexpected template")
-    live.require(live.inventory(env) == dict(machine=[], disk=[disk], point=[], network=[]),
+    live.require(inventory(env) == dict(machine=[], disk=[disk], point=[], network=[]),
                  "inventory changed before grading")
 
 
@@ -82,7 +85,8 @@ def run(root, lock, device, address, seed):
     return grade_prepared(work, lock, device, address, seed, read_admission)
 
 
-def grade_prepared(work, lock, device, address, seed, read_admission, *, outer_guard=None):
+def grade_prepared(work, lock, device, address, seed, read_admission, *, outer_guard=None, pool=None):
+    inventory = live.inventory if pool is None else pool.inventory
     env = live.cli_env()
     driver = ROOT / "adapters/virtax/target/debug/live"
     grader = ROOT / "target/debug/tomo"
@@ -90,23 +94,24 @@ def grade_prepared(work, lock, device, address, seed, read_admission, *, outer_g
     _, handoff, _ = admission
     payload = bench.compact(bench.request(handoff, seed))
     live.require(live.publish(work, "offline-request.json", payload), "duplicate grading job")
-    live.require(not any(live.inventory(env).values()), "nonempty grading lab")
+    live.require(not any(inventory(env).values()), "nonempty grading lab")
     gate = work / "gate.sock"
     with socket.socket(socket.AF_UNIX) as listener, (work / "offline-request.json").open("rb") as req, \
             (work / "report.json").open("xb") as report, (work / "driver.log").open("xb") as log:
         listener.bind(str(gate))
         listener.listen(1)
         with subprocess.Popen([driver, "--prepared-template-grade"], cwd=work, stdin=req,
+                              env=None if pool is None else pool.driver_env(),
                               stdout=report, stderr=log, pass_fds=(lock.fileno(),)) as process:
             with accept_driver(listener, process) as peer:
                 check_peer(peer, process.pid)
-                verify_template(work, env)
+                verify_template(work, env, pool=pool)
                 start = time.monotonic()
                 with (guard.isolated(device) if outer_guard is None else nullcontext(outer_guard)) as drops:
                     before = drops()
                     guard.probe(address, True)
                     live.require(drops() > before, "no measured drops before launch")
-                    verify_template(work, env)
+                    verify_template(work, env, pool=pool)
                     live.require(read_admission() == admission and
                                  (work / "offline-request.json").read_bytes() == payload,
                                  "admission changed before boot")
@@ -114,7 +119,7 @@ def grade_prepared(work, lock, device, address, seed, read_admission, *, outer_g
                     peer.shutdown(socket.SHUT_WR)
                     live.require(process.wait(timeout=300) == 0, "offline grading failed")
                     for _ in range(2):
-                        live.require(not any(live.inventory(env).values()), "resources remain")
+                        live.require(not any(inventory(env).values()), "resources remain")
                     result = grade_result(work, grader, handoff, seed)
                     live.require(admission == read_admission()
                                  and (work / "offline-request.json").read_bytes() == payload,

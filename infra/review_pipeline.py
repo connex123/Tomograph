@@ -22,7 +22,8 @@ def verify_pair(arms, grader, challenges, pins, seed):
     return branch.admit(*arms, grader, seed)[0]
 
 
-def run(root, lock, device, address, seed, *, outer_guard=None):
+def run(root, lock, device, address, seed, *, outer_guard=None, pool=None):
+    require(pool is None or outer_guard is not None, "pool requires continuous isolation")
     grader = grade.ROOT / "target/debug/tomo"
     bins = grade.ROOT / "target/x86_64-unknown-linux-musl/release"
     pins = (REVIEW_WORKER, grade.SCANNER_PIN)
@@ -36,17 +37,18 @@ def run(root, lock, device, address, seed, *, outer_guard=None):
     challenges = branch.checked_challenges((secrets.token_bytes(32), secrets.token_bytes(32)))
     for name in ("positive", "negative"):
         args.disconnect_checkpoint, args.check_only = True, False
-        pending = branch.run(args, challenges, held_lock=lock)
+        pending = branch.run(args, challenges, pool=pool, held_lock=lock)
         if args.resume_capture is None:
             args.resume_capture = pending["job"]
         expected = dict(arm=name, events=10, generation=1, published=False)
         require(pending == dict(expected, schema="tomo.held-pending.v1", job=args.resume_capture),
                 "wrong pending checkpoint")
         args.disconnect_checkpoint, args.check_only = False, True
-        require(branch.run(args, challenges, held_lock=lock) ==
+        require(branch.run(args, challenges, pool=pool, held_lock=lock) ==
                 dict(expected, schema="tomo.held-check.v1", inventory_reads=2), "wrong checkpoint state")
 
     def finish(job, held, arms):
+        binding = pool.verify_arms(job) if pool else None
         handoff = verify_pair(arms, grader, challenges, pins, seed)
         request = bench.request(handoff, seed)
         payload = bench.compact(request)
@@ -55,6 +57,8 @@ def run(root, lock, device, address, seed, *, outer_guard=None):
         work.mkdir(mode=0o700)
 
         def read_admission():
+            if pool:
+                require(pool.verify_arms(job) == binding, "copy receipts changed")
             rows = [branch.collect_arm(job / name, secret, pins)
                     for name, secret in zip(("positive", "negative"), challenges, strict=True)]
             current = verify_pair(rows, grader, challenges, pins, seed)
@@ -63,7 +67,7 @@ def run(root, lock, device, address, seed, *, outer_guard=None):
             return current["history_sha256"], current, "rejected"
 
         summary = grade.grade_prepared(work, held, device, address, seed, read_admission,
-                                       outer_guard=outer_guard)
+                                       outer_guard=outer_guard, pool=pool)
         read_admission()
         replay = grade.grade_result(work, grader, handoff, seed)
         require((work / "offline-request.json").read_bytes() == payload
@@ -78,7 +82,7 @@ def run(root, lock, device, address, seed, *, outer_guard=None):
         return result
 
     args.check_only = False
-    return branch.run(args, challenges, held_lock=lock, finish_held=finish)
+    return branch.run(args, challenges, pool=pool, held_lock=lock, finish_held=finish)
 
 
 if __name__ == "__main__":

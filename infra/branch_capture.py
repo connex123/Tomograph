@@ -138,11 +138,12 @@ def refuse(work, lock, env, command, secret, prefix, prior_report, observed, rec
         require(live.publish(work, CONFIRMED, receipt), "duplicate refusal confirmation")
 
 
-def drive(work, lock, env, command, secret, prior_report=None):
+def drive(work, lock, env, command, secret, prior_report=None, *, pool=None):
+    inventory = live.inventory if pool is None else pool.inventory
     resuming = prior_report is not None
     report = work/"report.json"
     if not resuming:
-        require(not any(live.inventory(env).values()), "lab is not empty")
+        require(not any(inventory(env).values()), "lab is not empty")
     log = work/("resume.log" if resuming else "driver.log")
     mode = "ab" if resuming else "xb"
     # Retirement adds a separate reconciliation deadline before fresh scans.
@@ -154,6 +155,7 @@ def drive(work, lock, env, command, secret, prior_report=None):
     timeout = 1300 if retiring else 980
     with private_open(report, mode, prior_report=prior_report) as out, private_open(log, mode) as err:
         done = subprocess.run(command, cwd=work, input=secret, stdout=out, stderr=err,
+                              env=None if pool is None else pool.driver_env(),
                               pass_fds=(lock.fileno(),), timeout=timeout)
     if not resuming or interrupted:
         require(done.returncode == -signal.SIGKILL and report.stat().st_size == 0,
@@ -161,10 +163,10 @@ def drive(work, lock, env, command, secret, prior_report=None):
         return
     require(done.returncode == 0, "inspection resume failed")
     for _ in range(2):
-        require(not any(live.inventory(env).values()), "resources remain")
+        require(not any(inventory(env).values()), "resources remain")
 
 
-def held_snapshot(work, lock, identity, pins, secret, env):
+def held_snapshot(work, lock, identity, pins, secret, env, *, pool=None):
     """Inspect a lost parent capture without allowing branch inspection yet."""
     import checkpoint_review
 
@@ -175,7 +177,8 @@ def held_snapshot(work, lock, identity, pins, secret, env):
                          + bytes([work.name == "negative"]) + secret).digest()
     endpoint = "http://" + env["VIRTAX_API"] + ":7400"
     with private_open(work/"report.json", "rb", prior_report=prior):
-        rows, fence = checkpoint_review.inspect(work, endpoint, 317, pins[0], key)
+        rows, fence = checkpoint_review.inspect(work, endpoint, 317, pins[0], key,
+                                                 inventory_reader=pool.inventory if pool else None)
         require(os.path.samestat(os.fstat(lock.fileno()), (job.parent/"native.lock").lstat())
                 and pending_arm(job, identity) == work.name, "held capture changed")
     return (rows, fence, [(1, 1)]), prior

@@ -532,7 +532,7 @@ def grade_interrupt_conflict(args):
         "retire_inspector", "repair_inspection_log", "disconnect_removal"))
 
 
-def run(args, challenges, *, finish_held=None, held_lock=None):
+def run(args, challenges, *, finish_held=None, held_lock=None, pool=None):
     require(not grade_interrupt_conflict(args), "grade interruption requires a plain capture")
     check_only = getattr(args, "check_only", False)
     refuse = getattr(args, "refuse_inspection", False)
@@ -563,6 +563,8 @@ def run(args, challenges, *, finish_held=None, held_lock=None):
     require(not disconnect or (held and not check_only), "disconnect requires a held capture")
     require(not held or not (repair or refuse or retire or cuts or args.interrupt_grade),
             "held checkpoint requires separate capture and grade workflows")
+    require(pool is None or (held and held_lock is not None and (disconnect or check_only or finish_held)),
+            "disk pool requires exclusive held pipeline")
     root = args.root.resolve(strict=True)
     live.private(root, directory=True)
     env = live.cli_env()
@@ -599,12 +601,12 @@ def run(args, challenges, *, finish_held=None, held_lock=None):
             path = job/name
             snapshot = None
             if held and pending == name:
-                snapshot, prior = branch_capture.held_snapshot(path, lock, identity, expected, secret, env)
+                snapshot, prior = branch_capture.held_snapshot(path, lock, identity, expected, secret, env, pool=pool)
                 if check_only:
                     return dict(schema="tomo.held-check.v1", arm=name, events=10,
                                 generation=snapshot[1], inventory_reads=2, published=False)
                 branch_capture.drive(path, lock, env, [binary, "--resume-held-branch-"+side, *artifacts],
-                                     secret, prior)
+                                     secret, prior, pool=pool)
                 pending = None
             elif pending == name:
                 if repair:
@@ -661,8 +663,8 @@ def run(args, challenges, *, finish_held=None, held_lock=None):
                 path.mkdir(mode=0o700)
                 if disconnect:
                     command = [binary, "--disconnect-held-branch-"+side, *artifacts]
-                    branch_capture.drive(path, lock, env, command, secret)
-                    snapshot, _ = branch_capture.held_snapshot(path, lock, identity, expected, secret, env)
+                    branch_capture.drive(path, lock, env, command, secret, pool=pool)
+                    snapshot, _ = branch_capture.held_snapshot(path, lock, identity, expected, secret, env, pool=pool)
                     require(snapshot[1] == 1, "unexpected first writer")
                     return dict(schema="tomo.held-pending.v1", job=job.name, arm=name, events=10,
                                 generation=1, published=False)

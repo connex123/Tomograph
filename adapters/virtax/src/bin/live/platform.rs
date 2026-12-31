@@ -607,7 +607,10 @@ pub(super) fn endpoint(pin: Option<&str>, supplied: &str) -> R<Api> {
 }
 
 // One submission per mutation. Expiring this deadline does not cancel remote work.
-async fn sdk<T>(action: &str, op: impl IntoFuture<Output = Result<T, virtax::Error>>) -> R<T> {
+pub(super) async fn sdk<T>(
+    action: &str,
+    op: impl IntoFuture<Output = Result<T, virtax::Error>>,
+) -> R<T> {
     timeout(Duration::from_secs(120), op.into_future())
         .await
         .map_err(|_| format!("{action} deadline exceeded, outcome unknown"))?
@@ -620,9 +623,13 @@ async fn sdk<T>(action: &str, op: impl IntoFuture<Output = Result<T, virtax::Err
 async fn empty(client: &Client) -> R<u32> {
     let version = sdk("version", client.version()).await?;
     tomo_inventory::require_runtime(&version)?;
+    let machines = sdk("list machines", client.machines().list()).await?;
+    let disks = sdk("list disks", client.disks().list()).await?;
+    #[cfg(feature = "disk-pool")]
+    let disks = super::disk_pool::workload(disks, &machines)?;
     let counts = [
-        sdk("list machines", client.machines().list()).await?.len(),
-        sdk("list disks", client.disks().list()).await?.len(),
+        machines.len(),
+        disks.len(),
         sdk("list points", client.points().list()).await?.len(),
         sdk("list networks", client.networks().list()).await?.len(),
     ];
@@ -1143,6 +1150,10 @@ impl Lab {
         tomo_inventory::require_runtime(&sdk("grading version", self.client.version()).await?)?;
         let live = sdk("verify grading VMs", self.client.machines().list()).await?;
         let mut disks = sdk("verify grading disks", self.client.disks().list()).await?;
+        #[cfg(feature = "disk-pool")]
+        {
+            disks = super::disk_pool::workload(disks, &live)?;
+        }
         if live.len() != self.machines.len()
             || disks.len() != self.disks.len()
             || !sdk("verify grading points", self.client.points().list())
@@ -1999,6 +2010,8 @@ impl Lab {
         let token = field(0, "run_token")?;
         let parent = field(6, "machine")?;
         let boot = field(6, "disk")?;
+        #[cfg(feature = "disk-pool")]
+        super::disk_pool::verify_parent(&boot)?;
         let marker = field(7, "marker")?;
         let barrier = field(8, "barrier")?;
         receipts.sync_verified_prefix()?;
@@ -2541,6 +2554,14 @@ impl Lab {
             action,
             json!({"role":role,"source":source.as_deref().unwrap_or(image(role))}),
         )?;
+        #[cfg(feature = "disk-pool")]
+        let pool_source = if source.is_none() {
+            Some(super::disk_pool::source(&self.client, role).await?)
+        } else {
+            None
+        };
+        #[cfg(feature = "disk-pool")]
+        let source = source.or_else(|| pool_source.clone());
         let disk = if let Some(ref source) = source {
             sdk(
                 action,
@@ -2580,6 +2601,13 @@ impl Lab {
             || disk.frozen
         {
             return Err("invalid writable disk receipt".into());
+        }
+        #[cfg(feature = "disk-pool")]
+        {
+            super::disk_pool::check_workload_disk(&boot)?;
+            if let Some(id) = pool_source {
+                super::disk_pool::record(role, &id, &boot)?;
+            }
         }
         self.disks.push(boot.clone());
         self.record("receipt", action, json!({"role":role,"disk":boot}))?;
@@ -3273,6 +3301,8 @@ impl Lab {
     }
 
     async fn submit_storage_removal(&mut self, id: &str, is_point: bool) -> R<&'static str> {
+        #[cfg(feature = "disk-pool")]
+        super::disk_pool::check_workload_disk(id)?;
         // The resumed two-file cleanup retains its original launch order.
         // Recheck both disk identity and ownership just before each dispatch.
         if !is_point && let Some(disks) = &self.ledger_disks {

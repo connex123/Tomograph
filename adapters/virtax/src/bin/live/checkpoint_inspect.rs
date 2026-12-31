@@ -66,6 +66,8 @@ impl Held<'_> {
         let machines = client.machines().list().await.map_err(|_| CONFLICT)?;
         let points = client.points().list().await.map_err(|_| CONFLICT)?;
         let disks = client.disks().list().await.map_err(|_| CONFLICT)?;
+        #[cfg(feature = "disk-pool")]
+        let disks = super::disk_pool::workload(disks, &machines)?;
         let networks = client.networks().list().await.map_err(|_| CONFLICT)?;
         let [vm] = machines.try_into().map_err(|_| CONFLICT)?;
         let [point] = points.try_into().map_err(|_| CONFLICT)?;

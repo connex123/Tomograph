@@ -101,13 +101,14 @@ def verify(bundle, secret, pin, tomo):
     return dict(report, challenge_replies=8)
 
 
-def inspect(work, endpoint, n, pin, challenge):
+def inspect(work, endpoint, n, pin, challenge, *, inventory_reader=None):
     prefix, fence = ledger.checkpoint_snapshot(work, endpoint)
     token = prefix[0]["details"]["run_token"].encode()
     marker = hashlib.sha256(b"tomo-held-recovery-v1/" + token + challenge).hexdigest()[:32]
     held = prefix[8]["details"]
     require(held["worker"] == pin and held["ack"]["marker"] == marker and held["ack"]["n"] == n)
-    first, second = retained(cli_env()), retained(cli_env())
+    read = retained if inventory_reader is None else inventory_reader
+    first, second = read(cli_env()), read(cli_env())
     require(first == second and first.machine_phases == second.machine_phases)
     require(first["machine"] == [held["machine"]] and not first["network"]
             and first.machine_phases.get(held["machine"], "running") == "running"

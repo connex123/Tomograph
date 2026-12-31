@@ -79,3 +79,5 @@ jobs:
       - run: cargo test --locked --features virtax-021,fault-drills
       - run: cargo build --locked --features virtax-021,fault-drills --bin live
       - run: python3 ../../scripts/check_fork_preflight.py target/debug/live
+      - run: cargo clippy --locked --features virtax-021,fault-drills,disk-pool --bin live -- -D warnings
+      - run: cargo test --locked --features virtax-021,fault-drills,disk-pool --bin live
