@@ -4,6 +4,32 @@
 
 The [operator pair on 0.1.21](../operator/#rust-proof-and-reset-on-virtax-0121) adds a batch of 317 through the loopback API, including a deliberate reset. Both transcripts are checked by the same replay command below.
 
+## Second-host review
+
+On December 31, 2026 we ran two new challenges on a disposable m7i.xlarge with Ubuntu 26.04, kernel 7.0.0-1021-aws, nested KVM API 12 and Virtax 0.1.21 build `8c7846ee18fee6db`. The earlier lab stayed stopped. The new host used a clean image, its own VPC, empty Cargo caches and a new single-node cluster. It had external egress for setup and image import.
+
+| Batch 673 | Parent, B and late restore D | A final | Cold C | Events | Ordinary verifier | Reset verifier |
+|---|---:|---:|---|---:|---|---|
+| Continuity | 226,801 | 226,802 | Empty | 80 | Accept | Reject |
+| Deliberate reset | 226,801 | Empty | Empty | 81 | Reject at A observation 45 | Accept |
+
+The [review harness](../../../scripts/run_review.py) supplied independent challenges and checked each private event log, the nine public observations per trial and CLI inventories. A separate on-host check matched both transcript hashes, all 18 sums, both Rust verdicts on each transcript and empty machine, disk, Point and network lists. The pair ran from 08:59:07 to 08:59:21 UTC. This 14-second interval excludes setup, compilation and the separate Rust checks.
+
+| Transcript | SHA-256 recorded by the harness |
+|---|---|
+| Continuity | `79dc34b0af7af25ad651606245a2a2231eb1c3b179e2fce7246855bcadcefeb1` |
+| Reset | `f2587358d3504ff72196b43e122488b9713d769e9ffe1a4094acd96756427e37` |
+
+Only the summary and digests were retained for these trials. They cannot be replayed from this page. Use the earlier public recordings below for offline replay. For a fresh pair follow the [host preflight](../../../infra/) and [review instructions](../../../adapters/virtax/PROOF.md#build). Choose an unseen batch and expect new transcript digests.
+
+### What the clean install uncovered
+
+- The Ubuntu build user lacked access to `/dev/kvm`. The administrator successfully created and closed an empty VM. Compilation remained unprivileged.
+- We first built [2144ff4](https://github.com/connex123/Tomograph/commit/2144ff4f820388f83b3474cd52fa48ee831b0295). The direct reviewer still expected a historical worker. Even identical current sources produced different worker hashes on the two systems. Rust embedded absolute Cargo registry paths.
+- We checked out [64163a1](https://github.com/connex123/Tomograph/commit/64163a1ed0bddc0438b7c9c2ea1960addc03beb6) on the same fresh host for the live runs. Remapping registry paths and using the bundled linker produced the same worker SHA-256 on both systems, `b74698cdea521ed7ef3495af0fdd779988a97d51897aa05f7025c8989e2162de`. The driver embeds a host-specific private address.
+
+This establishes a second-host run of the trusted continuity fixture by the project team. Independent operator reproduction, a run with external egress disabled, and the full inspection and grading workflow on a second host remain open. The disposable instance and its encrypted root disk were removed.
+
 ## Original runs on Virtax 0.1.20
 
 Three separate experiments ran on one dedicated nested m7i.xlarge Linux host. Each prepared a Rust worker once, captured one Point and launched three restores and one cold disk copy. A and B each wrote a different marker. Only A incremented its accumulator. D was restored after both writes. Each run used two distinct public questions and a new private challenge.

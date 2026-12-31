@@ -63,6 +63,13 @@ The driver computes expected responses independently from the worker and uses th
 Use a fresh checkout and empty Cargo target directory. Build the live client with the locked adapter and `--features virtax-021`. This review requires build `8c7846ee18fee6db`, rules 10 and the reviewed static worker pinned in [run_review.py](../../scripts/run_review.py). Use a trusted Linux lab with swap and core dumps disabled. Set the same private variables and exclusive lab root as above. Pick a previously untested batch in 2 through 10000.
 
 ```sh
+umask 077
+ulimit -c 0
+LIVE="$PWD/adapters/virtax/target/debug/live"
+WORKER="$PWD/target/x86_64-unknown-linux-musl/release/tomo-worker"
+export VIRTAX_API="http://${PRIVATE_IP:?}:7400"
+test -n "${VIRTAX_API_KEY:?}"
+: "${BATCH:?}" "${LAB_ROOT:?}"
 python3 scripts/run_review.py --root "$LAB_ROOT" --live-disposable "$LIVE" \
     --worker "$WORKER" --batch "$BATCH"
 ```

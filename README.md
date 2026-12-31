@@ -6,6 +6,8 @@ Tomograph records what changes when you fork a running Virtax machine. Follow a 
 
 Save the file as `lab.html` and open it in a browser. Can you fix the balance, prove the right files reached inspection, catch a duplicate wake and spot a one-cent error? Follow **Next** through three separate Virtax recordings and a local ledger replay. Select **Review** to check your answers. No server or cloud account is needed.
 
+**Can a second host reproduce it?** [Two live controls on a fresh Ubuntu host](docs/runs/proof/#second-host-review) verified 18 observations using a worker that built identically on both Linux systems. [Build and run the pair](adapters/virtax/PROOF.md#build).
+
 **What does a fork preserve?** In the [317-item experiment](docs/runs/operator/), the parent, sibling and late restore kept a sum of 50,403 after one child advanced to 50,404. A cold boot lost the sum. Deliberately resetting the child made the verifier reject the run.
 
 **Why did two different patches score 6/8?** [Save the offline comparison](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/multifile/repairs.html) and open the HTML file. Turn on **Reader fix** to see the east balance change from 400¢ to 700¢. [Compare the failing cases and SQL](docs/runs/multifile/#compare-the-repairs-offline) across all four revisions.

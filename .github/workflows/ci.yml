@@ -57,6 +57,7 @@ jobs:
           "$RUNNER_TEMP/wire/bin/python" scripts/check_wire.py
       - run: |
           rustup target add x86_64-unknown-linux-musl
+          bash scripts/build_review_worker.sh
           cargo build --release --locked -p tomo-worker -p tomo-inspector --target x86_64-unknown-linux-musl
   sdk:
     runs-on: ubuntu-24.04
