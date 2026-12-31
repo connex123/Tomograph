@@ -1,5 +1,6 @@
 """Prepare trusted candidates online. Boot and evaluate four fresh grader VMs offline."""
 import argparse
+from contextlib import nullcontext
 import fcntl
 import json
 import os
@@ -81,7 +82,7 @@ def run(root, lock, device, address, seed):
     return grade_prepared(work, lock, device, address, seed, read_admission)
 
 
-def grade_prepared(work, lock, device, address, seed, read_admission):
+def grade_prepared(work, lock, device, address, seed, read_admission, *, outer_guard=None):
     env = live.cli_env()
     driver = ROOT / "adapters/virtax/target/debug/live"
     grader = ROOT / "target/debug/tomo"
@@ -101,7 +102,7 @@ def grade_prepared(work, lock, device, address, seed, read_admission):
                 check_peer(peer, process.pid)
                 verify_template(work, env)
                 start = time.monotonic()
-                with guard.isolated(device) as drops:
+                with (guard.isolated(device) if outer_guard is None else nullcontext(outer_guard)) as drops:
                     before = drops()
                     guard.probe(address, True)
                     live.require(drops() > before, "no measured drops before launch")
@@ -124,7 +125,8 @@ def grade_prepared(work, lock, device, address, seed, read_admission):
                     live.require(final > previous, "no measured drops after grading")
     gate.unlink()
     elapsed = round(time.monotonic() - start, 2)
-    guard.probe(address, False)
+    if outer_guard is None:
+        guard.probe(address, False)
     result.update(schema="tomo.offline-grade.v1", blocked_packets=final, seconds=elapsed,
                   protected_edit="rejected", inventory_empty=True)
     live.require(live.publish(work, "offline-result.json", live._encode(result)), "duplicate result")

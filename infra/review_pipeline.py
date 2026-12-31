@@ -22,7 +22,7 @@ def verify_pair(arms, grader, challenges, pins, seed):
     return branch.admit(*arms, grader, seed)[0]
 
 
-def run(root, lock, device, address, seed):
+def run(root, lock, device, address, seed, *, outer_guard=None):
     grader = grade.ROOT / "target/debug/tomo"
     bins = grade.ROOT / "target/x86_64-unknown-linux-musl/release"
     pins = (REVIEW_WORKER, grade.SCANNER_PIN)
@@ -62,7 +62,8 @@ def run(root, lock, device, address, seed):
                     and (job / "questions.bin").read_bytes() == b"".join(challenges), "capture changed")
             return current["history_sha256"], current, "rejected"
 
-        summary = grade.grade_prepared(work, held, device, address, seed, read_admission)
+        summary = grade.grade_prepared(work, held, device, address, seed, read_admission,
+                                       outer_guard=outer_guard)
         read_admission()
         replay = grade.grade_result(work, grader, handoff, seed)
         require((work / "offline-request.json").read_bytes() == payload
@@ -71,6 +72,8 @@ def run(root, lock, device, address, seed):
         result = dict(summary, schema="tomo.pipeline.v1", branch_events=count,
                       events=count + summary["grade_events"], verified_replies=16, recovered_checkpoints=2,
                       history_sha256=handoff["history_sha256"], handoff_sha256=request["handoff_sha256"])
+        if outer_guard is not None:
+            return job, result
         require(live.publish(job, "pipeline.json", live._encode(result)), "duplicate pipeline result")
         return result
 

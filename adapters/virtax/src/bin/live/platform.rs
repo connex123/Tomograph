@@ -34,6 +34,20 @@ fn image(role: &str) -> &'static str {
     }
 }
 
+// The journal identifies the upstream content. Only the transport authority
+// changes in a dedicated offline build. Never fall back to the public registry.
+fn import_reference(role: &str) -> String {
+    let pin = image(role);
+    if cfg!(feature = "local-registry") {
+        let path = pin
+            .strip_prefix("docker.io/")
+            .expect("fixed Docker Hub pin");
+        format!("127.0.0.1:5199/{path}")
+    } else {
+        pin.to_owned()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Inspector {
     First,
@@ -2543,7 +2557,7 @@ impl Lab {
                 action,
                 self.client
                     .disks()
-                    .from_image(image(role))
+                    .from_image(import_reference(role))
                     .name(&name)
                     .label("tomo", role)
                     .label("tomo-run", self.token.as_str()),
@@ -3577,6 +3591,24 @@ mod tests {
             trace.push(json!({"stage":"observed","action":"grade_trial","details":{"side":side,"round":round,"isolation":true}}));
         }
         assert!(!grade_copy_ready("gradeleft1", &machines, &disks, &trace));
+    }
+
+    #[test]
+    fn registry_transport_preserves_repository_and_digest() {
+        for role in ["parent", "inspector", super::TEMPLATE] {
+            let authority = if cfg!(feature = "local-registry") {
+                "127.0.0.1:5199"
+            } else {
+                "docker.io"
+            };
+            assert_eq!(
+                super::import_reference(role),
+                format!(
+                    "{authority}/{}",
+                    super::image(role).strip_prefix("docker.io/").unwrap()
+                )
+            );
+        }
     }
 
     #[test]
