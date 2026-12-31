@@ -46,8 +46,10 @@ def _worker(pipe):
             start = time.monotonic_ns()
             cpu = time.process_time_ns()
             if active:
+                # Spend the interval on user work instead of a tight loop of
+                # clock syscalls. Sample once per small block of additions.
                 while time.process_time_ns() - cpu < TARGET_NS:
-                    pass
+                    sum(range(4096))
             else:
                 time.sleep(TARGET_NS / 1e9)
             pipe.send((start, time.monotonic_ns(), time.process_time_ns() - cpu))
@@ -86,6 +88,20 @@ def _sample(pid):
     return counters(Path(f"/proc/{pid}/stat").read_bytes(), pid)
 
 
+def _warm_up(workers, hz):
+    # Exercise both directions of the measurement protocol before sampling.
+    # A newly spawned worker has only sent its startup string at this point.
+    initial = {name: _sample(pid) for name, (_, pid) in workers.items()}
+    for pipe, _ in workers.values():
+        pipe.send(False)
+    for pipe, _ in workers.values():
+        _receive(pipe)
+    baseline = {name: _sample(pid) for name, (_, pid) in workers.items()}
+    for name in workers:
+        delta(initial[name], baseline[name], hz)
+    return baseline
+
+
 def calibrate():
     hz = os.sysconf("SC_CLK_TCK")
     tick = math.ceil(1e9 / hz)
@@ -93,7 +109,7 @@ def calibrate():
     phases = {}
     with ExitStack() as stack:
         workers = {name: stack.enter_context(_owned()) for name in "AB"}
-        last = {name: _sample(pid) for name, (_, pid) in workers.items()}
+        last = _warm_up(workers, hz)
         for phase in PHASES:
             before = {name: _sample(pid) for name, (_, pid) in workers.items()}
             for name, (pipe, _) in workers.items():

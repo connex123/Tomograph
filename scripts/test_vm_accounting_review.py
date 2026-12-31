@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import Mock, patch
 
 import vm_accounting as cpu
 
@@ -29,6 +30,17 @@ class ProcessAccounting(unittest.TestCase):
                 self.assertEqual(row["proc_ns"], measured)
                 self.assertEqual(row["residual_ns"], measured - row["clock_ns"])
             cpu.score(rows, phase, bound)
+
+    def test_warmup_finishes_before_baseline_and_keeps_pid_checks(self):
+        pipe = Mock()
+        workers = {"A": (pipe, 11)}
+        with patch.object(cpu, "_sample", side_effect=[[3, 6, 0], [3, 7, 0]]):
+            self.assertEqual(cpu._warm_up(workers, 100), {"A": [3, 7, 0]})
+        pipe.send.assert_called_once_with(False)
+        pipe.recv.assert_called_once_with()
+        with patch.object(cpu, "_sample", side_effect=[[3, 6, 0], [4, 7, 0]]):
+            with self.assertRaisesRegex(ValueError, "worker replaced"):
+                cpu._warm_up(workers, 100)
 
     def test_stat_handles_arbitrary_comm_and_skips_child_cpu(self):
         raw = b"81 (worker ) (a\n) S " + b"0 " * 10 + b"7 11 101 202 0 0 0 0 89"
