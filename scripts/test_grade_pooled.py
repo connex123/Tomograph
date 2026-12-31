@@ -72,3 +72,17 @@ class SourceOwnership(unittest.TestCase):
         self.pool.release()
         self.assertEqual(self.removed, ["dsk_busybox", "dsk_python"])
         self.assertFalse(any(self.state.values()))
+
+    def test_closed_replay_rechecks_original_provider_receipts(self):
+        from infra import replay_pool
+        work = self.pool.work
+        job = work.parent / "branch-test"
+        job.mkdir(mode=0o700)
+        manifest = self.pool.manifest()
+        review.live.publish(job, "sources.json", manifest)
+        self.assertEqual(replay_pool.sources_for(job, work),
+                         (self.pool.sources, review.live._digest(manifest)))
+        (work / "python.json").unlink()
+        review.live.publish(work, "python.json", (work / "busybox.json").read_bytes())
+        with self.assertRaises(RuntimeError):
+            replay_pool.sources_for(job, work)
