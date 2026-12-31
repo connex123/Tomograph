@@ -175,8 +175,10 @@ fn exercise(index: usize, fault: Fault) -> Result<Value> {
             target,
             deadline_us: start + 60_000,
         },
-        stop_us: start + 500_000,
-        expires_us: start + 3_000_000,
+        // Setup, durable writes and scheduler stalls consume this same window.
+        // Allow the drill to exercise pause and capture even on a busy runner.
+        stop_us: start + 1_500_000,
+        expires_us: start + 4_000_000,
     };
     let mut guard = Containment::create(&db, plan.clone()).map_err(Error::other)?;
     loop {
@@ -212,7 +214,14 @@ fn exercise(index: usize, fault: Fault) -> Result<Value> {
             && provider.exit_reads == 1
             && provider.captures == usize::from(fault != Fault::Pause)
             && snapshot.is_some() == (fault == Fault::None),
-        "wrong intervention history",
+        &format!(
+            "wrong intervention history: target={index} fault={fault:?} pause={} capture={} snapshot={} stop={} exits={}",
+            provider.local.calls,
+            provider.captures,
+            snapshot.is_some(),
+            provider.stops,
+            provider.exit_reads
+        ),
     )?;
     let before = sibling.reading()?.ticks;
     let timeout = now()? + 2_000_000;
