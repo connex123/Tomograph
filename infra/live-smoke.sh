@@ -3,6 +3,11 @@ set -Eo pipefail
 set -eu
 umask 077
 probe_dir=$(cd "$(dirname "$0")" && pwd)
+pause_after_import=off
+if [[ $# == 2 && $2 == --pause-after-import ]]; then
+  pause_after_import=on
+  set -- "$1"
+fi
 epoch=off
 work_args=()
 supervisor=epoch_supervisor.py
@@ -92,6 +97,10 @@ d=$(receipt_id disk.json)
 record disk "$d"
 timeout 120 vx disk wait "$d" >wait.log
 echo disk-ready
+if [[ $pause_after_import == on ]]; then
+  read -r -t 60 response
+  [[ $response == isolated ]] || exit 1
+fi
 record machine-intent "$run" "$d"
 timeout 120 vx machine create "$d" --name "$run" --label "probe=$run" --memory 512M --cpus 1 --json -- sh -ec "$worker" >machine.json
 m=$(receipt_id machine.json)
