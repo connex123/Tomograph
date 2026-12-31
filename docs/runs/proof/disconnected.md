@@ -15,7 +15,7 @@ On December 31, 2026 the project ran [86e09f2](https://github.com/connex123/Tomo
 
 All four guest boot IDs differed. Each VM and its disk were removed before the next copy. Both source disks were removed under the guard. The host verified the inventory, a blocked HTTPS probe and rising drop counts before and after the boots. Connectivity returned and a separate inventory check found no machines, disks, Points or networks. Systems Manager reported success for the on-host assertions. The private records stayed on that host.
 
-This is a storage and boot experiment. The [347-event fork pipeline](grading-offline.md) still performs inspection online. Integrating the two requires the recovery verifier to account for both retained sources, identify each copy by its source receipt and refuse any unrecognized extra disk. The copy test does not establish full filesystem independence beyond the tested markers.
+This is a storage and boot experiment. The [earlier 347-event fork pipeline](grading-offline.md) performed inspection online. The [pooled trials](pooled.md) subsequently integrated retained sources with recovery, inspection and grading under one outbound block. The copy test does not establish full filesystem independence beyond the tested markers.
 
 To reproduce, use the [exclusive lab setup and network precautions](grading-offline.md#reproduce-on-an-exclusive-lab) and the same private CLI environment. From a detached administrator session run
 

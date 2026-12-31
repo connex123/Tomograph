@@ -36,7 +36,7 @@ On December 31, 2026 the project team ran [c8998ff](https://github.com/connex123
 
 Each score was reproduced twice per seed. The first pair ran original then repair. The second pair ran repair then original. All four isolation checks passed in each run. The protected edit was refused during online admission. A separate host check verified two distinct run tokens, the four trial positions, 22 operations per journal and empty inventory. Both commands required a successful HTTPS probe after the outbound block was removed.
 
-The evidence here is an operator report. The host verified the results locally and Systems Manager reported successful command completion. The private journals were not exported. This exercise covers fresh grading from a prepared disk. The [earlier failed import](offline.md#what-ran) still matters for a host that needs a new registry image after disconnecting. A continuous offline run starting before the source inspections and an independent operator's reproduction remain open.
+The evidence here is an operator report. The host verified the results locally and Systems Manager reported successful command completion. The private journals were not exported. This exercise covers fresh grading from a prepared disk. The [earlier failed import](offline.md#what-ran) still matters for a host that needs a new registry image after disconnecting. The [later pooled trials](pooled.md) moved the block ahead of capture and inspection. Independent reproduction remains open.
 
 ## Reproduce on an exclusive lab
 
