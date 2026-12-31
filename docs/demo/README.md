@@ -1,5 +1,37 @@
 # Tomograph walkthrough
 
+## Checkpoint replay
+
+[Download timeline.html](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/timeline.html) · [Original recording](../runs/branch-grade/held.json) · [Experiment notes](../runs/branch-grade/held.md#two-lost-replies-in-one-grading-run)
+
+Save the HTML file and open it locally in a browser with JavaScript and Web Crypto. The file contains the complete public recording. No server, cloud account or network connection is required.
+
+![Checkpoint replay with recovered capture, two fork paths and three editable faults](timeline.png)
+
+### A one-minute walkthrough
+
+1. At **011**, step back to see the capture intent, then forward to see how the replacement writer confirmed the existing checkpoint after two inventory reads.
+2. Jump to **Compare forks** at **049**. A advanced to 50,404. Step forward to see B and the late restore still at 50,403.
+3. Jump to **Verify files** at **087**. Compare the original sum with the repair that deduplicates keys. At **231**, the second run shows a protected test changed to expect 50,404. That edit never reached grading.
+4. At **303**, compare the nine cases. Select **Change a passing answer**. The first answer now disagrees with the seeded result. Export the edited JSON, then reset to restore the recording.
+
+The diagram summarizes the original outcomes. The event strip orders 144 repair events, 144 protected-edit events and 28 grading events. Its numbers span all three journals. The inspector also shows the local event number, which restarts in each journal. Playback uses presentation speed. The two runs are drawn side by side for comparison and do not share a wall clock.
+
+### Verify the edits
+
+The viewer checks the embedded recording against a pinned digest and tests three specific rules on a temporary copy. The digest can detect a changed recording only when you trust the viewer. Each fault changes one field. The original file stays available from **Download original**. **Export edit** saves the modified copy.
+
+From a trusted repository checkout, save the exported file as `run.json` and run
+
+```sh
+cargo build --locked -p tomo
+python3 infra/test_branch_grade.py --grader target/debug/tomo --replay run.json
+```
+
+The original returns the recorded summary. Each of the three edits should exit with status 1 without publishing a summary. The public verifier checks recorded consistency. Private challenge inputs and host network observations are outside its scope. The [347-event disconnected trials](../runs/proof/pooled.md) were separate runs with private evidence.
+
+To reproduce the page, run `python3 scripts/package_timeline.py`. Add `--check` to compare the generated page byte for byte. With Playwright and Chromium installed, `python3 scripts/check_timeline_browser.py` checks the event data, downloads and command-line verdicts at four screen widths. It also tests that changing the embedded recording blocks replay.
+
 ## Offline evidence lab
 
 [Download lab.html](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/lab.html) and open the saved file in a browser with JavaScript and Web Crypto enabled. If the browser shows source text, use **Save link as** on the download link. The lab works offline. **Repairs**, **Inspection** and **Handoff** each use a separate Virtax recording. **Ledger** regenerates the public workload on your device. Your choices persist as you switch tabs and reset when you reload.

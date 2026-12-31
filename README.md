@@ -2,6 +2,10 @@
 
 Tomograph records what changes when you fork a running Virtax machine. Follow a retry bug from memory through two independent disk inspections to a clean grading VM.
 
+**[Replay two lost checkpoint replies](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/timeline.html)** · [Preview and verification](docs/demo/#checkpoint-replay)
+
+Save the page as `timeline.html` and open it locally. Jump to **Grade repair** to compare every answer, then select **Change a passing answer**. Export the edit and see whether the command-line verifier accepts it.
+
 **[Download the offline evidence lab](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/lab.html)** · [Walkthrough and verification](docs/demo/#offline-evidence-lab)
 
 Save the file as `lab.html` and open it in a browser. Can you fix the balance, prove the right files reached inspection, catch a duplicate wake and spot a one-cent error? Follow **Next** through three separate Virtax recordings and a local ledger replay. Select **Review** to check your answers. No server or cloud account is needed.
