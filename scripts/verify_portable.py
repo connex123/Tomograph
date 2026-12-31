@@ -100,6 +100,8 @@ class Journal:
     def fresh(self, key):
         pattern = "r[0-9]{2}" if self.grading else "[a-f0-9]{64}"
         check(re.fullmatch(pattern, key) and key not in self.used, "invalid or reused alias")
+        if self.grading:
+            check(key == f"r{len(self.used)+1:02d}", "noncanonical grade alias")
         self.used.add(key)
         return key
 
@@ -200,7 +202,33 @@ def recover(j):
         if not late:
             j.read("write_b", machine=machines["b"])
             launch("d")
+    check(len(nonces | set(replies.values())) == 5, "reused challenge or reply")
+    j.witnesses = {marker, j.inventory["run_token"], *nonces}
+    check(len(j.witnesses) == 4, "reused witness")
     return machines
+
+
+def check_devices(report):
+    before, after = report["readings"]
+    check(encode(before) == encode(after), "attachment changed during scan")
+    devices, sizes = set(), []
+    for role in ("boot", "left", "right"):
+        drive = before[role]
+        size, name = drive["bytes"], drive["device"]
+        check(re.fullmatch("vd[a-z]", name) and name not in devices, "invalid device")
+        devices.add(name)
+        check(type(size) is int and 1536 <= size < 2**53 and size % 512 == 0, "invalid drive size")
+        if role == "boot":
+            check(set(drive) == {"bytes", "device", "mounts"} and type(drive["mounts"]) is int
+                  and drive["mounts"] > 0, "unmounted boot drive")
+        else:
+            sizes.append(size)
+            expected = dict(bytes=size, device=name, magic="53ef", mounts=0, writes=0, sectors_written=0)
+            check(encode(drive) == encode(expected), "unsafe scan")
+    check(set(before) == {"boot", "left", "right"}, "unexpected drive")
+    expected = dict(build="8c7846ee18fee6db", rules=10, sdk="0.1.21", schema="tomo.attachment.v1",
+                    expected_copy_bytes=sizes, nics=0, readings=[before, after])
+    check(encode(expected) == encode(report), "unexpected attachment")
 
 
 def inspect(j, tamper):
@@ -222,12 +250,11 @@ def inspect(j, tamper):
             copies[side].append(j.disk(side + suffix, snapshots[side]["frozen_boot"]))
         j.boot("inspector" + suffix, boot, left=copies["left"][-1], right=copies["right"][-1])
         report = j.read("file_check", round=number, scanner_sha256=SCANNER, extra=["files", "attachment"])
+        check_devices(report["attachment"])
         for side in SOURCES:
             count = report["files"][side]["bytes_read"]
-            check(type(count) is int and count > 0, "bad read count")
+            check(type(count) is int and 0 < count <= 16 * 1024 * 1024, "bad read count")
             expected[side].setdefault("bytes_read", count)
-            for reading in report["attachment"]["readings"]:
-                check(all(reading[side][k] == 0 for k in ("mounts", "sectors_written", "writes")), "unsafe scan")
         check(encode(report["files"]) == encode(expected), "inspector files disagree")
     return snapshots, copies
 
@@ -261,6 +288,7 @@ def verify(bundle):
     positive.finish(bundle)
     inspect(negative, True)
     negative.finish(bundle)
+    check(positive.witnesses.isdisjoint(negative.witnesses), "reused witness between branches")
     check(positive.used.isdisjoint(negative.used), "reused branch identity")
     history = sha256(encode([positive.rows, negative.rows])).hexdigest()
     request = handoff(history, snapshots, copies)

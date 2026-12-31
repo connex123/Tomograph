@@ -67,6 +67,18 @@ class PortableEvidence(unittest.TestCase):
         with self.assertRaises((RuntimeError, ValueError)):
             self.verify(bundle)
 
+    def test_reject_coordinated_alias_changes_and_incomplete_scans(self):
+        self.reject(json.loads(json.dumps(self.bundle).replace('"r01"', '"r99"')))
+        changed = deepcopy(self.bundle)
+        changed["negative"][73]["details"]["attachment"]["readings"] = []
+        # Rebuild the handoff so the invalid scan itself must be detected.
+        import verify_portable as portable
+        snapshots, copies = portable.inspect(portable.Journal(changed, "positive"), False)
+        history = portable.sha256(portable.encode([changed["positive"], changed["negative"]])).hexdigest()
+        for trial in branch.details(changed["grade"], "grade_trial"):
+            trial["handoff_sha256"] = portable.handoff(history, snapshots, copies)
+        self.reject(changed)
+
     def test_all_streams_required(self):
         for name in ("positive", "negative", "grade"):
             with self.subTest(stream=name):
