@@ -2,7 +2,27 @@
 
 [Operator](../../../infra/review_pooled.py) · [Driver](../../../adapters/virtax/src/bin/live/disk_pool.rs) · [Copy verifier](../../../infra/pool_receipts.py)
 
-## Two live trials
+## Public trial and offline replay
+
+[Download and inspect the recording](portable/) from a separate December 31, 2026 run with seed `1327046951`. The operator ran [ab59838](https://github.com/connex123/Tomograph/commit/ab59838451b173f1ad1f1059ec5f297668a0f332) with Rust binaries built from [8c24a5f](https://github.com/connex123/Tomograph/commit/8c24a5f5ef4fbae70ae5428531d5e35fb99fad25). The Rust sources were unchanged between these commits.
+
+Two earlier attempts stopped before the grading VMs booted. The external HTTPS probe returned curl code 7 instead of the required timeout (28). Both attempts were excluded. The revised guard drops outbound host IP traffic on the selected uplink before neighbor resolution and retains the device-level drop rule. The completed trial passed the timeout, counter, restored connectivity and empty inventory checks.
+
+The operator verified 16 private replies and seven disk copies. Each 144-event branch recovered one lost checkpoint reply. The 59-event grading journal includes four fresh VMs. Both execution orders gave 1/9 for the original and 9/9 for the repair. The protected-test edit never entered grading.
+
+The first export command failed for an undetermined reason. Repeating the export on the same closed records succeeded. Private replay and both public verifiers passed in an isolated network namespace. Only the redacted recording is published. Its consistency can be checked offline. The host isolation and cleanup claims rely on operator checks.
+
+To reproduce the workflow, use the exclusive lab instructions below with seed `1327046951`. Select the matching private directories as described under [Replay without provider access](#replay-without-provider-access). Export to a new `public.json` inside the job directory and compare the verifiers.
+
+```bash
+python3 infra/export_pool.py "${JOB:?}" "${SOURCES:?}" --seed 1327046951
+python3 infra/public_pool.py "$JOB/public.json"
+python3 -I -S scripts/verify_portable.py "$JOB/public.json"
+```
+
+A new run has its own identities and timings. To check the published bytes instead, run `python3 scripts/package_portable.py --check` from the repository root.
+
+## Two earlier live trials
 
 On December 31, 2026 the project ran [808b2d6](https://github.com/connex123/Tomograph/commit/808b2d612b3b2be9d37cfdc7506c25fd9cd98f25) twice on one disposable Ubuntu 26.04 m7i.xlarge with nested KVM and Virtax 0.1.21. Each trial prepared two source disks online. The physical uplink blocked outbound traffic before the first workload disk copy and remained blocked through checkpoint recovery, inspection, grading, verification and removal of the sources.
 
