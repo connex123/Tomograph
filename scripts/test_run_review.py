@@ -40,6 +40,14 @@ class LiveReview(unittest.TestCase):
         with self.assertRaises(ValueError):
             runner.oracle(doc, rows, secret, True)
 
+    def test_unreviewed_worker_stops_before_inventory(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(runner, "trial") as trial:
+            worker = Path(tmp) / "worker"
+            worker.write_bytes(b"unreviewed worker")
+            with self.assertRaisesRegex(ValueError, "worker digest mismatch"):
+                runner.run(Path(tmp), Path("live"), worker, 673)
+            trial.assert_not_called()
+
     def test_foreign_inventory_prevents_dispatch(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", VIRTAX_API="http://host:7400"), \
                 patch.object(runner.subprocess, "check_output", return_value=b'{"machines":[{}]}'), \

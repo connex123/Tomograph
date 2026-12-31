@@ -17,7 +17,10 @@ else:
     from review_proof import review
     from check_native_ledger import private, unique
 
+# Preserve the independently deployed loopback operator's worker contract.
 WORKER = "21607ea668593fed464d241f083b74b2d8289337707aadf30c9fdf839d7f9e38"
+# Built by scripts/build_review_worker.sh for the direct review CLI.
+REVIEW_WORKER = "b74698cdea521ed7ef3495af0fdd779988a97d51897aa05f7025c8989e2162de"
 
 
 def require(ok):
@@ -64,7 +67,7 @@ def trial(root, live, worker, n, reset, lock):
     # Preserve the lock if this parent is interrupted before the driver exits.
     try:
         with (work / "transcript.json").open("xb") as out:
-            subprocess.run([live, flag, str(n), worker, WORKER], cwd=work, input=challenge,
+            subprocess.run([live, flag, str(n), worker, REVIEW_WORKER], cwd=work, input=challenge,
                            timeout=735, check=True, pass_fds=(lock,), stdout=out,
                            stderr=subprocess.DEVNULL)
     finally:
@@ -85,7 +88,8 @@ def identities(doc):
 def run(root, live, worker, n):
     require(2 <= n <= 10000)
     private(root, directory=True)
-    require(hashlib.sha256(worker.read_bytes()).hexdigest() == WORKER)
+    if hashlib.sha256(worker.read_bytes()).hexdigest() != REVIEW_WORKER:
+        raise ValueError("worker digest mismatch")
     with os.fdopen(os.open(root / "native.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600),
                    "r+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

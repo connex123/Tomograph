@@ -4,15 +4,18 @@ This standalone experiment runs trusted code on a private disposable Virtax lab.
 
 ## Build
 
-Use the [native lab setup](README.md) on the dedicated x86-64 Linux host with the Rust toolchains pinned in the repository. The adapter embeds the control host's private IPv4 address at build time. The commands below target the original 0.1.20 runtime. For rules 10 add `--features virtax-021` to the adapter build only. From the checkout root, build in the default Cargo target directories.
+Use the [native lab setup](README.md) on the dedicated x86-64 Linux host with the Rust toolchains pinned in the repository. The adapter embeds the control host's private IPv4 address at build time. These commands target Virtax 0.1.21 with rules 10. From the checkout root, build in the default Cargo target directories.
 
 ```sh
-rustup target add x86_64-unknown-linux-musl
-cargo build --locked --release -p tomo-worker --target x86_64-unknown-linux-musl
-cargo build --locked -p tomo
-(cd adapters/virtax && TOMO_LAB_IPV4="$PRIVATE_IP" cargo build --locked --bin live)
+rustup toolchain install 1.88.0 --profile minimal --target x86_64-unknown-linux-musl
+rustup toolchain install 1.100.0 --profile minimal
+bash scripts/build_review_worker.sh
+cargo +1.88.0 build --locked -p tomo
+(cd adapters/virtax && TOMO_LAB_IPV4="$PRIVATE_IP" CARGO_PROFILE_DEV_DEBUG=0 cargo +1.100.0 build --locked --features virtax-021 --bin live)
 sha256sum target/x86_64-unknown-linux-musl/release/tomo-worker
 ```
+
+The direct review CLI pins the worker built by this script. It remaps Cargo registry paths embedded in panic messages and uses the bundled Rust linker. Stop on a digest mismatch. The loopback operator retains its separately deployed worker pin.
 
 Install the reviewed driver and worker in a trusted directory. Set LIVE, WORKER and TOMO to their absolute paths and WORKER_SHA256 to the approved 64-digit worker digest. A digest supplied by the operator checks the transferred bytes. It does not establish who built them.
 
