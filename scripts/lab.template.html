@@ -22,13 +22,26 @@ b{font:13px monospace;color:#8ad9c5;margin-right:9px}
 #manifest{margin-left:auto;border:1px solid #537174;color:#e2f1ed;font-size:13px}
 #state{color:#aaf3dc;font:12px monospace;margin-left:auto}
 #state+#manifest{margin-left:6px}
-#tip{margin:0;padding:9px max(3%,calc((100% - 1200px)/2));background:#e1f4ed;border-bottom:1px solid #c9e1d9;font-size:14px}
+#guide{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px max(3%,calc((100% - 1200px)/2));background:#e1f4ed;border-bottom:1px solid #c9e1d9;font-size:14px}
+#tip{margin:0}
+#next,#close{background:#155849;color:white;white-space:nowrap;padding:9px 12px}
+#next:hover,#close:hover{background:#103d35}
+dialog{width:min(94%,560px);max-height:92dvh;color:inherit;padding:clamp(14px,3vw,28px);border:none;border-radius:12px}
+dialog::backdrop{background:#08252caa}
+dialog h2{margin:0;font-size:21px;line-height:1.2}
+dialog header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+dialog p{font-size:14px}
+[data-return]{display:block;text-align:left;width:100%;background:#f4f5f2;margin-top:8px;line-height:1.45}
+[data-return][data-solved=true]{background:#e1f4ed;color:#124938}
+[data-return]:hover{box-shadow:inset 0 0 0 2px #1b6454}
+[data-return] span{display:block;font-weight:400}
 #error,noscript{margin:2rem auto;max-width:40em;padding:1rem;color:#962d1c}
 main{flex:1;min-height:0}
 iframe{display:block;width:100%;height:100%;border:0}
 @media(max-width:960px){#state{display:none}#state+#manifest{margin-left:auto}.bar{gap:3px}button{padding:10px 8px}}
-@media(max-width:680px){.bar{width:98%;gap:0;justify-content:space-around}button,#manifest{font-size:12px;padding:8px 5px}b,.extra{display:none}#tip{font-size:12px;padding:7px 3%}#state+#manifest{margin-left:0}}
+@media(max-width:680px){.bar{width:98%;gap:0;justify-content:space-around}button,#manifest{font-size:12px;padding:8px 5px}b,.extra{display:none}#guide{font-size:12px;padding:7px 3%}#state+#manifest{margin-left:0}}
 @media(max-width:480px){
+  #next{font-size:12px;padding:9px 7px}
   .bar{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;width:96%}
   button{padding:11px 0}
   #state{display:block;grid-column:1/4;margin-left:5px;font-size:11px}
@@ -45,7 +58,18 @@ iframe{display:block;width:100%;height:100%;border:0}
 <span id="state" role="status">Verifying pages…</span>
 <button disabled id="manifest" aria-label="Download SHA-256 manifest">↓ Manifest<span class="extra"> JSON</span></button>
 </div></nav>
-<p id="tip" aria-live="polite" hidden></p>
+<div id="guide" hidden>
+<p id="tip" aria-live="polite"></p>
+<button id="next"></button>
+</div>
+<dialog id="review" aria-labelledby="progress">
+<header><h2 id="progress" aria-live="polite"></h2><button id="close" autofocus>Close</button></header>
+<p>These results reflect your current selections across three separate Virtax recordings and one local replay. Select a challenge to revisit it.</p>
+<button data-return="repairs">01 · Repairs<span></span></button>
+<button data-return="inspection">02 · Inspection<span></span></button>
+<button data-return="handoff">03 · Handoff<span></span></button>
+<button data-return="ledger">04 · Ledger · Local replay<span></span></button>
+</dialog>
 <noscript>Enable JavaScript to verify and explore the four experiments.</noscript>
 <p id="error" role="alert" hidden></p>
 <main></main>
@@ -56,12 +80,52 @@ iframe{display:block;width:100%;height:100%;border:0}
 const get = id => document.getElementById(id);
 const inventory = get("inventory").textContent;
 const controls = [...document.querySelectorAll("[data-lab]")];
-const tips = {
-  repairs: "Turn on Reader fix. Watch the east balance change from 400¢ to 700¢, then inspect the SQL.",
-  inspection: "Both inspectors agree on Writer only. Select Full repair to see why grading can proceed.",
-  handoff: "Select Duplicate wake to challenge the recorded trace. Find the call that breaks the ownership rule.",
-  ledger: "Select Add 1¢ to B. Compare all three digests to see which ledger changed."
+const challenges = {
+  repairs: {
+    task: "Select Shared account name and enable both fixes. Can you recover the missing 300¢?",
+    result: "Both fixes pass 8/8. The east balance is 700¢ because the query excludes a west debit.",
+    solved: doc => doc.querySelector("#case")?.value === "shared_account_name" &&
+      doc.querySelector("#writer")?.checked && doc.querySelector("#reader")?.checked &&
+      doc.querySelector("#score")?.textContent === "8/8" && doc.querySelector("#observed")?.textContent === "700¢"
+  },
+  inspection: {
+    task: "Both inspectors can agree on the wrong files. Select Full repair with Both scans.",
+    result: "Both scans agree and the files match the approved repair. Grading can proceed.",
+    solved: doc => doc.querySelector('[data-choice="after"][aria-pressed=true]') &&
+      doc.querySelector('[data-choice="both"][aria-pressed=true]') &&
+      doc.querySelector("#verdict")?.textContent === "Grading allowed"
+  },
+  handoff: {
+    task: "Can a delayed owner wake a VM twice? Select Duplicate wake to challenge the trace.",
+    result: "The verifier rejected the second wake. The delayed owner had lost control of the VM.",
+    solved: doc => doc.querySelector('[data-case="duplicate-wake"][aria-pressed=true]') &&
+      doc.querySelector("#verdict")?.textContent === "Edit rejected"
+  },
+  ledger: {
+    task: "Select Add 1¢ to B. Which ledger changes when a single posting is off by a cent?",
+    result: "Only B fails verification at $73.30. A and the parent still match their original digests.",
+    solved: doc => doc.querySelector("aside")?.textContent.startsWith("2 of 3 match") &&
+      doc.querySelector("article.bad .tag")?.textContent === "Guest B" &&
+      doc.querySelector("article.bad strong")?.textContent === "$73.30"
+  }
 };
+const order = controls.map(button => button.dataset.lab);
+function refresh(key) {
+  const frame = get(key);
+  const challenge = challenges[key];
+  // Read the current result, including asynchronous digest updates and resets.
+  const solved = Boolean(frame.contentDocument && challenge.solved(frame.contentDocument));
+  const message = solved ? challenge.result : challenge.task;
+  const row = document.querySelector('[data-return="' + key + '"]');
+  row.dataset.solved = String(solved);
+  row.querySelector("span").textContent = (solved ? "Solved · " : "Try · ") + message;
+  if (!frame.hidden) {
+    const source = key === "ledger" ? "Local replay" : "Recorded run";
+    get("tip").textContent = source + (solved ? " · Solved · " : " · ") + message;
+  }
+  const count = document.querySelectorAll('[data-solved=true]').length;
+  get("progress").textContent = count + " of " + order.length + " challenges solved";
+}
 async function digest(bytes) {
   const hash = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
@@ -72,8 +136,19 @@ function activate(key) {
     get(control.dataset.lab).hidden = !selected;
     control.setAttribute("aria-pressed", String(selected));
   }
-  get("tip").textContent = (key === "ledger" ? "Local replay" : "Recorded run") + " · " + tips[key];
-  get("tip").hidden = false;
+  const next = order[order.indexOf(key) + 1];
+  get("next").textContent = next ? "Next →" : "Review";
+  get("next").onclick = () => {
+    if (next) {
+      activate(next);
+      controls[order.indexOf(next)].focus();
+    } else {
+      order.forEach(refresh);
+      get("review").showModal();
+    }
+  };
+  get("guide").hidden = false;
+  refresh(key);
 }
 async function start() {
   if (!window.crypto?.subtle) throw Error("Open the saved file in a browser with Web Crypto support.");
@@ -97,11 +172,25 @@ async function start() {
     frame.id = control.dataset.lab;
     frame.title = frame.id + " experiment";
     frame.hidden = true;
+    frame.onload = () => {
+      const update = () => refresh(frame.id);
+      new MutationObserver(update).observe(frame.contentDocument, {subtree:true, childList:true,
+        characterData:true, attributes:true, attributeFilter:["aria-pressed"]});
+      update();
+    };
     frame.srcdoc = sources[i];
     document.querySelector("main").append(frame);
     control.onclick = () => activate(frame.id);
     control.disabled = false;
   });
+  get("close").onclick = () => get("review").close();
+  for (const row of document.querySelectorAll("[data-return]")) {
+    row.onclick = () => {
+      get("review").close();
+      activate(row.dataset.return);
+      controls[order.indexOf(row.dataset.return)].focus();
+    };
+  }
   activate("repairs");
   get("state").textContent = `${controls.length}/${controls.length} page hashes matched`;
   get("manifest").disabled = false;

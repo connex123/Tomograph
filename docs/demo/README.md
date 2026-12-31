@@ -4,11 +4,13 @@
 
 [Download lab.html](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/lab.html) and open the saved file in a browser with JavaScript and Web Crypto enabled. If the browser shows source text, use **Save link as** on the download link. The lab works offline. **Repairs**, **Inspection** and **Handoff** each use a separate Virtax recording. **Ledger** regenerates the public workload on your device. Your choices persist as you switch tabs and reset when you reload.
 
+Follow the prompt above each experiment and select **Next** to advance. You can skip a challenge. In **Ledger**, select **Review** to see which of the four current selections meet their goals. Select any result to revisit it. Try switching from **Duplicate wake** to **Early release**. Both edits fail verification, but only the first solves the duplicate wake challenge. The count tracks your choices and says nothing about whether a new VM ran.
+
 ![Repairs showing a balance from the wrong ledger](lab.png)
 
 | Experiment | Try this | What to look for |
 | --- | --- | --- |
-| [Repairs](../runs/multifile/) | Turn on **Reader fix** while **Writer fix** is on. | The east balance changes from 400¢ to 700¢ as the query excludes a west debit. |
+| [Repairs](../runs/multifile/) | Select **Shared account name** and turn on **Reader fix** while **Writer fix** is on. | The east balance changes from 400¢ to 700¢ as the query excludes a west debit. |
 | [Inspection](../runs/multifile/twice/) | Compare **Writer only** with **Full repair** while **Both** scans are selected. | Both scans agree in either case. Only the approved file pair permits grading. |
 | [Handoff](../runs/siblings/identity/) | Select **Duplicate wake** and inspect the rejected event. | The delayed owner attempts another wake after ownership has changed. |
 | [Ledger · One cent apart](../runs/siblings/#one-cent-apart) | Select **Add 1¢ to B**, then **Copy A to parent**. | The first edit changes only B’s digest. The second changes only the parent’s. **Original entries** restores all three matches. |

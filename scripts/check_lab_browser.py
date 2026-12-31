@@ -101,6 +101,68 @@ def exercise(browser, html, width):
     return payload
 
 
+def exercise_guide(browser, html, width):
+    page, errors = open_page(browser, html, width)
+    dialog = page.locator("dialog#review")
+    advance = page.locator("#next")
+
+    def step(name):
+        advance.click()
+        expect(page.locator("iframe:visible")).to_have_id(name)
+        return page.frame_locator("#" + name)
+
+    def review(solved):
+        advance.click()
+        expect(dialog).to_be_visible()
+        expect(dialog.locator("#progress")).to_have_text(f"{solved} of 4 challenges solved")
+        assert dialog.evaluate("""d => d.scrollWidth <= d.clientWidth &&
+            d.getBoundingClientRect().left >= 0 && d.getBoundingClientRect().right <= innerWidth"""), width
+
+    def revisit(name):
+        dialog.locator(f'button[data-return="{name}"]').click()
+        expect(dialog).to_be_hidden()
+        expect(page.locator("iframe:visible")).to_have_id(name)
+
+    # Navigation alone must never count as solving a challenge.
+    page.locator('[data-lab="ledger"]').click()
+    review(0)
+    revisit("repairs")
+    repairs = page.frame_locator("#repairs")
+    repairs.locator("#app").wait_for()
+    repairs.locator("#reader").press("Space")
+    expect(repairs.locator("#score")).to_have_text("8/8")
+    inspection = step("inspection")
+    inspection.locator('[data-choice="after"]').click()
+    expect(inspection.locator("#verdict")).to_have_text("Grading allowed")
+    handoff = step("handoff")
+    handoff.locator("#app").wait_for()
+    handoff.locator('[data-case="duplicate-wake"]').click()
+    expect(handoff.locator("#verdict")).to_have_text("Edit rejected")
+    ledger = step("ledger")
+    ledger.get_by_role("button", name="Add 1¢ to B").click()
+    expect(ledger.locator("article.bad .tag")).to_have_text("Guest B")
+    review(4)
+
+    # Other rejected edits share the verdict but do not solve Duplicate wake.
+    for case in ("busy-read", "early-release"):
+        revisit("handoff")
+        handoff.locator(f'[data-case="{case}"]').click()
+        expect(handoff.locator("#verdict")).to_have_text("Edit rejected")
+        step("ledger")
+        review(3)
+    dialog.locator("#close").click()
+    expect(dialog).to_be_hidden()
+    review(3)
+    revisit("ledger")
+    ledger.get_by_role("button", name="Copy A to parent").click()
+    expect(ledger.locator("article.bad .tag")).to_have_text("Parent")
+    review(2)
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    assert not errors, errors
+    page.close()
+
+
 def reject_changed(browser, html, encoded):
     # Keep the base64 valid and decoded length constant while changing one byte.
     original = encoded.encode("ascii")
@@ -125,6 +187,9 @@ def main():
         for width in (1366, 768, 390, 320):
             payload = exercise(browser, html, width)
             print(f"{width}px passed all {len(LABS)} labs, state retention and manifest export", flush=True)
+        for width in (1366, 320):
+            exercise_guide(browser, html, width)
+            print(f"{width}px passed guided navigation and current challenge results", flush=True)
         for name in LABS:
             reject_changed(browser, html, payload[name])
             print(f"Refused altered {name} before mounting any lab", flush=True)

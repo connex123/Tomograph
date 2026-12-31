@@ -4,7 +4,9 @@ Tomograph records what changes when you fork a running Virtax machine. Follow a 
 
 **[Download the offline evidence lab](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/lab.html)** · [Walkthrough and verification](docs/demo/#offline-evidence-lab)
 
-Save the file as `lab.html` and open it in a browser. Three Virtax recordings let you compare tied repairs, challenge the inspectors and try waking a VM twice. In the fourth tab, **Ledger**, your browser regenerates the postings locally. Select **Add 1¢ to B** to see which digest changes. The lab keeps your selections as you switch tabs and works without a server or cloud account.
+Save the file as `lab.html` and open it in a browser. Can you fix the balance, prove the right files reached inspection, catch a duplicate wake and spot a one-cent error? Follow **Next** through three separate Virtax recordings and a local ledger replay. Select **Review** to check your answers. No server or cloud account is needed.
+
+**What does a fork preserve?** In the [317-item experiment](docs/runs/operator/), the parent, sibling and late restore kept a sum of 50,403 after one child advanced to 50,404. A cold boot lost the sum. Deliberately resetting the child made the verifier reject the run.
 
 **Why did two different patches score 6/8?** [Save the offline comparison](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/multifile/repairs.html) and open the HTML file. Turn on **Reader fix** to see the east balance change from 400¢ to 700¢. [Compare the failing cases and SQL](docs/runs/multifile/#compare-the-repairs-offline) across all four revisions.
 
@@ -186,6 +188,8 @@ Run `cargo test --locked -p tomo-journal --test process_crash` for the [four-sce
 For live qualification, retain the private operation ledger, independently repeat the experiment with a pinned guest digest and verify recovery on actual provider interruptions. Keep credentials and raw evidence outside the repository.
 
 ## Provenance
+
+**What we built during the hackathon.** [Repository history](https://github.com/connex123/Tomograph/commits/main/) begins on December 25, 2026. Virtax provides Points, disk copies and machine lifecycle operations. Our work includes the [fork experiment](docs/runs/operator/), [independent disk inspection and grading gate](docs/runs/multifile/gate/), [recovery checks](docs/runs/siblings/identity/) and [offline review tools](docs/demo/).
 
 The supplied project concept and planning documents predate this implementation. The Rust workspace, worker, journal, offline checks, protocol and CI were authored for this repository with AI assistance. The transcript fixture is synthetic. Virtax and its SDK are external projects. No upstream runtime is bundled. Cargo.lock records exact dependencies including serde, serde_json, ext4-view, sha2, fs2 and rusqlite with bundled SQLite. Review dependency licenses and the dated contribution history before release. The owner has not selected a distribution license.
 
