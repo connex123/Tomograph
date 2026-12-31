@@ -427,3 +427,21 @@ python3 infra/test_active_template.py --root "$LAB_ROOT" --disconnect-drill "$SC
 After a grading interruption the recovery driver confirms ownership, stops the second VM and records a removal intent. It sends a single Machine.Remove through the pinned connection and drops the response before the client can decode it. The drill requires response data and a transport error. Neither tells the controller whether removal succeeded. It must reconcile the outstanding dispatch from the journal and independent inventory checks.
 
 The harness also backs up the open job's SQLite database and copies its JSONL projection into a private temporary directory. It checks an intact copy before testing partial and missing records, a missing newline and a truncated SQLite file. Only the intact original can drive cleanup. Preserve any damaged original for separate review. Never synthesize a missing command or retry a pending removal.
+
+## Placement demo
+
+Start with the [exclusive disposable lab](#live-experiment) and a host-pinned build with the `virtax-021` feature. This command creates real guests and storage. Use a new private directory and the same operator environment as the live experiment. Set CHECKOUT to the absolute path of the reviewed source tree.
+
+```sh
+umask 077
+run=$(mktemp -d)
+cd "$run" || exit 1
+flock -n "$LAB_ROOT/native.lock" "$LIVE" --live-placement-demo >placement.json &&
+  python3 "$CHECKOUT/scripts/placement_review.py" placement.json
+```
+
+The parent posts 1,000 entries to SQLite. Two guests resume from one Point with separate boot copies. A adds 700 cents and B subtracts 300 cents from account 42 at the same sequence number. Tomograph checks both results and reads the parent again. Its digest must match the original.
+
+Before and after those three guest operations, the driver checks the receipts for the parent, both children, the Point and their disks. Each worker health check sits between two machine inventory reads. The four sets of decoded machine records must agree, ignoring list order. All machines must be running on one serving worker with a compatible build. A failed check prevents a success report. The driver attempts ordinary cleanup before reporting. Follow the live recovery instructions on any interruption.
+
+The verifier runs the SQLite workload locally using replay and database backups. It checks the four digests and the reported placement and cleanup fields. The guest and verifier share workload code. This checks logical results and internal consistency. It cannot authenticate an execution, establish continuous placement or authorize enforcement. Keep the run directory private.

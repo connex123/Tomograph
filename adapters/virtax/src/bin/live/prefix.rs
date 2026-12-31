@@ -94,7 +94,7 @@ impl<'a> Trial<'a> {
         lab.record("observed", "prefix_trial", trial)
     }
 
-    async fn execute(mut self, lab: &mut Lab) -> Result<Value> {
+    async fn execute(mut self, lab: &mut Lab, placement: bool) -> Result<Value> {
         let rows = self.size.parse::<u32>().map_err(|_| "invalid size")?;
         lab.record(
             "observed",
@@ -125,9 +125,19 @@ impl<'a> Trial<'a> {
                     let (a, b) = lab.pair().await?;
                     (a, b, "a", "b")
                 };
+                let before = if placement {
+                    Some(lab.prefix_placement().await?)
+                } else {
+                    None
+                };
                 self.step(lab, &a, left, "A").await?;
                 self.step(lab, &b, right, "B").await?;
                 self.step(lab, &parent, "repo", "check").await?;
+                if let Some(before) = before
+                    && before != lab.prefix_placement().await?
+                {
+                    return Err("machine changed during workload".into());
+                }
                 if round < rounds {
                     lab.retire_prefix_pair(&a, &b).await?;
                 }
@@ -140,6 +150,17 @@ impl<'a> Trial<'a> {
 }
 
 pub(super) async fn run(strategy: &str, size: &str) -> Result<Value> {
+    experiment(strategy, size, false).await
+}
+
+pub(super) async fn placement_demo() -> Result<Value> {
+    experiment("paired-restore", "1000", true).await
+}
+
+async fn experiment(strategy: &str, size: &str, placement: bool) -> Result<Value> {
+    if placement && (strategy, size) != ("paired-restore", "1000") {
+        return Err("invalid placement workload".into());
+    }
     let trial = Trial::new(strategy, size)?;
     if !cfg!(feature = "virtax-021") {
         return Err("requires Virtax 0.1.21".into());
@@ -147,12 +168,20 @@ pub(super) async fn run(strategy: &str, size: &str) -> Result<Value> {
     let mut lab = timeout(Duration::from_secs(30), Lab::connect())
         .await
         .map_err(|_| "connection deadline")??;
-    let outcome = timeout(Duration::from_secs(420), trial.execute(&mut lab)).await;
+    let outcome = timeout(Duration::from_secs(420), trial.execute(&mut lab, placement)).await;
     timeout(Duration::from_secs(240), lab.cleanup())
         .await
         .map_err(|_| "prefix cleanup deadline")??;
     let mut report = outcome.map_err(|_| "prefix deadline")??;
     report["inventory_empty"] = json!(true);
+    if placement {
+        report["schema"] = json!("tomo.placement-demo.v1");
+        report["build"] = json!(tomo_inventory::BUILD);
+        report["sdk"] = json!(tomo_inventory::SDK);
+        report["rules"] = json!(tomo_inventory::RULES);
+        report["placement"] = json!({"machines":3,"workers":1,"machine_reads":4,"worker_reads":2,
+            "process_binding_verified":false,"automatic_enforcement":false});
+    }
     Ok(report)
 }
 

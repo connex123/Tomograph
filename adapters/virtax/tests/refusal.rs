@@ -47,6 +47,8 @@ fn disposable_lab_requires_an_exact_gate_and_an_explicit_private_endpoint() {
     for args in [
         vec![],
         vec!["--live-disposable"],
+        vec!["--live-placement-demo"],
+        vec!["--live-placement-demo", "extra"],
         vec!["--live-file-probe"],
         vec!["--live-file-probe", "/missing", "bad"],
         vec!["--live-attachment-probe"],

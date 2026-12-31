@@ -212,6 +212,8 @@ async fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let result = if let Some(n) = batch(&args) {
         run(n).await
+    } else if args == ["--live-placement-demo"] {
+        prefix::placement_demo().await
     } else if let [flag, strategy, size] = args.as_slice()
         && flag == "--prefix-reuse"
     {

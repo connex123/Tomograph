@@ -2950,7 +2950,7 @@ impl Lab {
         Ok(lab)
     }
 
-    async fn prefix_inventory(&self) -> R<()> {
+    async fn prefix_inventory(&self) -> R<Vec<virtax::Machine>> {
         tomo_inventory::require_runtime(&sdk("prefix version", self.client.version()).await?)?;
         let machines = sdk("prefix machines", self.client.machines().list()).await?;
         let disks = sdk("prefix disks", self.client.disks().list()).await?;
@@ -3011,7 +3011,48 @@ impl Lab {
                 }
             }
         }
-        Ok(())
+        Ok(machines)
+    }
+
+    // Compare private SDK records around each worker health sample. The caller
+    // compares the two returned sets across the workload as well.
+    pub(super) async fn prefix_placement(&self) -> R<Vec<virtax::Machine>> {
+        use std::collections::BTreeSet;
+        if self.machines.len() != 3
+            || self.disks.len() != 3
+            || self.machines.iter().any(|m| !self.disks.contains(&m.boot))
+            || self
+                .machines
+                .iter()
+                .map(|m| &m.boot)
+                .collect::<BTreeSet<_>>()
+                .len()
+                != 3
+        {
+            return Err("expected three distinct owned boot disks".into());
+        }
+        let mut first = self.prefix_inventory().await?;
+        let mut assigned = BTreeSet::new();
+        let mut ids = BTreeSet::new();
+        for m in &first {
+            if !settled(m) || m.phase != Phase::Running || !ids.insert(m.id.as_str()) {
+                return Err("unstable or duplicate placement".into());
+            }
+            assigned.insert(m.on.as_ref().ok_or("missing worker")?.to_string());
+        }
+        if assigned.len() != 1 {
+            return Err("expected the dedicated single worker".into());
+        }
+        let nodes = sdk("placement workers", self.client.nodes()).await?;
+        tomo_inventory::workers::verify(&nodes, &assigned)?;
+        let mut second = self.prefix_inventory().await?;
+        for group in [&mut first, &mut second] {
+            group.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+        }
+        if first != second {
+            return Err("placement changed during worker check".into());
+        }
+        Ok(first)
     }
 
     pub(super) async fn retire_prefix_pair(&mut self, a: &str, b: &str) -> R<()> {
