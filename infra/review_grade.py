@@ -75,7 +75,17 @@ def run(root, lock, device, address, seed):
     grader = ROOT / "target/debug/tomo"
     scanner = ROOT / "target/x86_64-unknown-linux-musl/release/tomo-scan"
     work, _ = live.prepare_grade(root, lock, env, driver, scanner, SCANNER_PIN, grader)
-    admission = bench.admitted(work, SCANNER_PIN, grader, env, seed)
+    def read_admission():
+        return bench.admitted(work, SCANNER_PIN, grader, env, seed)
+
+    return grade_prepared(work, lock, device, address, seed, read_admission)
+
+
+def grade_prepared(work, lock, device, address, seed, read_admission):
+    env = live.cli_env()
+    driver = ROOT / "adapters/virtax/target/debug/live"
+    grader = ROOT / "target/debug/tomo"
+    admission = read_admission()
     _, handoff, _ = admission
     payload = bench.compact(bench.request(handoff, seed))
     live.require(live.publish(work, "offline-request.json", payload), "duplicate grading job")
@@ -96,13 +106,16 @@ def run(root, lock, device, address, seed):
                     guard.probe(address, True)
                     live.require(drops() > before, "no measured drops before launch")
                     verify_template(work, env)
+                    live.require(read_admission() == admission and
+                                 (work / "offline-request.json").read_bytes() == payload,
+                                 "admission changed before boot")
                     peer.sendall(b"isolated\n")
                     peer.shutdown(socket.SHUT_WR)
                     live.require(process.wait(timeout=300) == 0, "offline grading failed")
                     for _ in range(2):
                         live.require(not any(live.inventory(env).values()), "resources remain")
                     result = grade_result(work, grader, handoff, seed)
-                    live.require(admission == bench.admitted(work, SCANNER_PIN, grader, env, seed)
+                    live.require(admission == read_admission()
                                  and (work / "offline-request.json").read_bytes() == payload,
                                  "admission changed")
                     previous = drops()
@@ -118,8 +131,8 @@ def run(root, lock, device, address, seed):
     return result
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(run_review=run, description=__doc__):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--live-disposable", required=True, metavar="EXTERNAL_INTERFACE")
     parser.add_argument("--seed", type=int, required=True)
     args = parser.parse_args()
@@ -139,7 +152,7 @@ def main():
     guard.probe(address, False)
     with (root / "native.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        print(json.dumps(run(root, lock, device, address, args.seed), sort_keys=True))
+        print(json.dumps(run_review(root, lock, device, address, args.seed), sort_keys=True))
 
 
 if __name__ == "__main__":

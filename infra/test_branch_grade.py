@@ -1,5 +1,6 @@
 """Verify a fork-to-grade bundle offline or collect one on a dedicated lab."""
 import argparse
+from contextlib import nullcontext
 from copy import deepcopy
 import fcntl
 import json
@@ -321,7 +322,7 @@ def resumed_schema(arms):
     return RESUMED if 56 in starts else None
 
 
-def admit(positive, negative, grader):
+def admit(positive, negative, grader, seed=SEED):
     held_pair((positive, negative))
     witnesses = set()
     bindings = []
@@ -347,10 +348,10 @@ def admit(positive, negative, grader):
     handoff.update(schema="tomo.branch-handoff.v1",
                    history_sha256=live._digest(bench.compact([positive, negative])))
     for side in bench.SIDES:
-        result = bench.decision(grader, handoff["bindings"][side]["grade_input"]["scan"], SEED)
+        result = bench.decision(grader, handoff["bindings"][side]["grade_input"]["scan"], seed)
         require(result["policy"] == "allow" and result["reason"] == "missing_trial"
                 and result["reward"] is None, "unexpected admission")
-    rejection = bench.decision(grader, control["bindings"]["right"]["grade_input"]["scan"], SEED)
+    rejection = bench.decision(grader, control["bindings"]["right"]["grade_input"]["scan"], seed)
     require(rejection["policy"] == "reject" and rejection["functional"] == "skipped"
             and rejection["reason"] == "forbidden_change" and rejection["reward"] is None,
             "tamper control admitted")
@@ -531,7 +532,7 @@ def grade_interrupt_conflict(args):
         "retire_inspector", "repair_inspection_log", "disconnect_removal"))
 
 
-def run(args, challenges):
+def run(args, challenges, *, finish_held=None, held_lock=None):
     require(not grade_interrupt_conflict(args), "grade interruption requires a plain capture")
     check_only = getattr(args, "check_only", False)
     refuse = getattr(args, "refuse_inspection", False)
@@ -572,7 +573,11 @@ def run(args, challenges):
     if args.resume_capture is not None:
         require(re.fullmatch(r"branch-[a-z0-9_]{8}", args.resume_capture), "invalid capture job")
         live.private(lock_path)
-    with branch_capture.private_open(lock_path, "rb" if args.resume_capture else "a") as lock:
+    if held_lock is not None:
+        require(held and os.path.samestat(os.fstat(held_lock.fileno()), lock_path.lstat()),
+                "wrong pipeline lock")
+    with (nullcontext(held_lock) if held_lock is not None else
+          branch_capture.private_open(lock_path, "rb" if args.resume_capture else "a")) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         pending = None
         if args.resume_capture:
@@ -678,6 +683,9 @@ def run(args, challenges):
             require(details(rows, "branch_plan")[0]["tamper"] is (name == "negative"),
                     "wrong capture control")
             arms.append(rows)
+        if finish_held is not None:
+            require(held and args.resume_capture and not disconnect, "expected held recovery")
+            return finish_held(job, lock, arms)
         handoff, _ = admit(*arms, args.grader)
         payload = bench.compact(bench.request(handoff, SEED))
         live.publish(job, "request.json", payload)
