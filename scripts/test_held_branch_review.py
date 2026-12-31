@@ -44,6 +44,18 @@ class HeldBranchReview(unittest.TestCase):
     def setUpClass(cls):
         cls.bundle = cls.make_bundle((True, True))
 
+    def test_held_summary_requires_both_recoveries_and_private_answers(self):
+        raw = json.dumps(self.bundle).encode()
+        self.assertEqual(branch.held_summary(raw, CLI, self.challenges, self.pins),
+                         dict(events=316, original=1, repair=9, cases=9, protected_edit="rejected",
+                              verified_replies=16, sha256=hashlib.sha256(raw).hexdigest()))
+        for questions in (None, self.challenges[::-1]):
+            with self.assertRaises(RuntimeError):
+                branch.held_summary(raw, CLI, questions, self.pins)
+        single = json.dumps(self.make_bundle((True, False))).encode()
+        with self.assertRaises(RuntimeError):
+            branch.held_summary(single, CLI, self.challenges, self.pins)
+
     def test_held_replay(self):
         histories = set()
         for state in ((False, False), (True, False), (False, True), (True, True)):

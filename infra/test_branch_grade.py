@@ -413,6 +413,28 @@ def replay(bundle, grader, challenges=None, expected=None):
     return summary
 
 
+def held_summary(raw, grader, challenges, expected):
+    """Publish only aggregate results after checking both private capture recoveries."""
+    bundle = json.loads(raw, object_pairs_hook=live.unique)
+    require(challenges is not None and expected is not None, "challenge review required")
+    result = replay(bundle, grader, challenges, expected)
+    arms = bundle["positive"], bundle["negative"]
+    require(bundle["schema"] == HELD_SCHEMA and all(restart_indices(arm) == (10,) for arm in arms),
+            "both held checkpoints must recover")
+    cases = ledger.seeded_cases(result["seed"])
+    answers = [str(sum(dict(case).values())) for case in cases]
+    trials = details(bundle["grade"], "grade_trial")
+    require([t["side"] for t in trials] == ["left", "right"], "wrong grade order")
+    scores = [sum(a == b for a, b in zip(t["answers"], answers, strict=True)) for t in trials]
+    tamper = result["tamper"]
+    require(scores == [1, 9] and [result["decisions"][k]["reward"] for k in ("left", "right")] == [0, 1]
+            and (tamper["functional"], tamper["policy"], tamper["reward"]) == ("skipped", "reject", None),
+            "unexpected grade or protected edit")
+    return dict(events=sum(map(len, arms)) + len(bundle["grade"]), original=scores[0], repair=scores[1],
+                cases=len(cases), protected_edit="rejected", verified_replies=result["challenge_replies_verified"],
+                sha256=live._digest(raw))
+
+
 def publish_bundle(job, arms, grader, snapshot=None):
     grade, recovery = collect_grade(job/"grade", snapshot)
     bundle = dict(schema=SCHEMA, positive=arms[0], negative=arms[1], grade=grade,
@@ -721,7 +743,11 @@ def main():
         parser.add_argument("--"+name, type=Path)
     for name in ("scanner", "worker"):
         parser.add_argument("--"+name+"-sha256")
+    parser.add_argument("--held-summary", action="store_true",
+                        help="verify both held recoveries and print counts and the file digest only")
     args = parser.parse_args()
+    if args.held_summary and not (args.replay and args.review_stdin):
+        parser.error("--held-summary requires --replay and --review-stdin")
     if args.held_checkpoint and not (args.live_disposable and args.review_stdin):
         parser.error("--held-checkpoint requires --live-disposable and --review-stdin")
     if args.disconnect_checkpoint and not args.held_checkpoint:
@@ -780,8 +806,11 @@ def main():
         with args.replay.open("rb") as stream:
             raw = stream.read(limit + 1)
         require(len(raw) <= limit, "oversized branch recording")
-        bundle = json.loads(raw, object_pairs_hook=live.unique)
-        result = replay(bundle, args.grader, challenges, expected)
+        if args.held_summary:
+            result = held_summary(raw, args.grader, challenges, expected)
+        else:
+            bundle = json.loads(raw, object_pairs_hook=live.unique)
+            result = replay(bundle, args.grader, challenges, expected)
     elif args.recover is not None:
         result = recover(args, challenges, args.driver.resolve(strict=True) if args.driver else None,
                          disconnect=args.disconnect_removal, check_only=args.check_only)
