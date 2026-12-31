@@ -2,6 +2,27 @@
 
 [Operator](../../../infra/review_grade.py) · [Guest driver](../../../adapters/virtax/src/bin/live/grade.rs) · [Isolation guard](../../../infra/review_offline.py)
 
+## From recovered forks to offline grades
+
+On December 31, 2026 the project ran [107fda1](https://github.com/connex123/Tomograph/commit/107fda1cc1b07840a6f2943f0cdeebbe2e97d527) on a new Ubuntu 26.04 m7i.xlarge with nested KVM and Virtax 0.1.21. The [combined operator](../../../infra/review_pipeline.py) used seed `123456789`.
+
+| Phase | Verified outcome |
+|---|---|
+| Online capture and inspection | Both checkpoint replies were deliberately lost. Each replacement resumed after event 10. Two 144-event histories verified all 16 private challenge replies. |
+| Admission | The protected edit was rejected. Both histories and the inspected candidate bytes were bound to the grading request. |
+| Offline grading | Four fresh VMs reproduced **1/9 original and 9/9 repaired** in both orders. All four isolation checks passed. The 59-event grading journal showed a peak of two VMs and three disks during grading. |
+| After reconnecting | A second process read both private histories, rebuilt the request, compared it byte for byte with the grader input and replayed the scores. The Virtax inventory was empty. |
+
+The 347 events cover both capture journals and the grading journal. Systems Manager confirmed that the on-host assertions passed. The private records stayed on the disposable host. This is one operator's live run. The [regression tests](../../../scripts/test_grade_pipeline.py) use a separate public recording to show that a change to either history invalidates earlier trials even if the inspected files match.
+
+Follow the [exclusive lab setup](#reproduce-on-an-exclusive-lab) below. After configuring the environment, use this command in place of the standalone grading command.
+
+```bash
+python3 infra/review_pipeline.py --live-disposable "${UPLINK:?}" --seed 123456789
+```
+
+The operator saves both challenges privately before dispatch. It checks the capture records before staging, again before releasing the first boot and after execution. A failed run can leave retained resources. Preserve the private directory and inspect the inventory before attempting recovery. A new invocation starts a new job.
+
 ## Live results
 
 On December 31, 2026 the project team ran [c8998ff](https://github.com/connex123/Tomograph/commit/c8998ff93c19c9ce77ba0b6f9fc50d9c8f47eb5c) on a new Ubuntu 26.04 m7i.xlarge with nested KVM and Virtax 0.1.21. Each run prepared an approved source pair and an unbooted Python disk with network access. Egress was blocked before the first disk copy and stayed blocked through execution, teardown and verification.
