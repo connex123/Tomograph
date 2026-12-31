@@ -37,3 +37,23 @@ python3 scripts/sibling_review.py
 Replay checks pinned [pilot](pilot.json) and [confirmation](confirmation.json) bytes, lifecycle order, holder counts, counter continuity, sampled task changes, workload classification and clock differences. The checker describes these recordings and their specific shared scope. A different environment requires fresh qualification.
 
 [Live procedure](../../../infra/#sibling-accounting) · [Performance plan](../../implementation/performance.md)
+
+## One cent apart
+
+[Save the offline challenge](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/siblings/ledger.html) as `ledger.html` and open it in a modern browser with Web Crypto support. Try **Add 1¢ to B**, then **Copy A to parent**. The first edit breaks only B's digest. The second breaks only the parent check. **Original entries** restores all three matches.
+
+The page regenerates a deterministic workload locally. These are the expected totals for account 42, calculated from the public posting formula.
+
+| Ledger | Posting 1,001 | Balance | Expected digest prefix |
+| --- | ---: | ---: | --- |
+| Parent | None | $76.29 | `1fb2e76a80e3` |
+| A | +$7.00 | $83.29 | `dad2041024d4` |
+| B | −$3.00 | $73.29 | `18adad90599a` |
+
+For a second calculation run `python3 scripts/e1_prefix.py --rows 1000` from the repository root. This creates temporary SQLite databases and compares replay with backups. The browser hashes the ordered rows directly. Run `python3 scripts/check_ledger_browser.py` with Chromium and Playwright installed to compare both calculations and test the edits.
+
+### Reported live result
+
+Three runs of [the pinned lab driver](../../../adapters/virtax/#placement-demo) at revision [4762613](https://github.com/connex123/Tomograph/commit/4762613) passed on one dedicated Virtax 0.1.21 host. Each run prepared a 1,000-row parent, restored two guests from its Point and checked the parent again after the two writes. The driver compared four machine inventories and checked the assigned worker twice. The on-host [verifier](../../../scripts/placement_review.py) recomputed all four digests for each run. Separate CLI inventory checks found zero machines, disks, networks and Points after teardown.
+
+The recordings remain private on the lab volume. The browser demonstrates the workload and deliberate edits. It cannot prove where the workload ran. Matching placement samples do not prove continuous placement, host process identity or exclusive CPU attribution.

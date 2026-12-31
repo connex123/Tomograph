@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>One cent apart · Tomograph</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f6f5ef;color:#172f32;font:16px/1.5 system-ui,sans-serif}
+main{max-width:990px;margin:auto;padding:28px 24px}
+header,.line,section,nav{display:flex;align-items:center;gap:12px}
+header,.line{justify-content:space-between;flex-wrap:wrap}
+header{padding-bottom:14px;border-bottom:2px solid}
+header,b,code,.tag,small{font:600 13px/1.45 ui-monospace,monospace}
+header,.tag{letter-spacing:.09em;text-transform:uppercase}
+h1{font:normal clamp(38px,6vw,65px)/1.05 Georgia,serif;letter-spacing:-.04em;margin:32px 0 12px}
+p{margin:0 0 18px;max-width:72ch}
+nav{flex-wrap:wrap;gap:6px;margin:24px 0}
+button{border:1px solid #a7b5af;background:transparent;padding:10px 16px;border-radius:24px;font:600 14px system-ui;color:inherit;cursor:pointer}
+button[aria-pressed=true]{background:#172f32;color:white;border-color:#172f32}
+button:focus-visible,summary:focus-visible{outline:3px solid #2774b4;outline-offset:3px}
+section{align-items:stretch;gap:16px}
+article{flex:1;min-width:0;padding:18px;background:#fff;border:1px solid #d8ddd8;border-top:4px solid #147360}
+strong{display:block;font:500 clamp(29px,4vw,43px)/1.3 system-ui;letter-spacing:-.03em;font-variant-numeric:tabular-nums;margin:14px 0 3px}
+small{color:#526364;font-weight:400}
+article .line:last-child{margin-top:20px;border-top:1px dashed #c7d5cf;padding-top:13px}
+b{color:#116657}
+aside{background:#ddede3;border-left:4px solid #147360;margin:16px 0;padding:14px 18px}
+.bad{background:#fff1e6;border-color:#b4411a}
+.bad b{color:#99370e}
+summary{cursor:pointer;font-weight:600}
+code{overflow-wrap:anywhere;font-size:12px}
+details{margin:20px 0}
+footer{border-top:1px solid #a7b5af;padding-top:16px;font-size:14px;color:#455b5c}
+@media(max-width:675px){main{padding:18px 14px}section{flex-direction:column;gap:8px}article{padding:12px 16px}strong{margin:0}article .line:last-child{margin-top:8px;padding-top:8px}button{padding:10px 12px}h1{margin-top:20px}}
+</style>
+<main>
+<header><span>Tomograph / Evidence lab</span><span>Offline replay</span></header>
+<h1>One cent apart</h1>
+<p>Two guests start from the same 1,000 postings. A adds $7 to account 42. B subtracts $3. The parent must stay at $76.29. Change one posting to see which check catches it.</p>
+<nav aria-label="Replay scenario">
+<button aria-pressed="true">Original entries</button>
+<button aria-pressed="false">Add 1¢ to B</button>
+<button aria-pressed="false">Copy A to parent</button>
+</nav>
+<section aria-label="Account 42 balances"></section>
+<aside role="status">Checking all three ledgers…</aside>
+<details><summary>Compare full SHA-256 digests</summary><div id="hashes"></div></details>
+<footer>
+<p><b>How to read this</b> · Each digest covers every row in sequence order. The browser packs the sequence, account and signed cents as three big-endian 64-bit integers per row and checks against the fixed SQLite workload digests.</p>
+<p>This page regenerates public inputs locally. It does not connect to a cluster or authenticate a live run. The two changed scenarios are deliberate simulations.</p>
+</footer>
+</main>
+<script>
+'use strict';
+const expected=['1fb2e76a80e3fa51dc8470bb5aa5552deeef806ac49248318d6f7caeaf637cb1','dad2041024d430688dd11149eb6e07b7c4d0626bd7e77ab0c0b719c5122ed0bc','18adad90599a4b43fcbe8f4078a08c17f7342cb600a79030dd1cc1195d385a2a'];
+const labels=['Parent','Guest A','Guest B'];
+const buttons=[...document.querySelectorAll('button')], statusBox=document.querySelector('aside');
+let revision=0;
+async function ledger(change){
+  const data=new DataView(new ArrayBuffer((change===0?1000:1001)*24));
+  let balance=0;
+  for(let i=1;i<=data.byteLength/24;i++){
+    const account=i===1001?42:i*17%97;
+    const cents=i===1001?change:i*7919%10001-5000;
+    if(account===42)balance+=cents;
+    [i,account,cents].forEach((n,j)=>data.setBigInt64((i-1)*24+j*8,BigInt(n),false));
+  }
+  const bytes=await crypto.subtle.digest('SHA-256',data.buffer);
+  const hash=Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
+  return {balance,hash,change};
+}
+async function render(mode){
+  const id=++revision;
+  buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===mode)));
+  const cards=document.querySelector('section'), hashes=document.querySelector('#hashes');
+  cards.replaceChildren(); hashes.replaceChildren();
+  statusBox.textContent='Checking all three ledgers…';
+  try{
+    const rows=await Promise.all([mode===2?700:0,700,mode===1?-299:-300].map(ledger));
+    if(id!==revision)return;
+    let count=0;
+    rows.forEach(({balance,hash,change},i)=>{
+      const match=hash===expected[i];
+      if(match)count++;
+      const adjustment=change===0?'No new posting':(change>0?'+':'−')+'$'+(Math.abs(change)/100).toFixed(2)+' at row 1,001';
+      cards.insertAdjacentHTML('beforeend','<article class="'+(match?'':'bad')+'"><span class="tag">'+labels[i]+'</span><strong>$'+(balance/100).toFixed(2)+'</strong><small>'+adjustment+'</small><div class="line"><code>'+hash.slice(0,12)+'…</code><b>'+(match?'Match':'Mismatch')+'</b></div></article>');
+      hashes.insertAdjacentHTML('beforeend','<p><b>'+labels[i]+'</b><br>Expected <code>'+expected[i]+'</code><br>Computed <code>'+hash+'</code></p>');
+    });
+    statusBox.className=count===3?'':'bad';
+    statusBox.textContent=count+' of 3 match. '+(count===3?'The branches diverged and the parent stayed unchanged.':labels.filter((_,i)=>rows[i].hash!==expected[i]).join(', ')+' failed verification.');
+  }catch{
+    if(id===revision){statusBox.className='bad';statusBox.textContent='Verification unavailable. Open the saved file in a browser with Web Crypto support.'}
+  }
+}
+buttons.forEach((b,i)=>b.onclick=()=>render(i));
+render(0);
+</script>
+</html>
