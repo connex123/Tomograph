@@ -1,37 +1,31 @@
-"""Build a self-contained timeline from the pinned public held-checkpoint recording."""
+"""Build a self-contained timeline from the pinned public pooled recording."""
 import argparse
 import base64
 from hashlib import sha256
 import json
 from pathlib import Path
-import subprocess
 import sys
+from package_portable import DATA, PIN
+import verify_portable
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-sys.path.insert(0, str(ROOT))
-from infra import test_branch_grade as branch
-from check_native_ledger import seeded_cases
 
 TEMPLATE = HERE / "timeline.template.html"
 OUTPUT = ROOT / "docs/demo/timeline.html"
-RECORDING = ROOT / "docs/runs/branch-grade/held.json"
-SHA256 = "54b2adbf55c24c2ae9f0104602045fda57f4be1076689ff7f1d1f6ef708f3179"
-GRADER = ROOT / "target/debug/tomo"
+RECORDING = DATA / "recording.json"
 
 
 def package():
     raw = RECORDING.read_bytes()
-    if sha256(raw).hexdigest() != SHA256:
-        raise ValueError("Public recording changed, review it before updating SHA256")
-    if not GRADER.is_file():
-        raise ValueError("Build the grader first with cargo build --locked -p tomo")
-    bundle = json.loads(raw, object_pairs_hook=branch.live.unique)
-    summary = branch.replay(bundle, GRADER)
-    answers = [str(sum(dict(case).values())) for case in seeded_cases(summary["seed"])]
+    if sha256(raw).hexdigest() != PIN:
+        raise ValueError("Public recording changed, review it before updating PIN")
+    bundle = json.loads(raw, object_pairs_hook=verify_portable.unique)
+    summary = verify_portable.verify(bundle)
+    answers = [str(sum(dict(case).values())) for case in verify_portable.cases(summary["seed"])]
     html = TEMPLATE.read_text(encoding="utf-8")
     for marker, value in (("@@BUNDLE@@", base64.b64encode(raw).decode("ascii")),
-                          ("@@SHA256@@", SHA256),
+                          ("@@SHA256@@", PIN),
                           ("@@ANSWERS@@", json.dumps(answers, separators=(",", ":")))):
         if html.count(marker) != 1 or "<" in value:
             raise ValueError(f"Invalid timeline field {marker}")
@@ -50,7 +44,7 @@ def main():
                 parser.exit(1, "Rebuild the timeline with python3 scripts/package_timeline.py\n")
         else:
             OUTPUT.write_bytes(page)
-    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+    except (ValueError, RuntimeError, OSError) as exc:
         parser.exit(1, f"Timeline packaging failed ({exc})\n")
 
 

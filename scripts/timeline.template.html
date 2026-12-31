@@ -62,7 +62,10 @@ input[type=range]::-moz-range-thumb{width:3px;height:40px;background:white;borde
 select{max-width:100%}
 .lower{display:grid;grid-template-columns:1.4fr 1fr;gap:18px;margin:18px 0}
 .lower article{padding:23px 25px;min-width:0}
-.tag{color:var(--accent);margin-bottom:12px}
+.tag{color:var(--accent)}
+.guide{flex-wrap:wrap;margin-bottom:14px}
+#guide{background:var(--a);color:#082420;font-size:13px;border:0;padding:8px 12px}
+#guide:hover{background:#99fbe4}
 #explain{margin:10px 0 16px;min-height:45px;color:#b7c3d1}
 #stats{display:flex;gap:16px 34px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:14px}
 #compare{margin-top:15px}
@@ -131,12 +134,12 @@ Tomograph</div><div class="row"><button id="verify">Verify<span class="optional"
 <button id="next" aria-label="Next event" title="Next event"><svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><path d="M13 3h2v12h-2zM3 3l9 6-9 6z"/></svg></button>
 </div>
 <div id="counter"></div>
-<div class="track"><svg id="bars" viewBox="0 0 1264 40" preserveAspectRatio="none" aria-hidden="true"></svg><input id="seek" type="range" min="1" max="316" value="11" aria-label="Event number"></div>
+<div class="track"><svg id="bars" viewBox="0 0 1388 40" preserveAspectRatio="none" aria-hidden="true"></svg><input id="seek" type="range" min="1" max="347" value="11" aria-label="Event number"></div>
 <select id="jump" aria-label="Jump to milestone"></select>
 </div></section>
 <div class="lower">
 <article class="panel" id="event">
-<div class="tag" id="tag"></div>
+<div class="spread guide"><div class="tag" id="tag"></div><button id="guide"></button></div>
 <h2 id="headline"></h2><p id="explain"></p>
 <div id="stats"></div><div id="compare" hidden></div>
 <details><summary>Inspect event JSON</summary><pre id="raw"></pre></details>
@@ -146,22 +149,21 @@ Tomograph</div><div class="row"><button id="verify">Verify<span class="optional"
 <div id="faults">
 <button data-fault="0">Skip an inventory check <span>#011</span></button>
 <button data-fault="1">Hide the protected edit <span>#231</span></button>
-<button data-fault="2">Change a passing answer <span>#303</span></button>
+<button data-fault="2">Change a passing answer <span>#325</span></button>
 </div>
 <p id="reason" role="status">Try a change on a temporary copy. The recording stays intact.</p>
 </article>
 </div>
-<footer><span>Virtax 0.1.21 · Public recording · 144 repair + 144 control + 28 grading events</span><button class="link" id="original">Download original</button></footer>
+<footer><span>Virtax 0.1.21 · Public recording · 144 repair + 144 control + 59 grading events</span><button class="link" id="original">Download original</button></footer>
 </div>
 </main>
 <dialog id="help">
 <div class="spread"><h2>Verify locally</h2><button id="close">Close</button></div>
-<p>This viewer checks the original recording’s SHA-256 and three specific rules. The embedded digest detects changes to the data only if you trust the viewer. The graph summarizes the original outcomes. The strip follows journal order. Short marks show intents, medium marks show receipts and tall marks show observations. The tallest marks flag milestones. Each writer has its own clock.</p>
+<p>This viewer checks the original recording’s SHA-256 and recovery, inspection and grading consistency. The embedded digest detects changes to the data only if you trust the viewer. The graph summarizes the original outcomes. The strip follows journal order. Short marks show intents, medium marks show receipts and tall marks show observations. The tallest marks flag milestones. Each writer has its own clock.</p>
 <code id="hash"></code>
-<p>For the full public verifier, build Tomograph in a trusted checkout. Save the exported JSON there as <code>run.json</code>.</p>
-<pre>cargo build --locked -p tomo
-python3 infra/test_branch_grade.py --grader target/debug/tomo --replay run.json</pre>
-<p>The original should pass. Each simulation should fail. Private challenges and host network observations are outside this public replay. The later 347-event disconnected trials are separate experiments.</p>
+<p>In a trusted checkout, save the exported JSON as <code>run.json</code>.</p>
+<pre>python3 -I -S scripts/verify_portable.py run.json</pre>
+<p>The original should pass. Each simulation should fail. Private challenges and host network observations are outside this public replay.</p>
 </dialog>
 <script id="recording" type="application/octet-stream">@@BUNDLE@@</script>
 <script>
@@ -169,7 +171,7 @@ python3 infra/test_branch_grade.py --grader target/debug/tomo --replay run.json<
 const $=id=>document.getElementById(id), put=(id,value)=>$(id).textContent=value;
 const pin="@@SHA256@@", answers=@@ANSWERS@@;
 const names=['Repair run','Protected edit','Grading'], colors=['var(--a)','var(--b)','var(--c)'];
-const edits=[11,231,303], pad=n=>String(n).padStart(3,'0');
+const edits=[11,231,325], pad=n=>String(n).padStart(3,'0');
 let bytes, bundle, events, cursor=11, fault=-1, timer, failure;
 const nodes=[];
 function node(n,x,y,label,below=false,sub=''){
@@ -203,14 +205,14 @@ function graph(){
     node(start+87,730,y,'Scan 2',!!start);
     node(start+144,861,y,start?'Rejected':'Admitted',!!start,start?'Test changed':'Files match');
   }
-  node(296,965,127,'Original',false,'1 / 9');
-  node(303,1040,127,'Repair',false,'9 / 9');
+  node(299,965,127,'Original',false,'1 / 9');
+  node(306,1040,127,'Repair',false,'9 / 9');
   const stops=[[1,'Start'],[11,'Recover checkpoint'],[49,'Compare forks'],[87,'Verify files'],
-               [155,'Recover control'],[231,'Reject protected edit'],[296,'Grade original'],[303,'Grade repair'],[316,'Final inventory']];
+               [155,'Recover control'],[231,'Reject protected edit'],[299,'Grade original'],[306,'Grade repair'],[325,'Reverse · repair'],[332,'Reverse · original'],[347,'Final inventory']];
   $('jump').add(new Option('Jump to event…',''));
   for(const [n,title] of stops){
     $('jump').add(new Option('#'+pad(n)+'  '+title,n));
-    if([11,49,87,231,296,303].includes(n)){
+    if([11,49,87,231,299,306].includes(n)){
       const b=document.createElement('button');
       b.textContent=title;b.dataset.jump=n;b.style.setProperty('--color',colors[n>288?2:n>144?1:0]);
       b.onclick=()=>go(n);$('mobile').append(b);
@@ -228,7 +230,12 @@ function check(b){
   if(capture.inventory_reads!==2)return 'Recovery requires two inventory reads. The edited receipt reports '+capture.inventory_reads+'.';
   const first=b.negative[73].details.files.right.test, second=b.negative[86].details.files.right.test;
   if(first!==second)return 'The two inspectors disagree. The first saw 50404 in the test and the edited second scan claims 50403.';
-  const result=b.grade[14].details;
+  const result=b.grade[36].details;
+  for(const [first,second] of [[10,43],[17,36]]){
+    const a=b.grade[first].details, z=b.grade[second].details;
+    const changed=a.answers.findIndex((v,i)=>v!==z.answers[i]);
+    if(changed>=0)return 'Case '+(changed+1)+' changed from '+a.answers[changed]+' to '+z.answers[changed]+' when the order was reversed. Both runs must agree.';
+  }
   if(score(result)!==answers.length)return 'Case 1 expected '+answers[0]+', received '+result.answers[0]+'. The recorded passing verdict no longer matches.';
   return '';
 }
@@ -236,10 +243,10 @@ function load(mode){
   bundle=JSON.parse(new TextDecoder().decode(bytes));
   if(mode===0)bundle.positive[10].details.inventory_reads=1;
   if(mode===1)bundle.negative[86].details.files.right.test='assert retry_total == 50403\n';
-  if(mode===2)bundle.grade[14].details.answers[0]='50404';
+  if(mode===2)bundle.grade[36].details.answers[0]='50404';
   events=[...bundle.positive,...bundle.negative,...bundle.grade];
   failure=check(bundle);
-  if(events.length!==316 || Boolean(failure)!==(mode>=0))throw Error('Unexpected recording');
+  if(events.length!==347 || Boolean(failure)!==(mode>=0))throw Error('Unexpected recording');
   fault=mode;
   $('state').classList.toggle('bad',!!failure);
   put('state',failure?'Simulation rejected':'Recording verified');
@@ -271,11 +278,12 @@ function describe(row,arm,i){
   if(row.action==='grade_trial'){
     if(fault>=0)return ['Recorded grade · simulation rejected','This table compares the current copy with the seeded answers. The edited recording cannot establish a valid grade.',[['Rejected event','#'+pad(edits[fault])]]];
     const repaired=d.side==='right';
+    if(d.round===2)return ['Same scores in reverse order','Two fresh VMs ran the repair first and the original second. All 18 answers match the first pair. The table shows this second pair.',[['Candidate',repaired?'Repair':'Original'],['Cases passed',score(d)+' / '+answers.length],['Round','2 / 2']]];
     return [repaired?'Repair passes every case':'Original double-counts retries',repaired?'The repair deduplicates repeated keys. It passes the original case and all eight retry cases.':'The original adds every posting, including retries. Only the baseline case passes.',
-      [['Cases passed',score(d)+' / '+answers.length],['Reward',bundle.summary.decisions[d.side].reward],['Seed',d.seed]]];
+      [['Cases passed',score(d)+' / '+answers.length],['Round',d.round+' / 2'],['Order',d.round===1?'Original first':'Repair first']]];
   }
-  if(row.action==='final_inventory' && arm!==2)return [arm?'Protected edit rejected':'Repair admitted for grading',arm?'The protected test changed. No grading VM ran this candidate. The control run finished with empty inventory.':'Both inspectors agreed on the repair and the protected test stayed intact. The run finished with empty inventory.',[['Empty reads',d.empty_reads],['Grading',arm?'Skipped':'Allowed']]];
-  if(row.action==='final_inventory')return ['Inventory cleared','The operator checked the lab twice after teardown. No machines, disks, snapshots or networks remained.',[['Empty reads',d.empty_reads],['Resources',0]]];
+  if(row.action==='final_inventory' && arm!==2)return [arm?'Protected edit rejected':'Repair admitted for grading',arm?'The protected test changed. No grading VM ran this candidate. The control run finished with empty workload inventory.':'Both inspectors agreed on the repair and the protected test stayed intact. The run finished with empty workload inventory.',[['Empty reads',d.empty_reads],['Grading',arm?'Skipped':'Allowed']]];
+  if(row.action==='final_inventory')return ['Inventory cleared','Two inventory reads found no remaining workload resources. The two prepared source disks were tracked separately.',[['Empty reads',d.empty_reads],['Resources',0]]];
   const title=row.action.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
   const message={intent:'The writer recorded the operation before dispatch.',receipt:'The provider returned a receipt for the recorded operation.',observed:'The operator recorded this state in the journal.'}[row.stage];
   const fields=Object.entries(d).filter(([k,v])=>typeof v!=='object'&&String(v).length<20).slice(0,3);
@@ -285,6 +293,22 @@ function compare(row,arm){
   const box=$('compare');
   box.replaceChildren();
   box.hidden=!['grade_trial','file_check'].includes(row.action);
+  if(arm!==2 && cursor-arm*144===49){
+    box.hidden=false;
+    const rows=arm?bundle.negative:bundle.positive;
+    const table=document.createElement('table');
+    table.setAttribute('aria-label','Totals after the write to A');
+    const head=table.createTHead().insertRow(), values=table.createTBody().insertRow();
+    ['Parent','A','B','Late restore'].forEach((label,i)=>{
+      const th=document.createElement('th');
+      th.scope='col';th.textContent=label;head.append(th);
+      const cell=values.insertCell();
+      cell.textContent=rows[47+i].details.response.sum.toLocaleString('en-US');
+      if(i===1)cell.className='match';
+    });
+    box.append(table);
+    return;
+  }
   if(box.hidden)return;
   if(row.action==='file_check'){
     const files=row.details.files;
@@ -308,7 +332,7 @@ function compare(row,arm){
     const tr=body.insertRow();
     tr.insertCell().textContent=i+1;
     tr.insertCell().textContent=v;
-    for(const event of [7,14]){
+    for(const event of (row.details.round===1?[10,17]:[43,36])){
       const cell=tr.insertCell(),value=bundle.grade[event].details.answers[i];
       cell.textContent=(value===v?'✓ ':'× ')+value;
       cell.className=value===v?'match':'bad';
@@ -316,7 +340,12 @@ function compare(row,arm){
   });
   box.append(table);
 }
+const tour=[[11,'Recover'],[49,'Compare forks'],[87,'Inspect files'],[231,'Check the test'],[306,'Grade repair'],[325,'Reverse order']];
 function draw(){
+  const next=tour.findIndex(([n])=>n>cursor);
+  $('guide').hidden=fault>=0;
+  put('guide',next<0?'Restart tour ↺':(next+1)+' / '+tour.length+' · '+tour[next][1]+' →');
+  $('guide').onclick=()=>go(tour[Math.max(next,0)][0]);
   const arm=Math.floor((cursor-1)/144), local=cursor-arm*144, row=events[cursor-1];
   const [title,body,stats]=describe(row,arm,local);
   $('event').classList.toggle('bad',cursor===edits[fault]);
@@ -328,14 +357,15 @@ function draw(){
     const item=document.createElement('div'),key=document.createElement('small'),v=document.createElement('b');
     key.textContent=label.replaceAll('_',' ');v.textContent=value;item.append(key,v);return item;
   }));
-  $('counter').innerHTML=pad(cursor)+'<span> / 316</span>';
+  $('counter').innerHTML=pad(cursor)+'<span> / 347</span>';
   $('seek').value=cursor;
-  $('seek').setAttribute('aria-valuetext',cursor+' of 316, '+title);
-  $('prev').disabled=cursor===1;$('next').disabled=cursor===316;
+  $('seek').setAttribute('aria-valuetext',cursor+' of 347, '+title);
+  $('prev').disabled=cursor===1;$('next').disabled=cursor===347;
   for(const container of [$('nodes'),$('mobile')]){
     const list=[...container.children];
     const active=list.filter(b=>Math.floor((Number(b.dataset.jump)-1)/144)===arm);
-    const selected=active.filter(b=>Number(b.dataset.jump)<=cursor).pop()||active[0];
+    const position=cursor>=332?299:cursor>=325?306:cursor;
+    const selected=active.filter(b=>Number(b.dataset.jump)<=position).pop()||active[0];
     list.forEach(b=>b.classList.toggle('active',b===selected));
   }
 }
@@ -345,14 +375,14 @@ function stop(){
 }
 function go(n){stop();cursor=n;draw()}
 function tick(){
-  if(cursor===316){stop();return}
+  if(cursor===347){stop();return}
   cursor++;draw();
-  if(cursor===edits[fault]||cursor===316){stop();return}
-  timer=setTimeout(tick,[9,10,11,49,87,155,231,296,303].includes(cursor)?1650:75);
+  if(cursor===edits[fault]||cursor===347){stop();return}
+  timer=setTimeout(tick,[9,10,11,49,87,155,231,299,306,325,332].includes(cursor)?1650:75);
 }
 function download(original){
   const a=document.createElement('a'),modified=!original&&fault>=0;
-  a.download=modified?'edited-'+pad(edits[fault])+'.json':'held.json';
+  a.download=modified?'edited-'+pad(edits[fault])+'.json':'recording.json';
   a.href=URL.createObjectURL(new Blob([modified?JSON.stringify(bundle):bytes],{type:'application/json'}));
   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);
 }
@@ -368,7 +398,7 @@ async function start(){
   $('prev').onclick=()=>go(cursor-1);$('next').onclick=()=>go(cursor+1);
   $('play').onclick=()=>{
     if(timer){stop();return}
-    if(cursor===316||cursor===edits[fault])cursor=0;
+    if(cursor===347||cursor===edits[fault])cursor=0;
     $('symbol').setAttribute('d','M4 2h4v14H4zM11 2h4v14h-4z');$('play').title='Pause timeline';$('play').setAttribute('aria-label','Pause timeline');tick();
   };
   document.querySelectorAll('[data-fault]').forEach((b,i)=>b.onclick=()=>{load(i);go(edits[i]);if(innerWidth<=880)$('event').scrollIntoView({block:'start'})});

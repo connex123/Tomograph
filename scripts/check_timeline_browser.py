@@ -1,7 +1,6 @@
 """Check the offline timeline against the repository verifier in Chromium."""
 from copy import deepcopy
 import json
-from pathlib import Path
 import shutil
 
 from playwright.sync_api import expect, sync_playwright
@@ -21,6 +20,11 @@ def download(page, selector):
 def exercise(browser, width):
     page, errors = open_page(browser, PAGE.read_text(), width)
     expect(page.locator("#state")).to_have_text("Recording verified")
+    expect(page.locator("#seek")).to_have_value("11")
+    for step in (49, 87, 231, 306, 325, 11):
+        page.locator("#guide").click()
+        expect(page.locator("#seek")).to_have_value(str(step))
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (width, step)
     page.locator("#verify").click()
     expect(page.locator("dialog")).to_be_visible()
     page.keyboard.press("Escape")
@@ -30,14 +34,17 @@ def exercise(browser, width):
     page.locator("#play").click()
     expect(page.locator("#play")).to_have_attribute("aria-label", "Pause timeline")
     page.locator("#play").click()
-    page.locator("#jump").select_option("303")
-    expect(page.locator("#stats")).to_contain_text("9 / 9")
-    expect(page.locator("#compare td.match")).to_have_count(10)
-    expect(page.locator("#compare td.bad")).to_have_count(8)
-    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    for event, score in ((299, 1), (306, 9), (325, 9), (332, 1)):
+        page.locator("#jump").select_option(str(event))
+        expect(page.locator("#seek")).to_have_value(str(event))
+        expect(page.locator("#stats")).to_contain_text(f"{score} / 9")
+        expect(page.locator("#compare td.match")).to_have_count(10)
+        expect(page.locator("#compare td.bad")).to_have_count(8)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (width, event)
     page.locator("#jump").select_option("87")
     expect(page.locator("#compare code").last).to_contain_text("sum(dict(entries).values())")
     page.locator("#seek").press("End")
+    expect(page.locator("#seek")).to_have_value("347")
     expect(page.locator("#next")).to_be_disabled()
     page.locator("#seek").press("Home")
     expect(page.locator("#prev")).to_be_disabled()
@@ -46,7 +53,7 @@ def exercise(browser, width):
     page.locator("summary").click()
     original = json.loads(RECORDING.read_bytes())
     rows = original["positive"] + original["negative"] + original["grade"]
-    viewed = page.evaluate("""() => Array.from({length:316},(_,i)=>{
+    viewed = page.evaluate("""() => Array.from({length:347},(_,i)=>{
         const input=document.querySelector('#seek');
         input.value=i+1;
         input.dispatchEvent(new Event('input'));
@@ -60,7 +67,7 @@ def exercise(browser, width):
           return labels.every((a,i)=>labels.slice(i+1).every(b=>
             a.bottom<b.top || b.bottom<a.top || a.right<b.left || b.right<a.left));
         }""")
-    for index, event in enumerate((11, 231, 303)):
+    for index, event in enumerate((11, 231, 325)):
         page.locator(f'[data-fault="{index}"]').click()
         expect(page.locator("#state")).to_have_text("Simulation rejected")
         expect(page.locator("#reason")).to_contain_text(f"#{event:03}")
@@ -70,11 +77,14 @@ def exercise(browser, width):
         elif index == 1:
             expected["negative"][86]["details"]["files"]["right"]["test"] = "assert retry_total == 50403\n"
         else:
-            expected["grade"][14]["details"]["answers"][0] = "50404"
+            expected["grade"][36]["details"]["answers"][0] = "50404"
+            expect(page.locator("#compare td.bad")).to_have_count(9)
+            page.locator("#jump").select_option("306")
+            expect(page.locator("#compare td.bad")).to_have_count(8)
         changed = download(page, "#save")
         assert json.loads(changed.read_bytes()) == expected
         rejected = replay(changed)
-        assert rejected.returncode == 1 and "Branch verification failed" in rejected.stderr
+        assert rejected.returncode == 1 and "Public pool verification failed" in rejected.stderr
         assert download(page, "#original").read_bytes() == RECORDING.read_bytes()
     page.locator("#reset").click()
     expect(page.locator("#state")).to_have_text("Recording verified")
@@ -97,7 +107,7 @@ def main():
         expect(page.locator("#save")).to_be_disabled()
         assert not errors, errors
         browser.close()
-    print("All 316 events, three exported faults, original replay and corrupt input checked.")
+    print("All 347 events, guided tour, both grading orders, three exported faults, original replay and corrupt input checked.")
 
 
 if __name__ == "__main__":

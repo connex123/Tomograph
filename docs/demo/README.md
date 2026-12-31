@@ -2,33 +2,34 @@
 
 ## Checkpoint replay
 
-[Download timeline.html](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/timeline.html) · [Original recording](../runs/branch-grade/held.json) · [Experiment notes](../runs/branch-grade/held.md#two-lost-replies-in-one-grading-run)
+[Download timeline.html](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/timeline.html) · [Original recording](../runs/proof/portable/recording.json) · [Experiment notes](../runs/proof/pooled.md#public-trial-and-offline-replay)
 
-Save the HTML file and open it locally in a browser with JavaScript and Web Crypto. The file contains the complete public recording. No server, cloud account or network connection is required.
+Save the HTML file and open it locally in a browser with JavaScript and Web Crypto. The file contains the complete public recording. No server, cloud account or network connection is required. If browser policy blocks local files, serve this directory on loopback with `python3 -m http.server 8000 --bind 127.0.0.1` and visit `http://127.0.0.1:8000/timeline.html`.
 
 ![Checkpoint replay with recovered capture, two fork paths and three editable faults](timeline.png)
 
 ### A one-minute walkthrough
 
+Follow the green button above each event to move through six stops.
+
 1. At **011**, step back to see the capture intent, then forward to see how the replacement writer confirmed the existing checkpoint after two inventory reads.
 2. Jump to **Compare forks** at **049**. A advanced to 50,404. Step forward to see B and the late restore still at 50,403.
 3. Jump to **Verify files** at **087**. Compare the original sum with the repair that deduplicates keys. At **231**, the second run shows a protected test changed to expect 50,404. That edit never reached grading.
-4. At **303**, compare the nine cases. Select **Change a passing answer**. The first answer now disagrees with the seeded result. Export the edited JSON, then reset to restore the recording.
+4. At **306**, compare the nine cases. At **325**, two more VMs reproduce every answer in reverse execution order. Select **Change a passing answer**. The first answer now disagrees with the seeded result. Export the edited JSON, then reset to restore the recording.
 
-The diagram summarizes the original outcomes. The event strip orders 144 repair events, 144 protected-edit events and 28 grading events. Its numbers span all three journals. The inspector also shows the local event number, which restarts in each journal. Playback uses presentation speed. The two runs are drawn side by side for comparison and do not share a wall clock.
+The diagram summarizes the original outcomes. The event strip orders 144 repair events, 144 protected-edit events and 59 grading events. Its numbers span all three journals. The inspector also shows the local event number, which restarts in each journal. Playback uses presentation speed. The two runs are drawn side by side for comparison and do not share a wall clock.
 
 ### Verify the edits
 
-The viewer checks the embedded recording against a pinned digest and tests three specific rules on a temporary copy. The digest can detect a changed recording only when you trust the viewer. Each fault changes one field. The original file stays available from **Download original**. **Export edit** saves the modified copy.
+The viewer checks the embedded recording against a pinned digest and checks recovery, inspection and grading consistency on a temporary copy. The digest can detect a changed recording only when you trust the viewer. Each fault changes one field. The original file stays available from **Download original**. **Export edit** saves the modified copy.
 
 From a trusted repository checkout, save the exported file as `run.json` and run
 
 ```sh
-cargo build --locked -p tomo
-python3 infra/test_branch_grade.py --grader target/debug/tomo --replay run.json
+python3 -I -S scripts/verify_portable.py run.json
 ```
 
-The original returns the recorded summary. Each of the three edits should exit with status 1 without publishing a summary. The public verifier checks recorded consistency. Private challenge inputs and host network observations are outside its scope. The [347-event disconnected trials](../runs/proof/pooled.md) were separate runs with private evidence.
+The original returns the recorded summary. Each of the three edits should exit with status 1 without publishing a summary. The public verifier checks recorded consistency. Private challenge inputs and host network observations are outside its scope. The [verifier ZIP](../runs/proof/portable/) embeds this same recording. To check an export without cloning, extract the ZIP into an empty directory and run `python3 -I -S verify_portable.py run.json` there. The earlier [316-event viewer](https://github.com/connex123/Tomograph/tree/4a7d363730c3bc75b08a1d8e5ed4cb97a9464308/docs/demo) covers a separate experiment.
 
 To reproduce the page, run `python3 scripts/package_timeline.py`. Add `--check` to compare the generated page byte for byte. With Playwright and Chromium installed, `python3 scripts/check_timeline_browser.py` checks the event data, downloads and command-line verdicts at four screen widths. It also tests that changing the embedded recording blocks replay.
 

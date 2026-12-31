@@ -2,13 +2,13 @@
 
 Tomograph records what changes when you fork a running Virtax machine. Follow a retry bug from memory through two independent disk inspections to a clean grading VM.
 
-**[Download the 347-event replay ZIP](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/proof/portable/tomograph.zip)** · [Checksum](docs/runs/proof/portable/tomograph.zip.sha256) · [Follow the evidence](docs/runs/proof/portable/)
+**[Take the one-minute guided replay](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/timeline.html)** · [Preview and verification](docs/demo/#checkpoint-replay)
 
-Run `python3 -I -S tomograph.zip` with Python 3.10+ to verify a recorded Virtax trial offline. See the original score **1/9**, the repair score **9/9** and the protected-test edit rejected. The verifier then changes three parts of the recording in memory and checks that each change gets caught.
+Save the page as `timeline.html` and open it locally. Start with **Compare forks** and follow the green buttons to see why only one fork changed, which patch reached grading and what happened when four fresh VMs tested both execution orders. Select **Change a passing answer** and export the rejected edit.
 
-**[Replay two lost checkpoint replies](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/timeline.html)** · [Preview and verification](docs/demo/#checkpoint-replay)
+**[Download the matching verifier ZIP](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/proof/portable/tomograph.zip)** · [Checksum](docs/runs/proof/portable/tomograph.zip.sha256) · [Follow the evidence](docs/runs/proof/portable/)
 
-Save the page as `timeline.html` and open it locally. Jump to **Grade repair** to compare every answer, then select **Change a passing answer**. Export the edit and see whether the command-line verifier accepts it.
+Run `python3 -I -S tomograph.zip` with Python 3.10+ to verify the same 347 events offline. The original scored **1/9**, the repair scored **9/9** and the protected-test edit was rejected. [Check your exported edit](docs/demo/#verify-the-edits) with the standalone verifier.
 
 **[Download the offline evidence lab](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/lab.html)** · [Walkthrough and verification](docs/demo/#offline-evidence-lab)
 
