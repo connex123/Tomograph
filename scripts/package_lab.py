@@ -1,10 +1,11 @@
-"""Bundle three verified Tomograph recordings into one portable HTML file."""
+"""Bundle three Tomograph recordings and a local SQLite replay into one portable HTML file."""
 import argparse
 import base64
 from hashlib import sha256
 import json
 from pathlib import Path
 
+import e1_prefix
 import inspection_challenge
 import package_handoff
 import package_repairs
@@ -14,6 +15,23 @@ ROOT = HERE.parent
 TEMPLATE = HERE / "lab.template.html"
 OUTPUT = ROOT / "docs/demo/lab.html"
 MANIFEST = OUTPUT.with_suffix(".manifest.json")
+LEDGER = ROOT / "docs/runs/siblings/ledger.html"
+LEDGER_SHA256 = "630fa75375481e52d0a53b747b9246da72beddaded3f655efc2265a20631b4e9"
+
+
+def ledger_page():
+    # This standalone viewer is hand-written. Check both the reviewed source
+    # and the expected results of a fresh SQLite run before bundling it.
+    raw = LEDGER.read_bytes()
+    if sha256(raw).hexdigest() != LEDGER_SHA256:
+        raise ValueError("Ledger viewer changed, review it before updating LEDGER_SHA256")
+    run = e1_prefix.run(1000)
+    branches = run["branches_sha256"]["replay"]
+    expected = [run["prefix_sha256"], branches["A"], branches["B"]]
+    line = "const expected=[" + ",".join(f"'{digest}'" for digest in expected) + "];"
+    if line.encode() not in raw.splitlines():
+        raise ValueError("Ledger viewer disagrees with SQLite replay")
+    return raw
 
 
 def package():
@@ -22,6 +40,7 @@ def package():
         "inspection": (inspection_challenge.recovery.ROOT / "inspect.html",
                        inspection_challenge.page().encode("utf-8")),
         "handoff": (package_handoff.OUTPUT, package_handoff.package()),
+        "ledger": (LEDGER, ledger_page()),
     }
     records, payload = {}, {}
     for key, (path, page) in pages.items():

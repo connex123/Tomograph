@@ -26,20 +26,27 @@ b{font:13px monospace;color:#8ad9c5;margin-right:9px}
 #error,noscript{margin:2rem auto;max-width:40em;padding:1rem;color:#962d1c}
 main{flex:1;min-height:0}
 iframe{display:block;width:100%;height:100%;border:0}
-@media(max-width:850px){#state{display:none}#state+#manifest{margin-left:auto}.bar{gap:3px}button{padding:10px 8px}}
-@media(max-width:620px){.bar{width:98%;gap:0;justify-content:space-around}button,#manifest{font-size:12px;padding:8px 5px}b,.extra{display:none}#tip{font-size:12px;padding:7px 3%}#state+#manifest{margin-left:0}}
+@media(max-width:960px){#state{display:none}#state+#manifest{margin-left:auto}.bar{gap:3px}button{padding:10px 8px}}
+@media(max-width:680px){.bar{width:98%;gap:0;justify-content:space-around}button,#manifest{font-size:12px;padding:8px 5px}b,.extra{display:none}#tip{font-size:12px;padding:7px 3%}#state+#manifest{margin-left:0}}
+@media(max-width:480px){
+  .bar{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;width:96%}
+  button{padding:11px 0}
+  #state{display:block;grid-column:1/4;margin-left:5px;font-size:11px}
+  #state+#manifest{padding:5px 1px;white-space:nowrap;font-size:11px}
+}
 </style>
 </head>
 <body>
-<nav aria-label="Recorded experiments"><div class="bar">
+<nav aria-label="Evidence experiments"><div class="bar">
 <button disabled data-lab="repairs"><b>01</b>Repairs</button>
 <button disabled data-lab="inspection"><b>02</b>Inspection</button>
 <button disabled data-lab="handoff"><b>03</b>Handoff</button>
+<button disabled data-lab="ledger"><b>04</b>Ledger</button>
 <span id="state" role="status">Verifying pages…</span>
 <button disabled id="manifest" aria-label="Download SHA-256 manifest">↓ Manifest<span class="extra"> JSON</span></button>
 </div></nav>
 <p id="tip" aria-live="polite" hidden></p>
-<noscript>Enable JavaScript to verify and explore the three recordings.</noscript>
+<noscript>Enable JavaScript to verify and explore the four experiments.</noscript>
 <p id="error" role="alert" hidden></p>
 <main></main>
 <script type="application/json" id="inventory">__INVENTORY__</script>
@@ -52,7 +59,8 @@ const controls = [...document.querySelectorAll("[data-lab]")];
 const tips = {
   repairs: "Turn on Reader fix. Watch the east balance change from 400¢ to 700¢, then inspect the SQL.",
   inspection: "Both inspectors agree on Writer only. Select Full repair to see why grading can proceed.",
-  handoff: "Select Duplicate wake to challenge the recorded trace. Find the call that breaks the ownership rule."
+  handoff: "Select Duplicate wake to challenge the recorded trace. Find the call that breaks the ownership rule.",
+  ledger: "Select Add 1¢ to B. Compare all three digests to see which ledger changed."
 };
 async function digest(bytes) {
   const hash = await crypto.subtle.digest("SHA-256", bytes);
@@ -64,7 +72,7 @@ function activate(key) {
     get(control.dataset.lab).hidden = !selected;
     control.setAttribute("aria-pressed", String(selected));
   }
-  get("tip").textContent = tips[key];
+  get("tip").textContent = (key === "ledger" ? "Local replay" : "Recorded run") + " · " + tips[key];
   get("tip").hidden = false;
 }
 async function start() {
@@ -73,7 +81,9 @@ async function start() {
   const {schema, pages} = JSON.parse(inventory);
   const payload = JSON.parse(get("payload").textContent);
   if (schema !== "tomo.lab.v1" || Object.keys(payload).length !== controls.length ||
-      Object.keys(pages).length !== controls.length) throw Error("Unexpected page list.");
+      Object.keys(pages).length !== controls.length ||
+      new Set(controls.map(c => c.dataset.lab)).size !== controls.length ||
+      controls.some(({dataset: {lab}}) => !Object.hasOwn(pages, lab) || !Object.hasOwn(payload, lab))) throw Error("Unexpected page list.");
   // Verify the entire set before mounting any executable document.
   const sources = await Promise.all(controls.map(async control => {
     const key = control.dataset.lab;
@@ -93,7 +103,7 @@ async function start() {
     control.disabled = false;
   });
   activate("repairs");
-  get("state").textContent = "3/3 page hashes matched";
+  get("state").textContent = `${controls.length}/${controls.length} page hashes matched`;
   get("manifest").disabled = false;
   get("manifest").onclick = () => {
     const link = document.createElement("a");

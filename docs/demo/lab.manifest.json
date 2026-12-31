@@ -15,6 +15,11 @@
       "path": "docs/runs/siblings/identity/handoff.html",
       "bytes": 43640,
       "sha256": "05e478cf9454874a2a9abfa900c730db85a5dc86229a369f9380c735986eff31"
+    },
+    "ledger": {
+      "path": "docs/runs/siblings/ledger.html",
+      "bytes": 6067,
+      "sha256": "630fa75375481e52d0a53b747b9246da72beddaded3f655efc2265a20631b4e9"
     }
   }
 }

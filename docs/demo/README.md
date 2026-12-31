@@ -2,21 +2,34 @@
 
 ## Offline evidence lab
 
-[Download lab.html](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/lab.html) and open the saved file in a browser with JavaScript and Web Crypto enabled. If the browser shows source text, use **Save link as** on the download link. The lab works offline. Each experiment uses a separate recording. Your choices persist as you switch experiments and reset when you reload.
+[Download lab.html](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/lab.html) and open the saved file in a browser with JavaScript and Web Crypto enabled. If the browser shows source text, use **Save link as** on the download link. The lab works offline. **Repairs**, **Inspection** and **Handoff** each use a separate Virtax recording. **Ledger** regenerates the public workload on your device. Your choices persist as you switch tabs and reset when you reload.
 
-![The three experiments with a wrong-ledger balance selected](lab.png)
+![Repairs showing a balance from the wrong ledger](lab.png)
 
 | Experiment | Try this | What to look for |
 | --- | --- | --- |
 | [Repairs](../runs/multifile/) | Turn on **Reader fix** while **Writer fix** is on. | The east balance changes from 400¢ to 700¢ as the query excludes a west debit. |
 | [Inspection](../runs/multifile/twice/) | Compare **Writer only** with **Full repair** while **Both** scans are selected. | Both scans agree in either case. Only the approved file pair permits grading. |
 | [Handoff](../runs/siblings/identity/) | Select **Duplicate wake** and inspect the rejected event. | The delayed owner attempts another wake after ownership has changed. |
+| [Ledger · One cent apart](../runs/siblings/#one-cent-apart) | Select **Add 1¢ to B**, then **Copy A to parent**. | The first edit changes only B’s digest. The second changes only the parent’s. **Original entries** restores all three matches. |
 
-The browser checks the [manifest](lab.manifest.json) and the length and SHA-256 of every embedded HTML page before opening any of them. **Manifest JSON** exports the same file for comparison. The checks catch changed bytes. They cannot authenticate a replacement verifier or prove what happened on the original host. The individual experiment links above include independent replay instructions. Browser challenges never start a VM.
+### Verify the ledger locally
 
-From a trusted checkout, run `python3 scripts/package_lab.py --check` to regenerate the three pages in memory, compare them with the standalone copies, and check the complete bundle and manifest byte for byte. Run `python3 scripts/package_lab.py` to publish local changes after rebuilding any stale standalone pages. The bundle has no build timestamp or machine-specific paths.
+In **Ledger**, open **Compare full SHA-256 digests**. Each digest covers every posting in sequence order, even though the cards display balances for account 42. With **Original entries** selected, compare the browser’s results with a fresh SQLite calculation. From the repository root, run
 
-With Playwright and Chromium installed, run `python3 scripts/check_lab_browser.py` to exercise the controls, preserve state across switches, compare the manifest download, and reject altered inputs. The browser test serves local bytes in an offline secure context. If local file navigation is disabled, serve the demo directory with `python3 -m http.server 8000 --bind 127.0.0.1 --directory docs/demo` and open [the local lab](http://127.0.0.1:8000/lab.html).
+```sh
+python3 scripts/e1_prefix.py --rows 1000
+```
+
+The parent digest should equal `prefix_sha256`. The A and B digests should each match both the replay and backup values in `branches_sha256`. The edits are simulations. This check establishes agreement on the ledger contents. The private VM recordings and worker placement checks are outside its scope.
+
+### Verify the bundle
+
+The browser checks the [manifest](lab.manifest.json) and the length and SHA-256 of every embedded HTML page before opening any of them. The manifest download exports the same file for comparison. The checks catch changed bytes. They cannot authenticate a replacement verifier or prove what happened on the original host. The individual experiment links above include independent replay instructions. Browser challenges never start a VM.
+
+From a trusted checkout, run `python3 scripts/package_lab.py --check` to check all four embedded pages against their standalone copies and verify the bundle and manifest byte for byte. Run `python3 scripts/package_lab.py` to publish local changes after rebuilding any stale standalone pages. The bundle has no build timestamp or machine-specific paths.
+
+With Playwright and Chromium installed, run `python3 scripts/check_lab_browser.py` to exercise the controls, compare ledger digests with SQLite, check state across tab switches, verify the manifest download and reject altered inputs. The browser test serves local bytes in an offline secure context. If local file navigation is disabled, serve the demo directory with `python3 -m http.server 8000 --bind 127.0.0.1 --directory docs/demo` and open [the local lab](http://127.0.0.1:8000/lab.html).
 
 ## Two interrupted inspections
 

@@ -1,4 +1,4 @@
-"""Keep the offline lab and its manifest in lockstep with the three reviewed pages."""
+"""Keep the offline lab and its manifest in lockstep with the four reviewed pages."""
 from base64 import b64decode
 from hashlib import sha256
 from html.parser import HTMLParser
@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PAGES = {
     "repairs": "docs/runs/multifile/repairs.html",
     "inspection": "docs/runs/multifile/twice/inspect.html",
+    "ledger": "docs/runs/siblings/ledger.html",
     "handoff": "docs/runs/siblings/identity/handoff.html",
 }
 
@@ -71,6 +72,19 @@ class LabReview(unittest.TestCase):
                 self.assertEqual(b64decode(payload[name], validate=True), raw)
                 pages[name] = dict(path=path, bytes=len(raw), sha256=sha256(raw).hexdigest())
         self.assertEqual(json.loads(self.manifest), dict(schema="tomo.lab.v1", pages=pages))
+
+    def test_changed_ledger_requires_review(self):
+        with TemporaryDirectory() as tmp:
+            changed = Path(tmp) / "ledger.html"
+            changed.write_bytes(lab.LEDGER.read_bytes() + b" ")
+            with patch.object(lab, "LEDGER", changed), self.assertRaisesRegex(ValueError, "viewer changed"):
+                lab.ledger_page()
+
+    def test_rejects_stale_ledger_results(self):
+        run = lab.e1_prefix.run(1000)
+        run["branches_sha256"]["replay"]["B"] = "0" * 64
+        with patch.object(lab.e1_prefix, "run", return_value=run), self.assertRaisesRegex(ValueError, "SQLite"):
+            lab.ledger_page()
 
     def test_check_rejects_either_stale_file_without_writing(self):
         with TemporaryDirectory() as tmp, patch.object(lab, "OUTPUT", Path(tmp)/"lab.html"), \

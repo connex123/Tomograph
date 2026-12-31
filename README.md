@@ -4,7 +4,7 @@ Tomograph records what changes when you fork a running Virtax machine. Follow a 
 
 **[Download the offline evidence lab](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/lab.html)** · [Walkthrough and verification](docs/demo/#offline-evidence-lab)
 
-Save the file as `lab.html` and open it in a browser. Compare two tied repairs, challenge the inspectors, then try waking a VM twice. The three experiments use separate Virtax recordings and keep your selections as you switch. No server or cloud account is needed.
+Save the file as `lab.html` and open it in a browser. Three Virtax recordings let you compare tied repairs, challenge the inspectors and try waking a VM twice. In the fourth tab, **Ledger**, your browser regenerates the postings locally. Select **Add 1¢ to B** to see which digest changes. The lab keeps your selections as you switch tabs and works without a server or cloud account.
 
 **Why did two different patches score 6/8?** [Save the offline comparison](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/multifile/repairs.html) and open the HTML file. Turn on **Reader fix** to see the east balance change from 400¢ to 700¢. [Compare the failing cases and SQL](docs/runs/multifile/#compare-the-repairs-offline) across all four revisions.
 
@@ -35,7 +35,7 @@ Save the file as `lab.html` and open it in a browser. Compare two tied repairs, 
 
 Replay the two races offline with `python3 scripts/race_review.py --timeline`. The counter measures CLI invocations. Retries within Virtax are outside its view.
 
-**What if one guest is off by a cent?** [Download One cent apart](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/siblings/ledger.html), save it as HTML and open it offline. Recompute all three ledger digests, then change a posting. [The live placement demo](docs/runs/siblings/#one-cent-apart) used the same workload in three Virtax runs.
+**What if one guest is off by a cent?** [Download One cent apart](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/siblings/ledger.html), save it as HTML and open it offline. This standalone copy of the **Ledger** tab lets you compare all three digests. [The live placement demo](docs/runs/siblings/#one-cent-apart) uses the same workload. Its guest recordings stay private.
 
 **Which sibling used the CPU?** [Replay two live trials](docs/runs/siblings/). A quiet sibling used 30 ms while the shared cgroup accumulated 95 ms. The budget evaluator refused to charge the sibling for the group. [Run the Linux budget drill](crates/controller/#local-linux-budget-drill) to pause either of two owned processes while the other continues consuming CPU. The [deadline recovery tests](crates/controller/#recover-a-wall-deadline) kill a writer on either side of a pause and check that it cannot dispatch twice. The [escalation drill](crates/controller/#bounded-escalation) verifies target exit after a lost stop reply and reports gaps in diagnostic evidence. In a [controlled Virtax trial](docs/runs/siblings/identity/#can-a-complete-transactions-while-b-is-paused), A processed 128 transactions during B’s pause. The recording stayed on the lab host. Automatic VM enforcement remains disabled.
 
