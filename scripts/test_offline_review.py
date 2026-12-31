@@ -37,6 +37,31 @@ class OfflineReview(unittest.TestCase):
             self.assertIn('hook egress device "eth0"', create.kwargs["input"])
             self.assertEqual(stop.args[0][-1], remove.args[0][-1] + ".timer")
 
+    def test_long_run_requires_both_filters_and_counts_host_drops(self):
+        link = {"hook": "egress", "dev": "eth0", "policy": "drop"}
+        host = {"hook": "output", "policy": "accept"}
+        match = {"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "eth0"}}
+
+        def table(*args):
+            physical = args[-2] == "netdev"
+            expr = [] if physical else [match]
+            expr.extend([{"counter": {"packets": 19 if physical else 7}}, {"drop": None}])
+            return json.dumps({"nftables": [{"chain": link if physical else host}, {"rule": {"expr": expr}}]})
+
+        with patch.object(offline.shutil, "which", return_value="/usr/sbin/nft"), \
+                patch.object(offline.subprocess, "run") as run, patch.object(offline, "output", table):
+            with offline.isolated("eth0", host_output=True) as drops:
+                self.assertEqual(drops(), 7)
+                match["match"]["right"] = "lo"
+                with self.assertRaises(RuntimeError):
+                    drops()
+                link["policy"] = "accept"
+                with self.assertRaisesRegex(RuntimeError, "egress"):
+                    drops()
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertEqual([cmd[-2] for cmd in commands if cmd[1] == "delete"], ["inet", "netdev"])
+            self.assertEqual(sum(cmd[0] == "systemd-run" for cmd in commands), 2)
+
     def test_failed_creation_never_deletes_an_existing_table(self):
         with patch.object(offline.shutil, "which", return_value="nft"), \
                 patch.object(offline.subprocess, "run", side_effect=[

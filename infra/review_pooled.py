@@ -99,7 +99,7 @@ class Pool:
 def run(root, lock, device, address, seed):
     pool = Pool(root, lock)
     pool.prepare()
-    with guard.isolated(device) as drops:
+    with guard.isolated(device, host_output=True) as drops:
         before = drops()
         guard.probe(address, True)
         require(drops() > before, "missing initial drops")

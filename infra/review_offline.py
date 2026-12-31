@@ -33,37 +33,67 @@ def probe(address, blocked):
 
 
 @contextmanager
-def isolated(device):
+def _filter(device, family):
     # A separate systemd timer removes only this randomly named table if we die.
     nft = shutil.which("nft")
     if not nft:
         raise RuntimeError("nft required")
     table = "tomo_review_" + secrets.token_hex(12)
-    remove = [nft, "delete", "table", "netdev", table]
+    remove = [nft, "delete", "table", family, table]
     subprocess.run(["systemd-run", "--quiet", "--unit=" + table, "--on-active=6min",
                     "--timer-property=AccuracySec=1s", *remove], check=True)
     active = False
     try:
-        rules = (f'create table netdev {table}\n'
-                 f'add chain netdev {table} outside {{ type filter hook egress device "{device}" '
-                 'priority -500; policy drop; }\n'
-                 f'add rule netdev {table} outside counter drop\n')
+        if family == "netdev":
+            rules = (f'create table netdev {table}\n'
+                     f'add chain netdev {table} outside {{ type filter hook egress device "{device}" '
+                     'priority -500; policy drop; }\n'
+                     f'add rule netdev {table} outside counter drop\n')
+        else:
+            rules = (f'create table inet {table}\n'
+                     f'add chain inet {table} outside {{ type filter hook output priority -500; policy accept; }}\n'
+                     f'add rule inet {table} outside oifname "{device}" counter drop\n')
         subprocess.run([nft, "-f", "-"], input=rules, text=True, check=True)
         active = True
 
         def drops():
-            rows = json.loads(output(nft, "-j", "list", "table", "netdev", table))["nftables"]
+            rows = json.loads(output(nft, "-j", "list", "table", family, table))["nftables"]
             [chain] = [r["chain"] for r in rows if "chain" in r]
             [rule] = [r["rule"] for r in rows if "rule" in r]
-            if (chain["hook"], chain["dev"], chain["policy"]) != ("egress", device, "drop"):
-                raise RuntimeError("egress policy changed")
-            return rule["expr"][0]["counter"]["packets"]
+            expressions = rule["expr"]
+            if family == "netdev":
+                if (chain["hook"], chain["dev"], chain["policy"]) != ("egress", device, "drop"):
+                    raise RuntimeError("egress policy changed")
+            else:
+                match = {"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": device}}
+                if (chain["hook"], chain["policy"]) != ("output", "accept") or expressions[0] != match:
+                    raise RuntimeError("output interface changed")
+                expressions = expressions[1:]
+            counter, verdict = expressions
+            if verdict != {"drop": None}:
+                raise RuntimeError("missing drop verdict")
+            return counter["counter"]["packets"]
 
         yield drops
     finally:
         if active:
             subprocess.run(remove, check=True)
         subprocess.run(["systemctl", "stop", table + ".timer"], check=False)
+
+
+@contextmanager
+def isolated(device, *, host_output=False):
+    # For long runs also stop host IP traffic before neighbor resolution.
+    # The physical link filter stays in force for forwarded and non-IP traffic.
+    with _filter(device, "netdev") as link:
+        if not host_output:
+            yield link
+            return
+        with _filter(device, "inet") as host:
+            def drops():
+                link()  # Require the physical egress policy throughout.
+                return host()
+            yield drops
 
 
 @contextmanager
