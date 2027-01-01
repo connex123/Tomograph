@@ -47,6 +47,14 @@ Compare `history_sha256` and `handoff_sha256` in both outputs. They identify the
 
 </details>
 
+### Did the result repeat?
+
+A [fresh Ubuntu host](docs/runs/proof/rehearsal/) reproduced all 36 answers and all four disk inspections. Both runs used the same seed. Their checkpoint identities and grading handoffs differ. Compare the two public recordings with Python 3.10+.
+
+```sh
+python3 -I -S scripts/compare_replays.py
+```
+
 ## How it works
 
 ```mermaid

@@ -2,7 +2,7 @@
 
 [Tomograph](../../README.md) / [Experiment guide](../experiments.md) / Release checks
 
-**Scope** · This review covers the published demo from [22a6876](https://github.com/connex123/Tomograph/commit/22a6876259eda8cf51204c8b1897720c2e090157). The archive, recording, diagrams, video and timeline are pinned in [SHA256SUMS](SHA256SUMS). Use a trusted revision as the source of these checksums. A checksum alone cannot establish authorship.
+**Scope** · This review covers the published demo from [22a6876](https://github.com/connex123/Tomograph/commit/22a6876259eda8cf51204c8b1897720c2e090157) and the [fresh-host repeat](../runs/proof/rehearsal/). The archive, recording, diagrams, video and timeline are pinned in [SHA256SUMS](SHA256SUMS). Use a trusted revision as the source of these checksums. A checksum alone cannot establish authorship.
 
 ## Rehearse from a clean checkout
 
@@ -18,9 +18,10 @@ The rehearsal reads local files and starts no VMs. Clearing inherited variables 
 
 | Check | Expected result |
 | --- | --- |
-| Seven published assets | Every checksum matches. The timeline and ZIP rebuild byte for byte. |
+| Eight published assets | Every checksum matches. The timeline and ZIP rebuild byte for byte. |
 | Python ZIP | 347 events, seed 1327046951, three rejected simulations and a final PASS |
 | Python and Rust-backed replay | Matching history and handoff digests, scores of 1/9 and 9/9, protected edit rejected |
+| Fresh-host repeat | Both recordings have distinct histories and agree on all 36 answers. Duplicate evidence fails. |
 | Edited recordings | Both CLIs reject each of the three [viewer edits](../demo/#verify-the-edits) without relying on a file digest |
 | [Four-block benchmark](../runs/e1/balanced/) | Published totals give 30.8% less elapsed time and 33.4% less host CPU. Raw host samples remain private. |
 

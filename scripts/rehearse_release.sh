@@ -15,4 +15,6 @@ python3 -B infra/public_pool.py docs/runs/proof/portable/recording.json
 # each viewer edit using both public CLIs without the original file digest.
 python3 -B -m unittest discover -v -s scripts -p test_portable_review.py
 python3 -B -m unittest discover -v -s scripts -p test_timeline_review.py
+python3 -I -S scripts/compare_replays.py
+python3 -B -m unittest discover -v -s scripts -p test_rehearsal_review.py
 python3 -I -S -B scripts/e1_balanced_summary.py
