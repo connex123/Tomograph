@@ -1,19 +1,18 @@
 ![Tomograph — fork a running VM and verify what changed. Fork A advances to 50,404 while B keeps the checkpoint total of 50,403.](docs/assets/tomograph.svg)
 
 [![Tomograph CI](https://github.com/connex123/Tomograph/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/connex123/Tomograph/actions/workflows/ci.yml)
-**[Watch the 83-second walkthrough](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/replay.mp4)** · [Interactive replay](#try-the-replay) · [Architecture](#how-it-works) · [Benchmarks](#what-does-reuse-save) · [Experiment guide](docs/experiments.md)
+**[Watch the 83-second walkthrough](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/replay.mp4)** · [Interactive replay](#try-the-replay) · [Architecture](#how-it-works) · [Benchmarks](#what-does-reuse-save) · [Experiment guide](docs/experiments.md) · [Release checks](docs/release/)
 
 # Tomograph
 
 Tomograph uses [Virtax](https://virtax.dev/) to fork a running Linux VM, inspect changes on each branch and grade a repair in fresh VMs. It records the steps so a reviewer can check the verdict offline.
 
-**Can a patch fix a double charge without changing the test?** One grading case supplied 318 deliveries for 317 distinct IDs. The original code counted a retry twice and returned **50,404**. The repair counted each ID once and returned **50,403**. A third patch simply changed the expected total.
+**Can a patch fix a double charge without changing the test?** One grading case supplied 318 deliveries for 317 distinct IDs. The original code counted a retry twice and returned **50,404**. The repair counted each ID once and returned **50,403**. In a separate control, the patch changed the protected test to expect 50,404. Tomograph rejected that patch before either grading round.
 
 | Candidate | Original graded first | Repair graded first |
 | --- | ---: | ---: |
 | Original implementation | 1/9 | 1/9 |
 | Deduplicate by ID | **9/9** | **9/9** |
-| Change the protected test | Rejected before grading | Rejected before grading |
 
 [Inspect the recorded trial](docs/runs/proof/pooled.md#public-trial-and-offline-replay) · [Read the nine case definitions](scripts/verify_portable.py) · [View the public JSON](docs/runs/proof/portable/recording.json)
 
@@ -29,7 +28,7 @@ Tomograph uses [Virtax](https://virtax.dev/) to fork a running Linux VM, inspect
 python3 -I -S docs/runs/proof/portable/tomograph.zip
 ```
 
-Expect **347 recorded events**, the scores above, three rejected edits and a final `PASS`. The verifier changes a recovery receipt, duplicates an inspection round and alters a reverse-order answer in memory.
+Expect **347 recorded events**, the scores above, three rejected edits and a final `PASS`. The verifier changes a recovery receipt, duplicates an inspection round and replaces all nine reverse-order repair answers with zeros in memory.
 
 [Download the ZIP](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/proof/portable/tomograph.zip) · [Check its SHA-256](docs/runs/proof/portable/tomograph.zip.sha256) · [Read the verifier](scripts/verify_portable.py)
 
@@ -85,7 +84,7 @@ Run `python3 -I -S -B scripts/e1_balanced_summary.py` to check the [published ar
 | Explore other workloads | [SQLite repair](docs/runs/repository/) · [Multi-file ledger](docs/runs/multifile/) · [Offline challenges](docs/experiments.md#offline-challenges) |
 | Work on the code | [Component map](docs/experiments.md#components-and-limits) · [Development](docs/experiments.md#development) · [CI](.github/workflows/ci.yml) |
 
-**Verification boundary.** Public replay checks consistency. It cannot independently prove who produced the recording, host network isolation, private challenge responses or cloud cleanup. The [operator report](docs/runs/proof/pooled.md) covers those live checks.
+**Verification boundary.** Public replay checks consistency. It cannot independently prove who produced the recording, host network isolation, private challenge responses or cloud cleanup. The [operator report](docs/runs/proof/pooled.md) documents the private reply checks, host connectivity tests and workload inventory.
 
 **Execution boundary.** Use trusted fixtures for local runs and a dedicated disposable lab for live trials. The project covers specific recovery scenarios. General crash recovery, enforcement against untrusted workloads and reliable per-VM host accounting remain open. [Engineering audit](docs/implementation/audit.md)
 
