@@ -23,6 +23,18 @@ class Rehearsal(unittest.TestCase):
                 if field != "sha256":
                     self.assertEqual(native[field], value)
 
+    def test_summary_reports_verified_results_only(self):
+        command = [sys.executable, "-I", "-S", pair.HERE / "compare_replays.py", "--summary"]
+        with TemporaryDirectory() as tmp:
+            output = subprocess.check_output(command, cwd=tmp, text=True, timeout=15)
+            self.assertIn("20 guest observations, 4 inspections, 36 answers", output)
+            self.assertIn("PASS", output)
+            rejected = subprocess.run(command + [pair.FIRST], cwd=tmp, text=True,
+                                      capture_output=True, timeout=15)
+            self.assertEqual(rejected.returncode, 1)
+            self.assertFalse(rejected.stdout)
+            self.assertIn("duplicate history", rejected.stderr)
+
     def test_duplicate_and_modified_repeats_fail(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "repeat.json"

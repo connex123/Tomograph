@@ -8,6 +8,26 @@ Save the HTML file and open it locally in a browser with JavaScript and Web Cryp
 
 ![Checkpoint replay with recovered capture, two fork paths and three editable faults](timeline.png)
 
+### Watch the recorded walkthrough
+
+[Download the captioned MP4](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/replay.mp4). The video follows the offline viewer through a recorded Virtax experiment. It ends with the actual command output from checking an edited export and comparing two project-operated trials.
+
+| Time | Evidence |
+| --- | --- |
+| 0:07 | The writer stops after requesting a Point. Its replacement reconciles the pending operation. |
+| 0:21 | Only A advances. A separate disk-only boot loses the in-memory total. |
+| 0:39 | Inspect the repair and the forbidden change to the test. |
+| 0:55 | Compare both execution orders across four grading VMs. |
+| 1:12 | Change one passing answer, export it and inspect the verifier's refusal. |
+| 1:29 | Compare the repeat on a new host, then pass the reference as its own repeat. |
+
+Run the final comparison from the repository root. The first command should pass. The second should exit with status 1 because it supplies the same history twice.
+
+```sh
+python3 -I -S scripts/compare_replays.py --summary
+python3 -I -S scripts/compare_replays.py docs/runs/proof/portable/recording.json
+```
+
 ### A one-minute walkthrough
 
 Follow the green button above each event to move through six stops.

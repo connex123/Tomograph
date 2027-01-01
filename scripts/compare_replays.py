@@ -64,9 +64,21 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repeat", nargs="?", type=Path, default=SECOND)
     parser.add_argument("--reference", type=Path, default=FIRST)
+    parser.add_argument("--summary", action="store_true", help="show a short human-readable verdict")
     args = parser.parse_args()
     try:
         result = compare(args.reference, args.repeat)
     except (ValueError, TypeError, LookupError, RecursionError, OSError, OverflowError) as exc:
         parser.exit(1, f"Comparison refused ({exc if type(exc) is ValueError else 'invalid recording'})\n")
-    print(json.dumps(result, indent=2, sort_keys=True))
+    if args.summary:
+        first, second = result["recordings"]
+        print(f"Seed {first['seed']}   |   {first['events']} events per recording")
+        for label, run in (("Reference", first), ("Repeat   ", second)):
+            print(f"{label}   history {run['history_sha256'][:16]}   handoff {run['handoff_sha256'][:16]}")
+        print(f"Matched   {result['matching_guest_observations']} guest observations, "
+              f"{result['matching_inspections']} inspections, {result['matching_answers']} answers")
+        print(f"Original  {first['original']}/{first['cases']}   |   Repair  {first['repair']}/{first['cases']}"
+              f"   |   Protected edit  {first['protected_edit']}")
+        print("PASS   Distinct recorded histories agree on the workload outcomes.")
+    else:
+        print(json.dumps(result, indent=2, sort_keys=True))

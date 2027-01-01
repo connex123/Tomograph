@@ -1,7 +1,7 @@
 ![Tomograph — fork a running VM and verify what changed. Fork A advances to 50,404 while B keeps the checkpoint total of 50,403.](docs/assets/tomograph.svg)
 
 [![Tomograph CI](https://github.com/connex123/Tomograph/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/connex123/Tomograph/actions/workflows/ci.yml)
-**[Watch the 83-second walkthrough](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/replay.mp4)** · [Interactive replay](#try-the-replay) · [Architecture](#how-it-works) · [Benchmarks](#what-does-reuse-save) · [Experiment guide](docs/experiments.md) · [Release checks](docs/release/)
+**[Watch the walkthrough (1:46)](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/replay.mp4)** · [Interactive replay](#try-the-replay) · [Architecture](#how-it-works) · [Benchmarks](#what-does-reuse-save) · [Experiment guide](docs/experiments.md) · [Release checks](docs/release/)
 
 # Tomograph
 
@@ -52,7 +52,7 @@ Compare `history_sha256` and `handoff_sha256` in both outputs. They identify the
 A [fresh Ubuntu host](docs/runs/proof/rehearsal/) reproduced all 36 answers and all four disk inspections. Both runs used the same seed. Their checkpoint identities and grading handoffs differ. Compare the two public recordings with Python 3.10+.
 
 ```sh
-python3 -I -S scripts/compare_replays.py
+python3 -I -S scripts/compare_replays.py --summary
 ```
 
 ## How it works
@@ -87,7 +87,7 @@ Run `python3 -I -S -B scripts/e1_balanced_summary.py` to check the [published ar
 
 | Goal | Starting point |
 | --- | --- |
-| Run a fresh experiment | [Local Linux fixtures](docs/experiments.md#run-the-local-experiment) · [Dedicated Virtax lab](adapters/virtax/PROOF.md) |
+| Run a fresh experiment | [Local Linux fixtures](docs/experiments.md#run-the-local-experiment) · [Full Virtax trial](docs/runs/proof/pooled.md#reproduction) · [Worker proof](adapters/virtax/PROOF.md) |
 | Investigate failures | [16 recovery drills](docs/experiments.md#verify-sixteen-recorded-recovery-drills) · [Competing writers](docs/experiments.md#wake-recovery) |
 | Explore other workloads | [SQLite repair](docs/runs/repository/) · [Multi-file ledger](docs/runs/multifile/) · [Offline challenges](docs/experiments.md#offline-challenges) |
 | Work on the code | [Component map](docs/experiments.md#components-and-limits) · [Development](docs/experiments.md#development) · [CI](.github/workflows/ci.yml) |
