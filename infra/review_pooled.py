@@ -3,14 +3,17 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 
 if __package__:
-    from . import review_pipeline as pipeline, pool_receipts
+    from . import review_pipeline as pipeline, pool_receipts, check_pool
 else:
     import review_pipeline as pipeline
     import pool_receipts
+    import check_pool
 from check_native_ledger import IMAGE, GRADE_IMAGE
 
 grade, live = pipeline.grade, pipeline.live
@@ -97,7 +100,11 @@ class Pool:
 
 
 def run(root, lock, device, address, seed):
+    check_pool.check(root, os.environ["VIRTAX_API"])
+    for tool in ("vx", "nft", "systemd-run", "systemctl"):
+        require(shutil.which(tool), f"missing pooled review tool: {tool}")
     pool = Pool(root, lock)
+    print(f"Private pool sources {pool.work.name}", file=sys.stderr, flush=True)
     pool.prepare()
     with guard.isolated(device, host_output=True) as drops:
         before = drops()

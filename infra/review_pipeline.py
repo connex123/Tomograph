@@ -22,6 +22,12 @@ def verify_pair(arms, grader, challenges, pins, seed):
     return branch.admit(*arms, grader, seed)[0]
 
 
+def check_artifacts(worker, scanner):
+    pins = (REVIEW_WORKER, grade.SCANNER_PIN)
+    for binary, pin in zip((worker, scanner), pins, strict=True):
+        require(live._digest(binary.read_bytes()) == pin, "unexpected review artifact")
+
+
 def run(root, lock, device, address, seed, *, outer_guard=None, pool=None):
     require(pool is None or outer_guard is not None, "pool requires continuous isolation")
     grader = grade.ROOT / "target/debug/tomo"
@@ -32,8 +38,7 @@ def run(root, lock, device, address, seed, *, outer_guard=None, pool=None):
                               worker_sha256=pins[0], scanner_sha256=pins[1], held_checkpoint=True,
                               interrupt_grade=False, interrupt_capture=False, interrupt_inspection=False,
                               resume_capture=None)
-    for binary, pin in zip((args.worker, args.scanner), pins, strict=True):
-        require(live._digest(binary.read_bytes()) == pin, "unexpected review artifact")
+    check_artifacts(args.worker, args.scanner)
     challenges = branch.checked_challenges((secrets.token_bytes(32), secrets.token_bytes(32)))
     for name in ("positive", "negative"):
         args.disconnect_checkpoint, args.check_only = True, False

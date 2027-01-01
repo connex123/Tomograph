@@ -212,6 +212,21 @@ fn batch(args: &[String]) -> Option<u32> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    // Local capability check only. Never construct a provider client here.
+    #[cfg(all(
+        feature = "disk-pool",
+        feature = "virtax-021",
+        feature = "fault-drills"
+    ))]
+    if args == ["--check-pool-build"] {
+        let supplied = std::env::var("VIRTAX_API").unwrap_or_default();
+        if platform::endpoint(option_env!("TOMO_LAB_IPV4"), &supplied).is_err() {
+            eprintln!("pooled driver requires the pinned private lab endpoint");
+            return ExitCode::FAILURE;
+        }
+        println!("tomo.pool-build.v1");
+        return ExitCode::SUCCESS;
+    }
     #[cfg(feature = "disk-pool")]
     if !disk_pool::allowed(&args) {
         eprintln!("disk-pool build requires the pooled review operator");

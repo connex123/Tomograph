@@ -95,3 +95,12 @@ jobs:
       - run: python3 ../../scripts/check_fork_preflight.py target/debug/live
       - run: cargo clippy --locked --features virtax-021,fault-drills,disk-pool --bin live -- -D warnings
       - run: cargo test --locked --features virtax-021,fault-drills,disk-pool --bin live
+      - name: Rehearse the pooled build without a Virtax account
+        working-directory: .
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal --target x86_64-unknown-linux-musl
+          bash scripts/build_pool.sh 10.22.0.10
+          if env -i VIRTAX_API=http://10.22.0.11:7400 adapters/virtax/target/debug/live --check-pool-build; then
+            echo 'Unexpected endpoint accepted'
+            exit 1
+          fi

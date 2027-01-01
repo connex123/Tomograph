@@ -12,15 +12,7 @@ The operator verified 16 private replies and seven disk copies. Each 144-event b
 
 The first export command failed for an undetermined reason. Repeating the export on the same closed records succeeded. Private replay and both public verifiers passed in an isolated network namespace. Only the redacted recording is published. Its consistency can be checked offline. The host isolation and cleanup claims rely on operator checks.
 
-To reproduce the workflow, use the exclusive lab instructions below with seed `1327046951`. Select the matching private directories as described under [Replay without provider access](#replay-without-provider-access). Export to a new `public.json` inside the job directory and compare the verifiers.
-
-```bash
-python3 infra/export_pool.py "${JOB:?}" "${SOURCES:?}" --seed 1327046951
-python3 infra/public_pool.py "$JOB/public.json"
-python3 -I -S scripts/verify_portable.py "$JOB/public.json"
-```
-
-A new run has its own identities and timings. To check the published bytes instead, run `python3 scripts/package_portable.py --check` from the repository root.
+[Build and check the lab](#reproduction) before a new trial. A new run has its own identities and timings. To check the published bytes instead, run `python3 scripts/package_portable.py --check` from the repository root.
 
 ## Two earlier live trials
 
@@ -55,33 +47,62 @@ The driver checks that neither retained disk is attached to a VM. It checks each
 
 ## Reproduction
 
-Follow the [exclusive lab setup](grading-offline.md#reproduce-on-an-exclusive-lab) including the worker, scanner and grader builds. The host must be disposable with a single physical uplink. Blocking egress interrupts remote management. Use a detached session with out-of-band recovery. The six-minute systemd timer is a fallback. The operator cannot confirm success if the guard expires before the final checks.
+### Build and test without a cloud account
 
-Build the dedicated driver as an ordinary user.
+On x86-64 Linux with rustup, a C compiler and Python 3.10+, set `PRIVATE_IP` to the lab host's private IPv4 address. For a local build rehearsal only, use `PRIVATE_IP=10.22.0.10`. Run from the checkout root as an ordinary user. Do not supply an API key for this step.
 
 ```bash
-(cd adapters/virtax && TOMO_LAB_IPV4="${PRIVATE_IP:?}" CARGO_PROFILE_DEV_DEBUG=0 \
-  cargo +1.100.0 build --locked --features virtax-021,fault-drills,disk-pool --bin live)
+rustup toolchain install 1.88.0 --profile minimal --target x86_64-unknown-linux-musl
+rustup toolchain install 1.100.0 --profile minimal
+bash scripts/build_pool.sh "${PRIVATE_IP:?}"
 ```
 
-Use the private lab environment and matching CLI as the lab administrator. The operator creates and supplies the source IDs itself. Rebuild without `disk-pool` before running other driver modes.
+The [build script](../../../scripts/build_pool.sh) builds the pinned worker, scanner, grader and dedicated driver. The [local check](../../../infra/check_pool.py) confirms the compiled endpoint, exercises a protected-test rejection, checks both artifact hashes and tests the grading socket, write-once publication and SQLite WAL in a temporary directory. It makes no provider calls. Rebuild with the actual host address before a live trial. Rebuild without `disk-pool` before using the driver for other experiments.
+
+### Prepare the live lab
+
+Use the [disposable single-host setup](../../../infra/) with Virtax 0.1.21, nested KVM and empty inventory. Install the matching `vx`, nftables, iproute2, systemd, curl, util-linux and Python 3.10+. Disable swap and core dumps. Check direct HTTPS access to github.com. The host must have a single physical uplink and no other workloads.
+
+**Blocking egress interrupts remote management.** Use a detached session with out-of-band recovery. Each of the two firewall tables has a separate six-minute systemd removal timer. If either guard expires before the final checks, the trial cannot confirm isolation.
+
+As the lab administrator, use a trusted checkout and build. Set `PRIVATE_IP` again in this shell. Use the shared root-owned mode 0700 lab directory on a local filesystem supporting O_TMPFILE, procfs links, directory fsync and Unix sockets. Keep its resolved path short, for example `/var/lib/tomo`. All operators must use the same lock directory. Test it before supplying credentials.
 
 ```bash
+umask 077
 ulimit -c 0
-python3 infra/review_pooled.py --live-disposable "${UPLINK:?}" --seed 270516823
+export LAB_ROOT="${LAB_ROOT:?}"
+export VIRTAX_API="http://${PRIVATE_IP:?}:7400"
+env -i PATH="$PATH" python3 infra/check_pool.py "$LAB_ROOT" --endpoint "$VIRTAX_API"
 ```
 
-Keep the source receipts, journals, challenge material and provider identifiers private. Only a final `tomo.pooled.v1` result confirms that the operator verified the copies, removed both sources and observed restored connectivity. If the command fails, inspect inventory and the private receipts before any further action. A new invocation starts a new job.
+### Run the trial
+
+Provide `VIRTAX_API_KEY` through the private lab environment. Set `UPLINK` to the physical default-route interface. The operator repeats the local check under the lab lock before importing either source disk. The operator creates and supplies the source IDs itself.
+
+```bash
+SEED=1327046951
+python3 infra/review_pooled.py --live-disposable "${UPLINK:?}" --seed "$SEED"
+```
+
+Keep stderr private. Save the directory names reported after **Private pool sources** and **Private branch job** for this invocation. Only a final `tomo.pooled.v1` result confirms that the operator verified the copies, removed both sources and observed restored connectivity. If the command fails, inspect inventory, firewall state and private receipts before any further action. A new invocation starts a new job.
 
 ## Replay without provider access
 
-The [replay command](../../../infra/replay_pool.py) at [278c122](https://github.com/connex123/Tomograph/commit/278c12276886b82f42384ca2c046a845ce1f1a8f) ran in a new Linux network namespace with an empty environment except for PATH. Both matching jobs replayed successfully. For each trial, substituting the other trial's source directory failed. Increasing the expected seed by one also failed for each trial.
-
-Before disposing of your lab, select the private `branch-*` directory and the `sources-*` directory whose `sources.json` matches it. Use the seed from that invocation and the same compiled grader. For example, for the first seed run
+Before disposing of the lab, set `JOB` and `SOURCES` to the absolute paths of the recorded `branch-*` and `sources-*` directories under `LAB_ROOT`. Keep the same `SEED` and compiled grader. Run the following in the same administrative shell.
 
 ```bash
-unshare --net env -i PATH=/usr/bin:/bin python3 infra/replay_pool.py \
-  "${JOB:?}" "${SOURCES:?}" --seed 270516823
+(
+  set -eu
+  cmp "${JOB:?}/sources.json" "${SOURCES:?}/sources.json"
+  unshare --net env -i PATH=/usr/bin:/bin python3 infra/replay_pool.py "$JOB" "$SOURCES" --seed "${SEED:?}"
+  unshare --net env -i PATH=/usr/bin:/bin python3 infra/export_pool.py "$JOB" "$SOURCES" --seed "$SEED"
+  unshare --net env -i PATH=/usr/bin:/bin python3 infra/public_pool.py "$JOB/public.json"
+  unshare --net env -i PATH=/usr/bin:/bin python3 -I -S scripts/verify_portable.py "$JOB/public.json"
+)
 ```
+
+Compare the history and handoff digests from all three replay results. Expect 347 events, 1/9 for the original, 9/9 for the repair and rejection of the protected edit. Only `public.json` is intended for public review. Keep the source receipts, journals, challenge material and provider identifiers private.
+
+The [replay command](../../../infra/replay_pool.py) at [278c122](https://github.com/connex123/Tomograph/commit/278c12276886b82f42384ca2c046a845ce1f1a8f) ran in a new Linux network namespace with an empty environment except for PATH. Both matching jobs replayed successfully. For each trial, substituting the other trial's source directory failed. Increasing the expected seed by one also failed for each trial.
 
 Replay verifies the original provider receipts, all seven source copies, the three journals, the private challenge answers and the exact grade request. It recomputes the scores in both execution orders. The input directories are private and are not included in the public repository.
