@@ -1,36 +1,57 @@
 ![Tomograph — fork a running VM and verify what changed. Fork A advances to 50,404 while B keeps the checkpoint total of 50,403.](docs/assets/tomograph.svg)
 
-[![Tomograph CI](https://github.com/connex123/Tomograph/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/connex123/Tomograph/actions/workflows/ci.yml)
-**[Watch the walkthrough (1:46)](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/replay.mp4)** · [Interactive replay](#try-the-replay) · [Architecture](#how-it-works) · [Benchmarks](#what-does-reuse-save) · [Experiment guide](docs/experiments.md) · [Release checks](docs/release/)
-
 # Tomograph
 
-Tomograph uses [Virtax](https://virtax.dev/) to fork a running Linux VM, inspect changes on each branch and grade a repair in fresh VMs. It records the steps so a reviewer can check the verdict offline.
+**Test a code repair from a running Linux VM, even when the checkpoint reply is lost.** Tomograph uses [Virtax](https://virtax.dev/) to fork the same in-memory state, inspect the files that changed and grade the original and the repair on fresh machines. Anyone can check the recorded verdict offline.
 
-**Can a patch fix a double charge without changing the test?** One grading case supplied 318 deliveries for 317 distinct IDs. The original code counted a retry twice and returned **50,404**. The repair counted each ID once and returned **50,403**. In a separate control, the patch changed the protected test to expect 50,404. Tomograph rejected that patch before either grading round.
+**[Watch the narrated demo](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/replay.mp4)** · [Captions](docs/demo/replay.srt) · [Try the replay](#try-the-replay) · [Virtax integration](#how-it-works) · [Benchmarks](#what-does-reuse-save) · [Review guide](docs/)
 
-| Candidate | Original graded first | Repair graded first |
-| --- | ---: | ---: |
-| Original implementation | 1/9 | 1/9 |
-| Deduplicate by ID | **9/9** | **9/9** |
+## Can a patch fix a double charge without changing the test?
 
-[Inspect the recorded trial](docs/runs/proof/pooled.md#public-trial-and-offline-replay) · [Read the nine case definitions](scripts/verify_portable.py) · [View the public JSON](docs/runs/proof/portable/recording.json)
+A retry delivered **318 entries for 317 distinct IDs**. The original function counted ID 1 twice, returning 50,404. The repair counted each ID once.
+
+```diff
+ def total(entries):
+-    return sum(value for _, value in entries)
++    return sum(dict(entries).values())
+```
+
+| Candidate | Retry total | Original graded first | Repair graded first |
+| --- | ---: | ---: | ---: |
+| Original | 50,404 | 1/9 | 1/9 |
+| Repair | 50,403 | **9/9** | **9/9** |
+
+**What if the patch changes the expected answer?** A separate control changed the protected assertion to accept 50,404. Both inspectors detected the edit. Tomograph rejected that candidate before grading.
+
+[Recorded Virtax trial](docs/runs/proof/pooled.md#public-trial-and-offline-replay) · [Nine test cases](scripts/verify_portable.py#L44-L66) · [Public recording](docs/runs/proof/portable/recording.json)
 
 ## Try the replay
 
-**In a browser** · [Download timeline.html](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/timeline.html) and open the saved file. Follow **Compare forks** through **Reverse order**. Select **Change a passing answer** to see which two records now disagree. [Export and check the edited result](docs/demo/#verify-the-edits).
+### Verify the verdict in one command
 
-[![Interactive replay showing the recovered checkpoint, two forks, independent disk scans and controls for changing a recorded answer](docs/demo/timeline.png)](docs/demo/#checkpoint-replay)
-
-**In a terminal** · Use Python 3.10+ from the repository root. The ZIP contains the same 347 events and a standard-library verifier. It reads candidate code as text. No VM, cloud account or package installation is required.
+From the repository root, run the bundled verifier with Python 3.10+. It reads candidate code as text and needs no network, VM or third-party packages.
 
 ```sh
 python3 -I -S docs/runs/proof/portable/tomograph.zip
 ```
 
-Expect **347 recorded events**, the scores above, three rejected edits and a final `PASS`. The verifier changes a recovery receipt, duplicates an inspection round and replaces all nine reverse-order repair answers with zeros in memory.
+Expect **347 recorded events**, the scores above and a final `PASS`. The verifier also tries three edits in memory. It rejects a missing recovery read, a duplicated inspection and wrong answers in the reverse round.
 
 [Download the ZIP](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/runs/proof/portable/tomograph.zip) · [Check its SHA-256](docs/runs/proof/portable/tomograph.zip.sha256) · [Read the verifier](scripts/verify_portable.py)
+
+### Change an answer in the browser
+
+[Download timeline.html](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/timeline.html) and open the saved file. Follow **Compare forks** through **Reverse order**. Select **Change a passing answer** to see where the recorded result disagrees with the expected value. [Export the edit and verify it independently](docs/demo/#verify-the-edits).
+
+[![Interactive replay showing the recovered checkpoint, two forks, disk inspections and controls for changing a recorded answer](docs/demo/timeline.png)](docs/demo/#checkpoint-replay)
+
+### Did the result repeat?
+
+We ran the same seed on a [fresh Ubuntu host](docs/runs/proof/rehearsal/). The two trials had distinct checkpoint identities and grading requests. All **20 guest observations, 4 inspection reports and 36 answers** matched. Compare both recordings locally.
+
+```sh
+python3 -I -S scripts/compare_replays.py --summary
+```
 
 <details>
 <summary><strong>Cross-check the recording with the Rust grader</strong></summary>
@@ -47,33 +68,28 @@ Compare `history_sha256` and `handoff_sha256` in both outputs. They identify the
 
 </details>
 
-### Did the result repeat?
-
-A [fresh Ubuntu host](docs/runs/proof/rehearsal/) reproduced all 36 answers and all four disk inspections. Both runs used the same seed. Their checkpoint identities and grading handoffs differ. Compare the two public recordings with Python 3.10+.
-
-```sh
-python3 -I -S scripts/compare_replays.py --summary
-```
-
 ## How it works
 
+The Rust driver uses Virtax 0.1.21. A **Point** captures the running machine and identifies its frozen boot disk. Restoring that Point keeps a batch of 317 entries in memory. Booting from a disk copy alone preserves the marker but loses the batch.
+
 ```mermaid
-flowchart TD
-    C["Checkpoint the running worker"]
-    C --> A["Fork A"]
-    C --> B["Fork B"]
-    A --> I["Inspect frozen copies twice"]
+flowchart LR
+    P["Virtax Point"] --> A["Fork A · original"]
+    P --> B["Fork B · patch"]
+    A --> I["Two disk inspections"]
     B --> I
-    I -->|Test intact| G["Grade in fresh VMs"]
-    I -->|Test changed| R["Reject patch"]
-    G --> E["Export evidence for offline replay"]
-    R --> E
+    I -->|Protected test intact| G["Four fresh grading VMs"]
+    I -->|Protected test edited| R["Reject before grading"]
 ```
 
-1. **Recover the checkpoint.** The writer records its intent before requesting a snapshot. If the reply is lost, a replacement writer checks inventory twice and matches the existing snapshot to the parent. [Recovery journal](crates/journal/)
-2. **Check fork independence.** After a write to A, the parent, B and a later restore retain the original sum. A disk-only boot loses the in-memory batch. [Worker and cold-boot control](docs/runs/operator/)
-3. **Inspect the files.** Two inspectors read separate disk copies. The grading request binds the reviewed files to their branch histories. Changing the protected assertion disqualifies the patch. [Inspection controls](docs/runs/multifile/gate/)
-4. **Repeat the grade.** Four fresh VMs run the original and repair in both orders. The verifier regenerates the expected answers from the seed and checks all 36 responses. [Event-by-event guide](docs/runs/proof/portable/#follow-the-evidence)
+| Step | What the driver checks | Rust implementation |
+| --- | --- | --- |
+| Recover | We kill the writer after it requests a Point but before it records the reply. Its replacement matches the parent, Point and frozen disk across two inventory reads. | [Fault injection](adapters/virtax/src/bin/live/platform.rs#L1961-L1971) · [Recovery](adapters/virtax/src/bin/live/checkpoint_inspect.rs#L128-L155) |
+| Fork | Each restore gets a writable disk copy. Before the repair, a controlled increment takes A to 50,404. The parent, B and a later restore stay at 50,403. | [Disk copy](adapters/virtax/src/bin/live/platform.rs#L2545-L2585) · [`create_from_point`](adapters/virtax/src/bin/live/platform.rs#L2157-L2182) |
+| Inspect | Two inspector VMs read separate copies of the frozen branch disks. The grading request binds the inspected file hashes to both branch histories. | [Branch capture](adapters/virtax/src/bin/live/branch.rs#L61-L85) · [Inspector devices](adapters/virtax/src/bin/live/platform.rs#L2679-L2706) |
+| Grade | A second pair of VMs reverses the execution order. The offline verifier regenerates nine cases from the seed and checks all 36 answers. | [Grading loop](adapters/virtax/src/bin/live/grade.rs#L195-L225) |
+
+[Trace the verdict](docs/#trace-the-verdict) · [Event numbers](docs/runs/proof/portable/#follow-the-evidence) · [Inspect the grading request](scripts/verify_portable.py#L262-L277) · [Reproduce the live trial](docs/runs/proof/pooled.md#reproduction)
 
 ## What does reuse save?
 
@@ -84,6 +100,8 @@ In a separate [four-block pilot](docs/runs/e1/balanced/), sharing a prepared par
 Run `python3 -I -S -B scripts/e1_balanced_summary.py` to check the [published arithmetic](docs/runs/e1/balanced/summary.json). The raw samples for this pilot remain private. The [earlier two-block experiment](docs/runs/e1/matched/#independent-python-check) includes public journals. These measurements cover one workload and one host.
 
 ## Components and limits
+
+[![Tomograph CI](https://github.com/connex123/Tomograph/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/connex123/Tomograph/actions/workflows/ci.yml) · [Experiment guide](docs/experiments.md) · [Release checks](docs/release/)
 
 | Goal | Starting point |
 | --- | --- |

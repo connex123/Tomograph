@@ -10,16 +10,21 @@ Save the HTML file and open it locally in a browser with JavaScript and Web Cryp
 
 ### Watch the recorded walkthrough
 
-[Download the captioned MP4](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/replay.mp4). The video follows the offline viewer through a recorded Virtax experiment. It ends with the actual command output from checking an edited export and comparing two project-operated trials.
+[Watch the film (2:48, 1080p)](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/replay.mp4) · [Download English captions](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/replay.srt)
 
-| Time | Evidence |
+The film combines the offline viewer, animated explanations of the recorded Virtax operations and actual verifier output. The narration and original score were generated with Sound. English captions are visible throughout.
+
+| Start | Evidence |
 | --- | --- |
-| 0:07 | The writer stops after requesting a Point. Its replacement reconciles the pending operation. |
-| 0:21 | Only A advances. A separate disk-only boot loses the in-memory total. |
-| 0:39 | Inspect the repair and the forbidden change to the test. |
-| 0:55 | Compare both execution orders across four grading VMs. |
-| 1:12 | Change one passing answer, export it and inspect the verifier's refusal. |
-| 1:29 | Compare the repeat on a new host, then pass the reference as its own repeat. |
+| 0:00 | The writer dies before recording the reply. Is another capture safe? |
+| 0:18 | The Rust driver journals the request before dispatch. |
+| 0:37 | Two inventory reads identify the existing Point and frozen boot disk. |
+| 0:55 | Restore the Point with separate writable disks. Only A advances. |
+| 1:14 | Boot from disk alone. The marker survives and the batch disappears. |
+| 1:32 | Inspect the repair and reject a separate edit to the protected test. |
+| 1:52 | Grade in both orders on four fresh VMs. |
+| 2:10 | Edit a passing answer, export the recording and see the verifier reject it. |
+| 2:28 | Compare the new-host repeat, then try passing the reference as its own repeat. |
 
 Run the final comparison from the repository root. The first command should pass. The second should exit with status 1 because it supplies the same history twice.
 
