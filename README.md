@@ -4,7 +4,7 @@
 
 **Test a code repair from a running Linux VM, even when the checkpoint reply is lost.** Tomograph uses [Virtax](https://virtax.dev/) to fork the same in-memory state, inspect the files that changed and grade the original and the repair on fresh machines. Anyone can check the recorded verdict offline.
 
-**[Watch the narrated demo](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/replay.mp4)** · [Captions](docs/demo/replay.srt) · [Try the replay](#try-the-replay) · [Virtax integration](#how-it-works) · [Benchmarks](#what-does-reuse-save) · [Review guide](docs/)
+**[Watch Introducing Tomograph (1:34)](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/replay.mp4)** · [Try the replay](#try-the-replay) · [Virtax integration](#how-it-works) · [Benchmarks](#what-does-reuse-save) · [Review guide](docs/)
 
 ## Can a patch fix a double charge without changing the test?
 

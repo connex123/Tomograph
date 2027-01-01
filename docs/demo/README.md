@@ -10,21 +10,20 @@ Save the HTML file and open it locally in a browser with JavaScript and Web Cryp
 
 ### Watch the recorded walkthrough
 
-[Watch the film (2:48, 1080p)](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/replay.mp4) · [Download English captions](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/replay.srt)
+[Introducing Tomograph (1:34, 1080p)](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/replay.mp4)
 
-The film combines the offline viewer, animated explanations of the recorded Virtax operations and actual verifier output. The narration and original score were generated with Sound. English captions are visible throughout.
+The opening uses a duplicate payment to illustrate the retry bug in the seeded batch. The experiment uses integer entries and runs no payment service. The film combines animated explanations, screen captures of the offline viewer and actual verifier output. Sound generated the narration, effects and original music.
 
-| Start | Evidence |
+| Start | What to look for |
 | --- | --- |
-| 0:00 | The writer dies before recording the reply. Is another capture safe? |
-| 0:18 | The Rust driver journals the request before dispatch. |
-| 0:37 | Two inventory reads identify the existing Point and frozen boot disk. |
-| 0:55 | Restore the Point with separate writable disks. Only A advances. |
-| 1:14 | Boot from disk alone. The marker survives and the batch disappears. |
-| 1:32 | Inspect the repair and reject a separate edit to the protected test. |
-| 1:52 | Grade in both orders on four fresh VMs. |
-| 2:10 | Edit a passing answer, export the recording and see the verifier reject it. |
-| 2:28 | Compare the new-host repeat, then try passing the reference as its own repeat. |
+| 0:00 | One duplicate turns 317 distinct IDs into 318 deliveries. |
+| 0:14 | Virtax captures a Point. The writer dies before recording the reply. |
+| 0:30 | Tomograph recovers the pending operation from the journal and two inventory reads. |
+| 0:41 | Two restores share a starting state. Each gets a separate writable disk. |
+| 0:53 | A disk-only boot preserves the marker and loses the batch. |
+| 0:58 | Deduplication fixes the retry. A separate change to the test is rejected. |
+| 1:08 | Four fresh Virtax machines grade both versions in opposite orders. |
+| 1:17 | Change one answer, check the refusal and compare two real trials. |
 
 Run the final comparison from the repository root. The first command should pass. The second should exit with status 1 because it supplies the same history twice.
 
