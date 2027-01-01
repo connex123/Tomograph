@@ -59,6 +59,8 @@ To reproduce the page, run `python3 scripts/package_timeline.py`. Add `--check` 
 
 ## Offline evidence lab
 
+[Download the Evidence Lab walkthrough (MP4, 1:40)](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/Tomograph-Evidence-Lab.mp4)
+
 [Download lab.html](https://raw.githubusercontent.com/connex123/Tomograph/main/docs/demo/lab.html) and open the saved file in a browser with JavaScript and Web Crypto enabled. If the browser shows source text, use **Save link as** on the download link. The lab works offline. **Repairs**, **Inspection** and **Handoff** each use a separate Virtax recording. **Ledger** regenerates the public workload on your device. Your choices persist as you switch tabs and reset when you reload.
 
 Follow the prompt above each experiment and select **Next** to advance. You can skip a challenge. In **Ledger**, select **Review** to see which of the four current selections meet their goals. Select any result to revisit it. Try switching from **Duplicate wake** to **Early release**. Both edits fail verification, but only the first solves the duplicate wake challenge. The count tracks your choices and says nothing about whether a new VM ran.
