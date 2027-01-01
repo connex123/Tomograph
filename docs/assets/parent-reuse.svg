@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="218" viewBox="0 0 1080 218" role="img" aria-labelledby="title desc">
+  <title id="title">Elapsed time across four paired review blocks</title>
+  <desc id="desc">Preparing separate parents took 210.750 seconds. Sharing a prepared parent took 145.854 seconds. The bars start at zero and share one scale.</desc>
+  <rect width="1080" height="218" rx="18" fill="#101925"/>
+  <g font-family="Arial, sans-serif" fill="#e9f1fa" font-size="23">
+    <text x="36" y="46" font-weight="bold">Total elapsed time</text>
+    <text x="1044" y="46" text-anchor="end" fill="#aec1d6" font-size="20">4 paired blocks · 1 host</text>
+    <path stroke="#344151" d="M36 66H1044"/>
+    <text x="36" y="114">Separate parents</text>
+    <text x="36" y="176">Shared parent</text>
+    <rect x="250" y="89" width="632.25" height="32" rx="5" fill="#b7a1ff"/>
+    <rect x="250" y="151" width="437.562" height="32" rx="5" fill="#60e6c8"/>
+    <text x="900" y="114" font-weight="bold">210.750 s</text>
+    <text x="705" y="176" font-weight="bold">145.854 s</text>
+  </g>
+</svg>

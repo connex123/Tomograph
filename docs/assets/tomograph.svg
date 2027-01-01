@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-labelledby="title desc">
+  <title id="title">Tomograph · VM fork and repair verification</title>
+  <desc id="desc">One checkpoint at 50,403. After a write to fork A, A reads 50,404 while fork B reads 50,403.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2=".45">
+      <stop stop-color="#09121e"/><stop offset="1" stop-color="#122532"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1.2" fill="#8eaabb" opacity=".21"/>
+    </pattern>
+    <g id="layer" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+      <path fill="#102733" d="M-76 0 0-36 76 0V10L0 46-76 10Z"/>
+      <path fill="#17293c" d="M-76 0 0-36 76 0 0 36Z"/>
+      <path d="M-76 0 0-36 76 0 0 36Z" fill="currentColor" opacity=".18"/>
+      <path d="M0 36V46"/>
+    </g>
+    <g id="stack">
+      <use xlink:href="#layer" y="30"/><use xlink:href="#layer" y="15"/><use xlink:href="#layer"/>
+      <path d="M-26 0 0-12 26 0 0 12Z" fill="currentColor"/>
+    </g>
+  </defs>
+  <rect width="1200" height="320" rx="22" fill="url(#bg)"/>
+  <rect x="504" width="695" height="320" rx="22" fill="url(#grid)"/>
+  <g font-family="Arial, sans-serif" fill="#f2f8fc">
+    <g transform="translate(60 56)" fill="none" stroke="#56e5c4" stroke-width="3">
+      <ellipse rx="15" ry="6" cy="0" cx="15"/>
+      <path d="M0 0V19C0 27 30 27 30 19V0M0 10C0 18 30 18 30 10"/>
+    </g>
+    <text x="106" y="76" font-size="19" letter-spacing="3" fill="#77e6cc">VIRTAX  /  LINUX</text>
+    <text x="54" y="170" font-size="86" font-weight="700" letter-spacing="-4">Tomograph</text>
+    <text x="60" y="226" font-size="29">Fork a running VM.</text>
+    <text x="60" y="265" font-size="29">Verify what changed.</text>
+    <g fill="none" stroke-width="3">
+      <path stroke="#60e6c8" d="M714 155H765C829 155 779 76 850 76H906"/>
+      <path stroke="#b7a1ff" d="M765 155C829 155 779 226 850 226H906"/>
+      <circle cx="765" cy="155" r="6" stroke="#e6f4ff" fill="#122532"/>
+    </g>
+    <use xlink:href="#stack" x="648" y="142" color="#c3d9ee"/>
+    <use xlink:href="#stack" x="952" y="60" color="#60e6c8"/>
+    <use xlink:href="#stack" x="952" y="210" color="#b7a1ff"/>
+    <g font-size="19" letter-spacing="1.5">
+      <text x="648" y="254" text-anchor="middle" fill="#c3d9ee">CHECKPOINT</text>
+      <text x="1052" y="64" fill="#60e6c8">FORK A</text>
+      <text x="1052" y="214" fill="#b7a1ff">FORK B</text>
+    </g>
+    <g font-size="30" font-weight="bold">
+      <text x="648" y="287" text-anchor="middle">50,403</text>
+      <text x="1052" y="99">50,404</text>
+      <text x="1052" y="249">50,403</text>
+    </g>
+  </g>
+</svg>
